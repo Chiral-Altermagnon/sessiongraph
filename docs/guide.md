@@ -10,7 +10,7 @@ A local-first galaxy of your LLM sessions. Import local agent histories, explore
 
 The Tauri 2 app uses the operating system's WebView and bundles its local Node runtime. Installed apps need neither Node nor a running development server.
 
-Build on your machine (Node 24+, pnpm, Rust, and [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)):
+Build on your machine (Node 22.15.0+, pnpm, Rust, and [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)):
 
 ```sh
 pnpm install
@@ -25,7 +25,7 @@ See the [CLI installation reference](cli.md#install) for paths and shell support
 
 ### npm launcher
 
-Install and open the public npm launcher with Node 24+:
+Install and open the public npm launcher with Node 22.15.0+:
 
 ```sh
 npx sessiongraph
@@ -51,7 +51,7 @@ npx --package ./release/sessiongraph-1.0.0.tgz \
     --package ./release/sessiongraph-app-darwin-arm64-1.0.0.tgz sessiongraph
 ```
 
-The launcher requires Node 24+. Platform packages are optional dependencies selected by OS/architecture. The browser build is bundled into the launcher package. `scripts/package-desktop.mjs` builds both tarballs. Pushes to `main` build platform installers, create a version tag and GitHub release, and publish public npm packages. See [Releases](releases.md) for the workflow. macOS builds are ad-hoc signed but not notarized.
+The launcher requires Node 22.15.0+ for built-in SQLite and Zstandard decompression. Platform packages are optional dependencies selected by OS/architecture. The browser build is bundled into the launcher package. `scripts/package-desktop.mjs` builds both tarballs. Pushes to `main` build platform installers, create a version tag and GitHub release, and publish public npm packages. See [Releases](releases.md) for the workflow. macOS builds are ad-hoc signed but not notarized.
 
 ### Browser development
 
@@ -73,7 +73,7 @@ On first launch, choose the apps to import. Change that selection in **Settings 
 
 Turn on **Auto-import sessions** in **Settings → Sources** to check all selected sources on startup, when returning to the app, and every minute while the app is visible. It is off unless you enable it; manual refresh still works. Checks pause while hidden or a dialog is open, share a 30-second cooldown with recent imports, and never overlap an active import. Unchanged libraries do not rebuild the graph. Both manual and automatic refresh preserve your camera, zoom, playback, and selection. Existing layout positions stay stable as new history arrives; **Fit view (F)** recalculates the overview when you want to reframe it. Automatic imports do not select new sources for you.
 
-The auto-import choice is saved in the local SQLite library, so it survives desktop restarts and is shared by browser and desktop instances using that library. Turning it off stops future automatic checks; an import already running can finish. Manual Refresh remains available. There is no background service after the app closes. OpenCode imports read saved SQLite history and do not require OpenCode or its service to be running.
+The auto-import choice is saved in the local SQLite library, so it survives desktop restarts and is shared by browser and desktop instances using that library. Turning it off stops future automatic checks; an import already running can finish. Manual Refresh remains available. There is no background service after the app closes.
 
 Time presets and custom date ranges, source/project/directory filters, the archived and child-session toggles, and Settings preferences are also saved in the library. They are restored before the first graph is shown, including when the desktop app starts on a different local port. Existing browser appearance preferences migrate to the library on first use.
 
@@ -90,7 +90,7 @@ Onboarding closes automatically after a successful import and library refresh. I
 
 | Source | Read-only interface | Relationships and limitations |
 | --- | --- | --- |
-| OpenCode | Private read-only SQLite snapshot of `~/.local/share/opencode/opencode.db`, including WAL writes; V1 and V2 layouts | Works with OpenCode closed. V2 split parts and earlier inline content are supported; migrated sessions are deduplicated by native identity. Recorded parent IDs, V2 fork IDs, usage, and authoritative snapshot paths are retained. V1 parent IDs do not distinguish forks from children. Pre-SQLite JSON-only history is not supported. |
+| OpenCode | Private read-only SQLite snapshot of `~/.local/share/opencode/opencode.db`, including WAL writes; V1 and V2 layouts | V2 split parts and earlier inline content are supported; migrated sessions are deduplicated by native identity. Recorded parent IDs, V2 fork IDs, usage, and authoritative snapshot paths are retained. V1 parent IDs do not distinguish forks from children. Pre-SQLite JSON-only history is not supported. |
 | Claude Code | SDK conversation-chain parsing with read-only local transcript discovery; legacy `~/.claude/transcripts/` envelopes | CLI and VS Code extension sessions, including IDE-prefixed prompts omitted by the SDK listing. Project transcripts take precedence over overlapping legacy exports. Preserves recorded message times and explicit subagent metadata. SDK-visible history can omit pre-compaction text. No inferred fork ancestry. File evidence requires a successful matching edit-tool result. |
 | Codex | Bounded streaming reads of active/archived JSONL, zstd/gzip archives, and suffixed rollout copies | Native session IDs deduplicate copies; active uncompressed rollouts take precedence. Explicit recorded fork/parent fields; completed file-change events. Mirrored event text is not imported twice. Store-only/cloud-only history and ordinary ChatGPT desktop/web chats are not imported. |
 | T3 Code | Private read-only snapshot of the local server's `~/.t3/userdata/statev2.sqlite`; legacy `state.sqlite` fallback | T3 app threads retain their own titles, messages, ordered activity, recorded forks/children, and worktree paths. Strong recorded provider-thread IDs group uniquely linked Codex, Claude Code, and OpenCode histories under one T3 map entry once user messages are imported, including partial histories. The inspector opens each linked provider's saved messages separately and shows explicit PR links recorded by T3, not PR mentions in conversation. Empty, pending, or ambiguous bindings retain separate entries. Legacy V1 provides partial text history. Attachments and checkpoint file snapshots are omitted. |

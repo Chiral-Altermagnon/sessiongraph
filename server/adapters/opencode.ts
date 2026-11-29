@@ -14,6 +14,7 @@ import { columns, optionalJSON, rows, sqliteJSON } from './sqlite-histories';
 import { hasTable, sqliteRevision, withSqliteSnapshot } from './sqlite-snapshot';
 import { object, text, time, type Raw } from './local-files';
 import { openCodeV1Message } from './opencode-v1';
+import { iterate } from '../sqlite';
 
 export function openCodeMessage(raw: RawMessage, sessionID: string): ImportedMessage {
   const content = extractContent([raw]), detail = summarizeMessages(sessionID, [raw], null);
@@ -73,7 +74,7 @@ function historyRevisions(db: DatabaseSync, schema: Schema) {
     const names = columns(db, table);
     if (!names.has('session_id')) continue;
     const updated = names.has('time_updated') ? 'MAX(time_updated)' : 'NULL';
-    for (const row of db.prepare(`SELECT session_id, COUNT(*) AS count, ${updated} AS updated FROM "${table}" GROUP BY session_id`).iterate()) {
+    for (const row of iterate(db, `SELECT session_id, COUNT(*) AS count, ${updated} AS updated FROM "${table}" GROUP BY session_id`)) {
       const id = text(row.session_id);
       result.set(id, [...(result.get(id) || []), row.count, row.updated]);
     }
@@ -144,7 +145,7 @@ function discoverDatabase(db: DatabaseSync, path: string, snapshot: string) {
 /** Bound both individual JSON fields and aggregate payloads before parsing. */
 function payloadRows(db: DatabaseSync, query: string, values: (string | number)[], budget: { bytes: number; records: number }): Raw[] {
   const result: Raw[] = [];
-  for (const row of db.prepare(query).iterate(...values)) {
+  for (const row of iterate(db, query, ...values)) {
     if (typeof row.data !== 'string') throw new Error('OpenCode history contains a missing or oversized JSON field (4 MB limit).');
     budget.bytes += Buffer.byteLength(row.data); budget.records++;
     if (budget.bytes > 32_000_000 || budget.records > 50_000) throw new Error('OpenCode history page exceeds the 32 MB / 50,000-record limit.');
@@ -154,7 +155,7 @@ function payloadRows(db: DatabaseSync, query: string, values: (string | number)[
 }
 
 export const opencodeAdapter: SessionAdapter = {
-  id: 'opencode', name: 'OpenCode', description: 'Local SQLite history · V1 and V2 · no running service needed',
+  id: 'opencode', name: 'OpenCode', description: 'Local SQLite history · V1 and V2',
   capabilities: { history: true, forks: true, children: true, files: true },
   async detect() { return (await openCodeDatabases()).length > 0; },
   async discover() {

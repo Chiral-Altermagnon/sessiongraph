@@ -5,6 +5,7 @@ import type { CommitIndex, SessionCommit, SessionCommits } from '@sessiongraph/c
 import { abbreviatedSHA } from '@sessiongraph/core/commits';
 import { COMMIT_EXTRACTOR_VERSION, extractCommit } from './commit-extraction';
 import { fingerprint, nextCursor, pageLimit, pageOffset, type PageOptions } from './library-query';
+import { iterate } from './sqlite';
 
 export const COMMIT_SCHEMA = `CREATE TABLE IF NOT EXISTS session_commits (
   session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -24,7 +25,7 @@ export function writeCommits(db: DatabaseSync, session: Session): CommitIndex {
   if (!supported.has(session.source || '')) return { ...base, state: 'unavailable', count: null, note: 'Commit history unavailable for this source.' };
   const calls = new Map<string, TimelineItem | null>();
   const results = new Map<string, string | null>();
-  const rows = () => db.prepare("SELECT data FROM timeline_items WHERE session_id=? AND kind IN ('tool_call','tool_result') ORDER BY ordinal").iterate(session.id);
+  const rows = () => iterate(db, "SELECT data FROM timeline_items WHERE session_id=? AND kind IN ('tool_call','tool_result') ORDER BY ordinal", session.id);
   let tools = 0, partial = session.coverage?.history !== 'complete' || Boolean(db.prepare('SELECT partial FROM timeline_coverage WHERE session_id=?').get(session.id)?.partial);
   for (const row of rows()) {
     const item = JSON.parse(String(row.data)) as TimelineItem; tools++;

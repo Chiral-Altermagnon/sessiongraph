@@ -46,6 +46,10 @@ test('CLI help, catalog and docs are discoverable without opening a library or d
     if (args.includes('--json')) { const data = JSON.parse(output); assert.equal(data.schemaVersion, 1); assert.ok(data.data.commands.length); }
   }
   const catalog = JSON.parse(await capture(['commands', '--json']));
+  const pkg = JSON.parse(await readFile('package.json', 'utf8'));
+  assert.equal(catalog.data.node, '>=22.15.0');
+  assert.equal(catalog.data.node, pkg.engines.node);
+  assert.match(await capture(['docs']), /Node\.js 22\.15\.0\+/);
   assert.deepEqual(catalog.data.executableAliases, ['ssg']);
   assert.deepEqual(catalog.data.commands.map((c: any) => c.name), commands.map(c => c.name));
   assert.ok(catalog.data.commands.every((c: any) => c.result && c.effect && c.examples.length));
@@ -429,7 +433,7 @@ test('standalone npm launcher loads the bundled CLI without native packages or n
   const pkg = JSON.parse(await readFile('package.json', 'utf8'));
   assert.deepEqual(pkg.bin, { sessiongraph: 'bin/sessiongraph.mjs', ssg: 'bin/sessiongraph.mjs' });
   await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'sessiongraph', version: '9.8.7', type: 'module', bin: pkg.bin }));
-  await build({ entryPoints: ['server/cli.ts'], bundle: true, platform: 'node', target: 'node24', format: 'esm', outfile: join(root, 'dist-server', 'cli.mjs'), banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" } });
+  await build({ entryPoints: ['server/cli.ts'], bundle: true, platform: 'node', target: 'node22.15', format: 'esm', outfile: join(root, 'dist-server', 'cli.mjs'), banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" } });
   const exec = promisify(execFile), bin = join(root, 'bin', 'sessiongraph.mjs');
   const options = { env: { ...process.env, SESSIONGRAPH_DATA_DIR: data }, cwd: dir, maxBuffer: 2_000_000 };
   const catalog = await exec(process.execPath, [bin, 'commands', '--json'], options);

@@ -52,7 +52,7 @@ test('computer-wide discovery resumes bounded slices, shares concurrent requests
   for (let i = 0; i < 100 && found.pending; i++) { clock += 1_001; found = await scan(); }
   assert.equal(found.pending, false); assert.ok(found.homes.includes(remote));
   assert.ok(!found.warnings.some(w => w.includes('still in progress')));
-  for (const handle of handles) await assert.rejects(handle.read(), { code: 'ERR_DIR_CLOSED' });
+  for (const handle of handles) await assert.rejects(async () => handle.read(), { code: 'ERR_DIR_CLOSED' });
 });
 
 test('time budgets pause directory enumeration and depth limits are disclosed', async t => {

@@ -17,6 +17,7 @@ import { storageFailure } from './local-errors';
 import { COMMIT_SCHEMA, writeCommits, readCommits, pendingCommits } from './commit-store';
 import { COMMIT_EXTRACTOR_VERSION } from './commit-extraction';
 import { IMPORT_METADATA_VERSION, summarizeUsage } from './usage';
+import { iterate } from './sqlite';
 
 /** SessionGraph owns this database. No adapter opens or modifies a harness database. */
 export class SessionGraphStore {
@@ -76,7 +77,7 @@ export class SessionGraphStore {
       try {
         this.db.exec(EVENT_SCHEMA);
         for (const { id } of this.db.prepare('SELECT id FROM sessions').all()) {
-          writeEvents(this.db, String(id), this.db.prepare('SELECT data FROM messages WHERE session_id=? ORDER BY ordinal').iterate(id));
+          writeEvents(this.db, String(id), iterate(this.db, 'SELECT data FROM messages WHERE session_id=? ORDER BY ordinal', id));
         }
         this.db.exec('PRAGMA user_version=4; COMMIT;');
       } catch (error) { this.db.exec('ROLLBACK'); throw error; }
@@ -178,7 +179,7 @@ export class SessionGraphStore {
       this.db.prepare('DELETE FROM messages WHERE session_id=?').run(s.id);
       const insert = this.db.prepare('INSERT INTO messages (session_id,id,ordinal,data,time,is_user) VALUES (?,?,?,?,?,?) ON CONFLICT(session_id,id) DO UPDATE SET ordinal=excluded.ordinal,data=excluded.data,time=excluded.time,is_user=excluded.is_user');
       messages.forEach((message, i) => insert.run(s.id, message.id, i, JSON.stringify(message), message.eventOnly ? null : messageTime(message.time), Number(isUserMessage(message))));
-      writeEvents(this.db, s.id, this.db.prepare('SELECT data FROM messages WHERE session_id=? ORDER BY ordinal').iterate(s.id));
+      writeEvents(this.db, s.id, iterate(this.db, 'SELECT data FROM messages WHERE session_id=? ORDER BY ordinal', s.id));
       const commits = writeCommits(this.db, s);
       if (candidate.pullRequests !== undefined) {
         this.db.prepare('DELETE FROM session_pull_requests WHERE session_id=?').run(s.id);

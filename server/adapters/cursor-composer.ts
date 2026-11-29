@@ -5,6 +5,7 @@ import { cursorMessage, cursorTime } from './cursor-message';
 import { object, text } from './local-files';
 import { hasTable, sqliteRevision, withSqliteSnapshot } from './sqlite-snapshot';
 import type { Candidate, ImportedMessage } from './types';
+import { iterate } from '../sqlite';
 
 const MAX_VALUE = 32_000_000, MAX_BUBBLE = 8_000_000, MAX_MESSAGES = 50_000, MAX_BYTES = 64_000_000;
 function decode(value: unknown) {
@@ -23,7 +24,7 @@ export function discoverComposers(path: string, workspace = '') {
       if (!hasTable(db, table)) continue;
       let failed = 0, count = 0;
       // Cursor also keeps NULL-valued internal markers in this key range.
-      const rows = db.prepare(`SELECT key, CASE WHEN length(value)<=? THEN value END AS value FROM ${table} WHERE key LIKE 'composerData:%' AND value IS NOT NULL ORDER BY key LIMIT 20001`).iterate(MAX_VALUE);
+      const rows = iterate(db, `SELECT key, CASE WHEN length(value)<=? THEN value END AS value FROM ${table} WHERE key LIKE 'composerData:%' AND value IS NOT NULL ORDER BY key LIMIT 20001`, MAX_VALUE);
       for (const row of rows) {
         if (++count > 20_000) { warnings.push('Cursor Composer listing reached its 20,000-session limit.'); break; }
         try {

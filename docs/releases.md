@@ -10,7 +10,10 @@ Every push to `main` runs `.github/workflows/release.yml`:
 
 The unscoped `sessiongraph` launcher and `sessiongraph-app-*` platform packages are configured for public publication.
 
-The npm launcher exposes `sessiongraph` and `ssg`. Desktop bundles include the CLI
+The npm launcher requires Node.js 22.15.0+ and exposes `sessiongraph` and `ssg`.
+CI checks the local app on Node.js 22.15.0, current 22, and 24. Native release
+builds continue to bundle Node.js 24; installer users need no separate Node installation.
+Desktop bundles include the CLI
 and install per-user commands and PATH registration on first launch. CLI payloads
 and runtimes are versioned outside the app bundle for portable AppImage support.
 Debug builds skip registration.

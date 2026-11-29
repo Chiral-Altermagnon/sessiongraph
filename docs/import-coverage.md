@@ -96,7 +96,7 @@ Recorded totals are available to playback and node sizing for **every source**, 
 
 | Input family | Decoded usage | Important limits |
 | --- | --- | --- |
-| OpenCode V1 / V2 SQLite | V2 session totals and V1/V2 assistant input/output/cache/reasoning and native cost | Private read-only database and WAL snapshots; no running service required. V1 step-finish counters are not added to assistant totals. Reasoning is not added twice. |
+| OpenCode V1 / V2 SQLite | V2 session totals and V1/V2 assistant input/output/cache/reasoning and native cost | Private read-only database and WAL snapshots. V1 step-finish counters are not added to assistant totals. Reasoning is not added twice. |
 | Claude Code | Raw assistant-envelope usage, including retained records outside the SDK-visible chain | Native response IDs deduplicate repeated envelopes. Separately attributed subagents are excluded from the parent. No USD cost is calculated from pricing tables. |
 | Codex | Latest recorded cumulative `total_token_usage`, plus response usage when present | Cumulative snapshots are not summed. Usage-only clocks do not extend conversation activity. Earlier totals are marked partial if the latest parsed snapshot has only a breakdown. |
 | Gemini / Qwen | Recorded native totals, cached input, thoughts/reasoning and tool-token counters | Late Gemini patches are retained. Qwen zero-total placeholders remain unknown; provider-dependent overlaps are not guessed. |

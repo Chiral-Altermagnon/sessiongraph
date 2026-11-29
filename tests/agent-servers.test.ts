@@ -75,7 +75,7 @@ test('installed launcher serves authenticated REST and real MCP clients over the
   await mkdir(join(dir, 'bin'));
   await copyFile('bin/sessiongraph.mjs', bin);
   await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'sessiongraph', version: '1.2.3', type: 'module' }));
-  await build({ entryPoints: ['server/cli.ts'], outfile: join(dir, 'dist-server', 'cli.mjs'), platform: 'node', target: 'node24', bundle: true,
+  await build({ entryPoints: ['server/cli.ts'], outfile: join(dir, 'dist-server', 'cli.mjs'), platform: 'node', target: 'node22.15', bundle: true,
     format: 'esm', banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" } });
   const store = new SessionGraphStore(join(lib, 'sessiongraph.sqlite'));
   const id = seed(store, 'alpha/child'); seed(store, 'beta'); store.close();

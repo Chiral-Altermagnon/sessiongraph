@@ -25,7 +25,7 @@ Explore local history from **OpenCode, Claude Code, Codex, T3 Code, Cursor, Gemi
 
 ### Install
 
-Run the desktop app with **Node.js 24+**:
+Run the desktop app with **Node.js 22.15.0+**:
 
 ```sh
 npx sessiongraph
@@ -47,7 +47,7 @@ Or download an installer — no Node.js required:
 
 | Harness | Local history |
 | --- | --- |
-| <img src="public/sources/opencode.svg" width="14" alt=""/> **OpenCode** | Local V1 and V2 SQLite history; works with OpenCode closed |
+| <img src="public/sources/opencode.svg" width="14" alt=""/> **OpenCode** | Local V1 and V2 SQLite history |
 | <img src="public/sources/claude.svg" width="14" alt=""/> **Claude Code** | Projects, worktrees, and subagents |
 | <img src="public/sources/openai.svg" width="14" alt=""/> **Codex** | Active and archived sessions |
 | <img src="public/sources/t3.svg" width="14" alt=""/> **T3 Code** | Threads and activity |
@@ -65,6 +65,8 @@ Or download an installer — no Node.js required:
 Also supports OpenClaw, Hermes, Kiro, Mux, and more. [Full source list and coverage →](docs/import-coverage.md)
 
 ### Develop
+
+Use **Node.js 22.15.0+** and the pnpm version pinned in `package.json`.
 
 ```sh
 pnpm install

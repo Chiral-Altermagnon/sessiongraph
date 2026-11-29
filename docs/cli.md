@@ -5,7 +5,7 @@ Use `sync` to import updates.
 
 ## Install
 
-With Node.js 24+:
+With Node.js 22.15.0+:
 
 ```sh
 npm install --global sessiongraph

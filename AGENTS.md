@@ -2,7 +2,7 @@
 
 ## Commands and runtime
 
-- Use Node.js 24+ (the backend uses `node:sqlite`) and pnpm pinned by `package.json`. `pnpm-workspace.yaml` intentionally skips `sessiongraph-app-*` optional dependencies: these are release outputs, not source packages.
+- Use Node.js 22.15.0+ (the backend uses built-in SQLite and Zstandard decompression) and pnpm pinned by `package.json`. The separately deployed website targets Node.js 24. `pnpm-workspace.yaml` intentionally skips `sessiongraph-app-*` optional dependencies: these are release outputs, not source packages.
 - Prefer `portless sessiongraph pnpm dev`; `pnpm dev` also works. Vite serves the local API in the same process; no separate backend command is needed.
 - CI runs `pnpm typecheck && pnpm test && pnpm build`. Typecheck covers `src/`, `server/`, `tests/`, and `vite.config.ts`.
 - Tests use `node:test` via tsx. One file: `pnpm exec tsx --test tests/import.test.ts`. One case: insert `--test-name-pattern='SQLite imports'` before the filename. Fixtures use temporary or in-memory stores; live harnesses are not required.

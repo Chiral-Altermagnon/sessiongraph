@@ -55,7 +55,7 @@ async function importAll(adapter: SessionAdapter) {
   return { store, importer };
 }
 
-test('OpenCode V1 imports closed SQLite history without any service or fetch', async () => fixture(async (_root, path, db, adapter) => {
+test('OpenCode V1 imports SQLite history through private snapshots without network access', async () => fixture(async (_root, path, db, adapter) => {
   schema(db, 1); session(db, 1, 'ses_parent'); session(db, 1, 'ses_test', { parent: 'ses_parent' });
   message(db, 1, 'user', { role: 'user', time: { created: at + 10 }, model: { modelID: 'v1-model', providerID: 'provider' }, agent: 'build' },
     [{ type: 'text', text: 'Find the offline prompt' }], 'ses_test', 10);

@@ -12,7 +12,7 @@ import { cliInstallDirectory, installDesktopCli, shellPathBlock, updateShellProf
 const exec = promisify(execFile);
 let bundle: Promise<string> | undefined;
 function cliBundle() {
-  return bundle ||= build({ entryPoints: ['server/cli.ts'], bundle: true, platform: 'node', target: 'node24', format: 'esm', write: false,
+  return bundle ||= build({ entryPoints: ['server/cli.ts'], bundle: true, platform: 'node', target: 'node22.15', format: 'esm', write: false,
     banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" } })
     .then(result => result.outputFiles[0].text);
 }
@@ -85,7 +85,7 @@ test('desktop commands run from PATH with their bundled Node after the app resou
   const result = await exec('/bin/sh', ['-c', '. "$1"\n. "$1"\nexec ssg help search --json', 'cli-test', profiles[0]], {
     env: { ...f.env, PATH: '/usr/bin:/bin' }, maxBuffer: 2_000_000,
   });
-  assert.equal(result.stderr, '');
+  assert.match(result.stderr, /^(?:\(node:\d+\) ExperimentalWarning: SQLite is an experimental feature and might change at any time\r?\n\(Use `node --trace-warnings \.\.\.` to show where the warning was created\)\r?\n)?$/);
   assert.equal(JSON.parse(result.stdout).data.commands[0].name, 'search');
   const path = await exec('/bin/sh', ['-c', '. "$1"\n. "$1"\nexec "$2" -e \'console.log(JSON.stringify(process.env.PATH))\'', 'cli-test', profiles[0], node], {
     env: { ...f.env, PATH: '/usr/bin:/bin' },
@@ -191,7 +191,7 @@ test('native packaging includes CLI resources and skips registration in developm
 test('the bundled installer entry registers commands without creating or opening a library', { skip: process.platform === 'win32' }, async t => {
   const f = await fixture(t);
   const entry = join(f.resources, 'install-cli.mjs');
-  await build({ entryPoints: ['server/cli-install-main.ts'], bundle: true, platform: 'node', target: 'node24', format: 'esm', outfile: entry });
+  await build({ entryPoints: ['server/cli-install-main.ts'], bundle: true, platform: 'node', target: 'node22.15', format: 'esm', outfile: entry });
   const setup = await exec(process.execPath, [entry, f.options.executable], { env: f.env });
   assert.equal(setup.stdout, ''); assert.equal(setup.stderr, '');
   const root = cliInstallDirectory(f.home, f.env, process.platform);

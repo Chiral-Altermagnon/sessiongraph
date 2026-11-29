@@ -8,7 +8,7 @@ SessionGraph's mark is a mint S-shaped session trail with three nodes.
 - Dark app tile: `brand/icon.svg`; the same tile supplies both favicons and native icons.
 - Colors: mint `#b0e9d6`, ink `#080e13`, off-white `#dbe7e3`.
 
-Run `node scripts/generate-brand-assets.mjs` with Node 24+ after changing the
+Run `node scripts/generate-brand-assets.mjs` with Node 22.15.0+ after changing the
 geometry. This regenerates both web copies, ICO and Apple touch icons, and the
 full Tauri icon set (macOS, Windows, Linux, iOS, and Android). Generated web and
 native assets are checked in; builds need no additional tools or font loading.
