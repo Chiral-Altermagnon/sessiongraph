@@ -19,6 +19,8 @@ export interface Session {
   directory: string;
   /** Verified against local Git metadata; never part of a public graph. */
   checkout?: { worktree: string; repository: string; repositoryLabel: string };
+  /** Local semantic cluster of similar prompts. Derived per response; never a recorded relationship or part of a public graph. */
+  topic?: { id: string; label: string };
   created: number;
   updated: number;
   activity?: { firstMessageAt: number | null; lastMessageAt: number | null; userMessages: number; untimedUserMessages: number };

@@ -46,5 +46,5 @@ server.listen(0, '127.0.0.1', () => {
 });
 const parent = Number(arg('--parent-pid'));
 if (parent > 0) setInterval(() => { try { process.kill(parent, 0); } catch { process.exit(0); } }, 2000).unref();
-const close = () => { server.close(); try { library().store.close(); } finally { process.exit(0); } };
+const close = () => { server.close(); try { const { semantic, store } = library(); semantic.close(); store.close(); } finally { process.exit(0); } };
 process.on('SIGTERM', close); process.on('SIGINT', close);

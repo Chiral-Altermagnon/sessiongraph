@@ -21,6 +21,7 @@
 ## History invariants
 
 - Discovery and import must stay local and read-only: never run inference, resume sessions, or upload data. Launching a destination harness is a separate explicit user action.
+- Semantic search (`server/semantic/`) is the only local inference: opt-in from Settings, run by the app backend's background indexer in a worker thread over saved prompts, never during discovery or import. Model files download from a pinned, hash-verified revision into the library directory, never into bundles. CLI/MCP/API only read vectors. Similarity is its own relationship: never infer ancestry from it or merge sessions by it.
 - OpenCode imports use private read-only SQLite snapshots (including the WAL) of V1 and V2 history. Never open the live source database with SQLite or mutate it. Only explicit launch/connection actions use authenticated service discovery; keep source credentials in the backend.
 - Imported history and search checkpoints belong in SessionGraph's own SQLite database outside the repository. Never put session data in Git, bundles, or npm artifacts. Keep temporary diagnostics and screenshots in ignored `tmp/`.
 - Deduplicate by source/native session identity and native message IDs. Replace messages, events, coverage, and search invalidation atomically; retain saved history when sources disappear, are deselected, or fail to import.

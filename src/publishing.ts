@@ -71,7 +71,7 @@ export function createPublishing(visibility: () => void, exportAnimation: () => 
     previewController?.abort(); const controller = new AbortController(); previewController = controller;
     preparing = !!ids.length; previewError(''); showJSON(false); $('.publishing-json').textContent = ''; controls();
     $('.publishing-preview').setAttribute('aria-busy', String(preparing));
-    if (!ids.length) { $('.publishing-preview').textContent = 'Choose sessions on the map to share.'; return; }
+    if (!ids.length) { $('.publishing-preview').textContent = 'Choose sessions on the graph to share.'; return; }
     if (!viewer) $('.publishing-preview').textContent = 'Preparing preview…';
     try {
       const result = await api('preview', 'POST', { ids, settings }, controller.signal);

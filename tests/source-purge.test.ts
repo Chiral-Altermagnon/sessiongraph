@@ -62,14 +62,14 @@ test('source purge previews then atomically deletes only native-owned history an
   const before = snapshot(store);
   const preview = service.purgeSources(['codex', 'codex'], { dryRun: true });
   assert.deepEqual(preview.sources, ['codex']); assert.equal(preview.dryRun, true); assert.deepEqual(preview.warnings, []);
-  assert.deepEqual(preview.deleted, { sessions: 1, messages: 2, events: 2, commits: 1, pullRequests: 1, searchCheckpoints: 1, projects: 1, handoffFiles: 1 });
+  assert.deepEqual(preview.deleted, { sessions: 1, messages: 2, events: 2, commits: 1, pullRequests: 1, searchCheckpoints: 1, semanticSessions: 0, projects: 1, handoffFiles: 1 });
   assert.deepEqual(snapshot(store), before);
   assert.ok(await readFile(handoff.path, 'utf8'));
   // Query-only readers must observe deletion and invalidate their in-memory index.
   const reader = new SessionGraphStore(store.path), queries = new LibraryService(reader, []);
   t.after(() => reader.close());
   reader.db.exec('PRAGMA query_only=ON');
-  assert.ok(queries.searchSessions('moonstone', { raw: true }).hits.some(hit => hit.id === codex.id));
+  assert.ok((await queries.searchSessions('moonstone', { raw: true })).hits.some(hit => hit.id === codex.id));
   const result = service.purgeSources(['codex'], { confirmed: true });
   assert.deepEqual(result.deleted, preview.deleted); assert.deepEqual(result.warnings, []);
   assert.equal(result.dryRun, false);
@@ -86,7 +86,7 @@ test('source purge previews then atomically deletes only native-owned history an
   assert.equal(store.db.prepare('SELECT * FROM sources WHERE id=?').get('codex'), undefined);
   assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), []);
   await assert.rejects(readFile(handoff.path), { code: 'ENOENT' }); assert.ok(await readFile(otherHandoff.path, 'utf8'));
-  assert.equal(queries.searchSessions('moonstone', { raw: true }).hits.some(hit => hit.id === codex.id), false);
+  assert.equal((await queries.searchSessions('moonstone', { raw: true })).hits.some(hit => hit.id === codex.id), false);
   assert.throws(() => agentQueries.find(query => query.name === 'list_messages')!.call(queries, { id: codex.id }), { code: 'NOT_FOUND' });
   await assert.rejects(service.importSessions(['codex']), { code: 'INVALID_ARGUMENT' });
   assert.equal(store.saveCheckpoint(codex.record, 0), false);

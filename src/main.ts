@@ -1,4 +1,6 @@
 import { icon, type IconName } from '@sessiongraph/core/icons';
+import { semanticApi, semanticProgress } from './semantic';
+import type { SemanticStatus } from './search/types';
 import { graphButton, graphHelp, sessionInfo, shortcutHints, soundButton } from '@sessiongraph/core/graph-ui';
 import type { TimelineScene } from '@sessiongraph/core/scene';
 import { directoryLabel, makeGraph, sessionEnd } from '@sessiongraph/core/layout';
@@ -91,7 +93,7 @@ try { preferences = loadPreferences(localStorage); } catch { preferencesSaved = 
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 $('#app').innerHTML = `
-  <main class="map" aria-label="Session map">
+  <main class="map" aria-label="Session graph">
     <h1 class="sr-only">SessionGraph — Explore &amp; visualize all your LLM sessions</h1>
     <div id="scene"></div>
     <div class="canvas-vignette"></div>
@@ -104,7 +106,7 @@ $('#app').innerHTML = `
     <span class="toolbar-divider"></span>
     ${graphButton('search', 'Toggle sessions', { id: 'toggle-explorer', 'aria-controls': 'explorer', 'aria-expanded': 'true' }, 'Sessions', 'Sessions')}
   </header>
-  <nav class="map-controls glass" aria-label="Map controls">
+  <nav class="map-controls glass" aria-label="Graph controls">
     ${graphButton('center-focus', 'Fit view', { id: 'reset-camera' }, 'Fit view (F)')}
     ${graphButton('clock', 'Toggle timeline', { id: 'toggle-timeline', 'aria-controls': 'timeline', 'aria-expanded': 'true' }, 'Timeline')}
     ${graphButton('panel-right', 'Toggle session details', { id: 'toggle-inspector', 'aria-controls': 'inspector', 'aria-expanded': 'false', hidden: true }, 'Session details')}
@@ -132,7 +134,7 @@ $('#app').innerHTML = `
     </section>
   </div>
   ${graphHelp('help-dialog', ['search', 'fit', 'panels', 'clear'], `
-    <div class="graph-legend"><span><i class="legend-node"></i>Session orb</span><span><i class="legend-node message"></i>Message</span><span><i class="legend-line lane"></i>Session lifetime</span><span><i class="legend-line fork"></i>Fork</span><span><i class="legend-line child"></i>Child</span><span id="file-legend" hidden><i class="legend-file"></i>File</span></div>
+    <div class="graph-legend"><span><i class="legend-node"></i>Session orb</span><span><i class="legend-node message"></i>Message</span><span><i class="legend-line lane"></i>Session lifetime</span><span><i class="legend-line fork"></i>Fork</span><span><i class="legend-line child"></i>Child</span></div>
     <p>Search also opens with ⌘/Ctrl K. Each trail follows a session to its latest saved message. Only fork and child links represent ancestry.</p>`)}
   <div id="toast" class="toast" role="status" hidden></div>
   ${shortcutHints(['search', 'fit', 'panels', 'clear'], 'shortcut-hints')}
@@ -194,10 +196,13 @@ function openEvents(item?: string) {
   const session = data?.sessions.find((s) => s.id === selectedID);
   if (session) { eventHover.clear(); stopPlayback(); setPanel('inspector', true); eventExplorer.open(session, item, item ? selectedTimeline?.revision : undefined, selectedTimeline?.items.find(marker => marker.id === item)?.kind === 'commit' ? 'tools' : 'messages'); }
 }
-const settings = createSettings({ publishing: openPublishing, change: changePreferences, getArchived: () => includeArchived, changeArchived: (value) => { includeArchived = value; updateFilters(); }, visibility: modalVisibility, previewSound: () => { void audio.play('select'); }, getSources: () => imports.sources(), importSources: (ids) => imports.select(ids) });
+// Semantic state is read by applyPreferences() during startup, so declare it first.
+let semanticEnabled = false, topicReloadAt = 0, strongLinksKey = '';
+const settings = createSettings({ publishing: openPublishing, change: changePreferences, getArchived: () => includeArchived, changeArchived: (value) => { includeArchived = value; updateFilters(); }, visibility: modalVisibility, previewSound: () => { void audio.play('select'); }, getSources: () => imports.sources(), importSources: (ids) => imports.select(ids), semanticChanged });
 const audio = new InteractionAudio(preferences, settings.audioStatus);
 function applyPreferences() {
   scene?.applyPreferences(preferences); audio.configure(preferences);
+  void loadStrongLinks();
   const densityChanged = document.documentElement.dataset.density !== preferences.density;
   document.documentElement.dataset.density = preferences.density;
   if (densityChanged) sessionList.resetHeights();
@@ -312,11 +317,11 @@ async function initializeScene() { try {
     },
   }, { panels: [$('#explorer'), $('#inspector'), $('#timeline')] });
   scene.applyPreferences(preferences);
+  strongLinksKey = ''; void loadStrongLinks();
   scene.setSuspended(Boolean(document.querySelector('dialog[open]')));
   if (data) {
     scene.setGraph(graph, true);
-    if (selectedID) { scene.select(selectedID); scene.focus(selectedID); }
-    if (selectedDetail) scene.setFiles(selectedDetail.files);
+    if (selectedID) { scene.select(selectedID); scene.focus(selectedID); const selected = sessionsByID.get(selectedID); if (selected) void loadSimilar(selected); }
     if (selectedTimeline) scene.setEvents(selectedTimeline.items);
   }
 } catch (error) {
@@ -330,6 +335,46 @@ async function fetchJSON<T>(url: string, signal?: AbortSignal, fallback = 'Could
   return requestLocal<T>(url, fallback, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
 }
 
+/** Topics arrive with the library payload; reload it when indexing first produces them or semantic search turns off. */
+function semanticChanged(status: SemanticStatus) {
+  renderIndexProgress(status);
+  const changed = semanticEnabled !== status.enabled;
+  semanticEnabled = status.enabled;
+  const loaded = Boolean(data?.sessions.some((s) => s.topic));
+  if (data && !data.onboarding && (status.enabled && status.topics > 0 && !loaded || !status.enabled && loaded) && performance.now() - topicReloadAt > 30_000) {
+    topicReloadAt = performance.now(); void load(true);
+  }
+  const selected = selectedID && sessionsByID.get(selectedID);
+  if (changed && selected) void loadSimilar(selected);
+  if (changed) void loadStrongLinks();
+}
+// Minimal corner indicator while the semantic index downloads or builds; opens Settings → Search.
+const indexProgress = document.createElement('button');
+indexProgress.className = 'index-progress'; indexProgress.type = 'button'; indexProgress.hidden = true;
+indexProgress.innerHTML = '<span class="index-progress-label"></span><span class="index-progress-bar" aria-hidden="true"><i></i></span>';
+indexProgress.addEventListener('click', () => settings.open('search'));
+$('.shortcut-hints').prepend(indexProgress);
+function renderIndexProgress(status: SemanticStatus) {
+  const progress = semanticProgress(status);
+  indexProgress.hidden = !progress;
+  if (!progress) return;
+  indexProgress.querySelector('.index-progress-label')!.textContent = progress.label;
+  indexProgress.querySelector<HTMLElement>('.index-progress-bar i')!.style.width = `${Math.round(progress.progress * 1000) / 10}%`;
+  indexProgress.title = 'Semantic search index. Open Settings → Search to pause or manage it.';
+}
+let semanticPoll = 0;
+async function pollSemantic() {
+  window.clearTimeout(semanticPoll);
+  let busy = false, enabled = false;
+  try {
+    const status = await semanticApi.status();
+    semanticChanged(status);
+    busy = ['downloading', 'indexing'].includes(status.state); enabled = status.enabled;
+  } catch { /* The local backend may be restarting; try again later. */ }
+  semanticPoll = window.setTimeout(() => void pollSemantic(), document.hidden ? 60_000 : busy ? 3_000 : enabled ? 20_000 : 60_000);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) void pollSemantic(); });
+void pollSemantic();
 async function load(background = false) {
   const refresh = $<HTMLButtonElement>('#refresh');
   refresh.disabled = true;
@@ -436,7 +481,9 @@ function updateFilters(fit = false, preserve = false) {
   sortedSessions = [...filtered].sort((a, b) => sessionEnd(b) - sessionEnd(a));
   filteredIDs = new Set(filtered.map((s) => s.id));
   sessionSearch.setScope(filtered.map((s) => s.id));
-  graph = makeGraph(filtered, data.projects, preserve ? graph : undefined, graphGrouping);
+  // Topic grouping needs semantic topics; until they exist, keep the worktree graph.
+  const grouping = graphGrouping === 'topic' && !filtered.some((s) => s.topic) ? 'worktree' : graphGrouping;
+  graph = makeGraph(filtered, data.projects, preserve ? graph : undefined, grouping);
   nodeColors = new Map(graph.nodes.map((n) => [n.session.id, n.color]));
   scene?.setCutoff(playback);
   scene?.setGraph(graph, fit, preserve);
@@ -450,7 +497,6 @@ function updateFilters(fit = false, preserve = false) {
   if (preserve && focused) sessionList.getElement(sessionRows.get(focused)!)?.focus({ preventScroll: true });
   renderHistogram();
   if (selectedID && !filtered.some((s) => s.id === selectedID)) clearSelection();
-  else if (selectedID && selectedDetail) scene?.setFiles(selectedDetail.files);
   if (selectedID && selectedTimeline) scene?.setEvents(selectedTimeline.items);
   refreshIcons();
   const view = currentView(), fingerprint = JSON.stringify(view);
@@ -462,10 +508,10 @@ function renderGraphMessage() {
   const message = $('#graph-message');
   message.hidden = Boolean(filtered.length && scene);
   if (!filtered.length) message.innerHTML = data?.importing
-    ? '<div class="loading-orbit"><span></span><span></span><span></span></div><h3>Importing your sessions…</h3><p>Your map will appear when the import finishes.</p>'
+    ? '<div class="loading-orbit"><span></span><span></span><span></span></div><h3>Importing your sessions…</h3><p>Your graph will appear when the import finishes.</p>'
     : data && !data.sessions.length ? `${icon('folder')}<p>Choose a source with saved conversations to get started.</p><button class="primary-button" id="empty-sources">Choose sources ${icon('arrow-right')}</button>`
     : `${icon('search')}<h3>No matching sessions</h3><button class="text-button" id="clear-filters">Reset filters ${icon('rotate-ccw')}</button>`;
-  else if (!scene) message.innerHTML = sceneLoading ? '<h3>Preparing the map…</h3>' : `${icon('box')}<h3>WebGL is unavailable.</h3><p>You can explore every session and its file details in the list.</p>`;
+  else if (!scene) message.innerHTML = sceneLoading ? '<h3>Preparing the graph…</h3>' : `${icon('box')}<h3>WebGL is unavailable.</h3><p>You can explore every session and its file details in the list.</p>`;
   $('#clear-filters')?.addEventListener('click', () => resetFilters());
   $('#empty-sources')?.addEventListener('click', () => { if (data?.onboarding) openOnboarding(); else void imports.open(); });
   refreshIcons();
@@ -580,7 +626,6 @@ function animatePlayback(time: number) {
 function clearSelection() {
   const previous = selectedID;
   detailController?.abort(); timelineController?.abort();
-  $('#file-legend').hidden = true;
   detailRequest++;
   timelineRequest++;
   selectedID = null;
@@ -617,6 +662,43 @@ function renderConnections(container: HTMLElement, session: Session, initiallyEx
   });
 }
 
+let similarController: AbortController | undefined;
+/** Similar prompts, kept separate from recorded connections: similarity is never ancestry. */
+async function loadSimilar(session: Session) {
+  similarController?.abort();
+  const container = document.querySelector<HTMLElement>('#session-similar');
+  if (!container || !semanticEnabled) { if (container) container.hidden = true; scene?.setConstellations(session.id, []); return; }
+  const controller = similarController = new AbortController();
+  try {
+    const response = await fetch(`/api/sessiongraph/session/${encodeURIComponent(session.id)}/similar`, { signal: controller.signal });
+    if (!response.ok) throw new Error('Similar sessions unavailable');
+    const value = await response.json() as { available: boolean; items: { id: string; score: number }[] };
+    if (controller.signal.aborted || selectedID !== session.id) return;
+    const recorded = new Set([session.parentID, session.forkID, ...data!.sessions.filter((s) => s.parentID === session.id || s.forkID === session.id).map((s) => s.id)]);
+    const items = value.items.filter((item) => !recorded.has(item.id) && sessionsByID.has(item.id)).slice(0, 5);
+    container.hidden = !value.available || !items.length;
+    // Constellations draw the strongest of these on the graph, apart from recorded connections.
+    scene?.setConstellations(session.id, items.filter((item) => item.score >= 0.65).map((item) => ({ ...item, title: sessionsByID.get(item.id)!.title.slice(0, 44) })));
+    container.innerHTML = `<div class="section-label">Similar sessions<span title="Similarity of saved prompts. Not a recorded relationship.">by meaning</span></div>${items.map((item) => {
+      const similar = sessionsByID.get(item.id)!;
+      return `<button class="relation" data-related="${escape(item.id)}">${icon('sparkles')}<span><small>${escape(sourceName(similar.source))} · ${Math.round(item.score * 100)}% similar</small><strong>${escape(similar.title)}</strong></span>${icon('arrow-up-right')}</button>`;
+    }).join('')}`;
+    refreshIcons();
+  } catch { if (!controller.signal.aborted) container.hidden = true; }
+}
+
+/** Library-wide strong similarity pairs for idle highlights and the "All strong links" overlay. */
+async function loadStrongLinks() {
+  const key = semanticEnabled && preferences.constellations !== 'off' && data ? `${data.loadedAt}` : '';
+  if (key === strongLinksKey) return;
+  strongLinksKey = key;
+  if (!key) { scene?.setStrongLinks([]); return; }
+  try {
+    const value = await fetchJSON<{ available: boolean; links: [string, string, number][] }>('/api/sessiongraph/semantic/links', undefined, 'Constellations unavailable.');
+    if (strongLinksKey === key) scene?.setStrongLinks(value.links);
+  } catch { strongLinksKey = ''; }
+}
+
 function renderInspector(session: Session, reveal = true) {
   const project = data!.projects.find((p) => p.id === session.projectID);
   const kind = session.forkID ? 'Fork' : session.parentID ? 'Child session' : 'Session';
@@ -641,6 +723,7 @@ function renderInspector(session: Session, reveal = true) {
       ${session.linkedSessionIDs?.length ? `<section class="detail-section"><div class="section-label">Linked provider history</div>${session.linkedSessionIDs.map(id => `<button class="relation" data-history="${escape(id)}">${sourceIcon(id.split(':')[0])}<span>${escape(sourceName(id.split(':')[0]))}</span>${icon('arrow-up-right')}</button>`).join('')}</section>` : ''}
       <div id="file-detail"><section class="detail-section"><div class="section-label">Changed files</div><div class="detail-loading">${icon('loader-circle', 'spinning')}Loading changes…</div></section></div>
       <section id="session-connections" class="detail-section"></section>
+      <section id="session-similar" class="detail-section" hidden></section>
       <div id="session-tools"></div>
     </div>
   `;
@@ -649,6 +732,7 @@ function renderInspector(session: Session, reveal = true) {
   $('#close-inspector').addEventListener('click', () => { setPanel('inspector', false); $('#toggle-inspector').focus(); });
   $('#focus-session').addEventListener('click', () => { stopPlayback(); scene?.focus(session.id); });
   renderConnections($('#session-connections'), session, connectionsExpanded);
+  void loadSimilar(session);
   renderTimeline();
   disposeCommitHistory?.();
   disposeCommitHistory = showCommitHistory($('#commit-detail'), session.id, (id, revision) => {
@@ -662,7 +746,7 @@ function renderTimeline(timeline?: TimelineMarkers) {
   const notes = timeline ? [
     `${count(timeline.total)} ${timeline.total === 1 ? 'message' : 'messages'}`,
     commits ? `${count(commits)} ${commits === 1 ? 'commit marker' : 'commit markers'}` : '',
-    timeline.limited ? 'Map limit reached' : '',
+    timeline.limited ? 'Graph limit reached' : '',
   ].filter(Boolean) : ['Loading messages…'];
   $('#message-detail').innerHTML = `<div class="section-label">Session timeline</div><div class="event-key"><span style="--event-color:#ffffff"><i></i>User & assistant messages</span></div><p class="coverage-note">${notes.map(escape).join(' · ')}</p><button class="secondary-button explore-events">Explore messages ${icon('arrow-right')}</button>`;
   $('.explore-events').addEventListener('click', () => openEvents()); refreshIcons();
@@ -711,12 +795,11 @@ function renderDetail(detail: SessionDetail) {
   const toolsOpen = toolsRoot.querySelector('details')?.open ?? false;
   const expanded = root.querySelector<HTMLButtonElement>('#toggle-files')?.getAttribute('aria-expanded') === 'true';
   const fileRows = (items: SessionDetail['files']) => items.map((file) => `<li title="${escape(file.path)} · ${file.source}">${icon('file-code-2')}<div><strong>${escape(directoryLabel(file.path))}</strong>${file.path.includes('/') ? `<span>${escape(file.path.slice(0, file.path.lastIndexOf('/')))}</span>` : ''}</div><small>${file.steps}×</small></li>`).join('');
-  $('#file-legend').hidden = !files.length;
   root.innerHTML = `
     <section class="detail-section"><div class="section-label">Changed files<span>${count(files.length)}${detail.partial ? '+' : ''}</span></div>
     ${files.length ? `<ul class="file-list" id="changed-file-list">${fileRows(expanded ? files : files.slice(0, inspectorPreviewCount))}</ul>` : `<div class="no-files"><p>No file changes found.</p></div>`}
      ${files.length > inspectorPreviewCount ? `<button class="load-more" id="toggle-files" type="button" aria-controls="changed-file-list" aria-expanded="${expanded}">${expanded ? 'Show fewer files' : `Show all ${count(files.length)} files`}</button>` : ''}
-     ${detail.partial || !detail.snapshotSteps || files.length > 80 ? `<details class="file-coverage"><summary>File coverage</summary><p class="coverage-note">${[detail.partial ? 'Some changes may be missing.' : '', !detail.snapshotSteps ? 'Snapshots unavailable.' : '', files.length > 80 ? '80 files shown on the map.' : ''].filter(Boolean).join(' ')}</p></details>` : ''}
+     ${detail.partial || !detail.snapshotSteps ? `<details class="file-coverage"><summary>File coverage</summary><p class="coverage-note">${[detail.partial ? 'Some changes may be missing.' : '', !detail.snapshotSteps ? 'Snapshots unavailable.' : ''].filter(Boolean).join(' ')}</p></details>` : ''}
      ${detail.nextCursor ? '<p class="coverage-note" id="history-loading" role="status">Loading full history…</p>' : ''}</section>
     ${detail.locations.length ? `<details class="more-details detail-section"><summary>Directory moves ${icon('chevron-down')}</summary>${detail.locations.map((l) => `<div class="location-entry"><span>${timestamp(l.time)}</span><code>${escape(l.directory)}</code></div>`).join('')}</details>` : ''}
   `;
@@ -730,7 +813,6 @@ function renderDetail(detail: SessionDetail) {
     if (!showAll) button.scrollIntoView({ block: 'nearest' });
     refreshIcons();
   });
-  scene?.setFiles(files);
   refreshIcons();
 }
 
@@ -781,7 +863,6 @@ function selectSession(id: string) {
   selectedID = id;
   selectedDetail = undefined;
   selectedTimeline = undefined;
-  $('#file-legend').hidden = true;
   history.replaceState(null, '', `?session=${encodeURIComponent(id)}`);
   scene?.select(id);
   renderInspector(session);

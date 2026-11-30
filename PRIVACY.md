@@ -10,6 +10,8 @@ GitHub sign-in alone does not publish anything. SessionGraph builds the preview 
 - **Optional:** token counts, session and message timestamps, message counts, recognized model names, and coding-tool names. Disabled fields are omitted.
 - **Never included:** conversation text, code, tool inputs or outputs, project or session names, file paths, native session IDs, credentials, or costs.
 
+If semantic search is on, a published snapshot can also include anonymous similarity scores between pairs of the selected sessions (the **Similar sessions** field). It contains no text or vectors and can be turned off before publishing.
+
 Anyone can view a published graph at `/@<github_username>` or find it in **Explore graphs**. Anonymous session labels do not anonymize your profile; timestamps and activity can reveal work patterns. The site stores the latest confirmed snapshot. **Unpublish** in the app or on the [account page](https://sessiongraph.ai/account) removes the hosted copy, not copies others already saved. Signing out does not unpublish.
 
 ## Local files and network access
@@ -40,6 +42,6 @@ Setup copies CLI files to a per-user application-data directory and adds it to
 your shell profiles or Windows user PATH, preserving existing entries.
 See [CLI installation](docs/cli.md#install).
 
-Desktop updates contact GitHub, and npm installs contact the npm registry. Those requests do not include session history. The hosted service handles optional GitHub sign-in, publishing, and organization features. Organizations do not share your local history. If you explicitly continue a conversation in another coding tool, that tool may send the handoff context to its model provider under its own settings.
+Desktop updates contact GitHub, and npm installs contact the npm registry. Those requests do not include session history. Semantic search is off by default; enabling it downloads a pinned embedding model from Hugging Face once, without session content, and then embeds your saved prompts on this computer. Deleting semantic data removes the model and vectors and keeps your history. The hosted service handles optional GitHub sign-in, publishing, and organization features. Organizations do not share your local history. If you explicitly continue a conversation in another coding tool, that tool may send the handoff context to its model provider under its own settings.
 
 To check local behavior, disconnect from the internet and browse or search an already imported library. You can also inspect the [source adapters](server/adapters/), [local API](server/standalone.ts), and [public graph format](packages/core/src/public-graph.ts).

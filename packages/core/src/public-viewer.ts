@@ -95,11 +95,16 @@ export function createPublicViewer(host: HTMLElement, input: PublicGraph, option
     if (panels) { setList(panels.browser); setDetails(panels.details && selected !== null); panels = undefined; }
     scene?.setPlaying(false); play.innerHTML = icon('play'); play.setAttribute('aria-label', 'Play timeline');
   }
+  /** Published similarity pairs, strongest first, keyed like the layout's session IDs. */
+  const strongLinks = () => [...(value.links ?? [])].sort((x, y) => y[2] - x[2]).map(([a, b, score]): [string, string, number] => [String(a), String(b), score]);
   function select(id: string | null) {
     stop();
     const session = id === null ? undefined : value.sessions[Number(id)];
     selected = session && visible.some(s => s.id === session.id) ? session.id : null;
     scene?.select(selected === null ? null : String(selected));
+    // The selected session's strongest published matches, as constellations.
+    if (selected !== null) scene?.setConstellations(String(selected), (value.links ?? []).filter(([a, b, score]) => (a === selected || b === selected) && score >= .65)
+      .slice(0, 5).map(([a, b, score]) => { const other = a === selected ? b : a; return { id: String(other), score, title: `Session ${other + 1}` }; }));
     scene?.setEvents([]); markers = []; body.replaceChildren(); setDetails(selected !== null);
     for (const card of list.querySelectorAll<HTMLButtonElement>('button')) card.setAttribute('aria-pressed', String(card.dataset.session === String(selected)));
     if (selected === null || !session) return;
@@ -158,7 +163,7 @@ export function createPublicViewer(host: HTMLElement, input: PublicGraph, option
     }).sort(newestPublicSessionFirst);
     if (!reuseLayout || visible.length !== value.sessions.length) graph = publicGraphLayout(value, new Set(visible.map(s => s.id)));
     sessionCount = playbackSessions(graph.nodes.map(n => n.session)); tokens = playbackTokens(graph.nodes.map(n => n.session), { allSources: true });
-    scene?.setGraph(graph, true); select(null);
+    scene?.setGraph(graph, true); scene?.setStrongLinks(strongLinks()); select(null);
     const buckets = timelineBuckets(graph.nodes.map(n => sessionEnd(n.session)), graph.start, graph.end), max = Math.max(1, ...buckets);
     part('histogram').replaceChildren(...buckets.map(count => { const bar = document.createElement('span'); bar.style.height = `${Math.max(4, count / max * 100)}%`; bar.style.opacity = count ? '.8' : '.15'; return bar; }));
     $('[data-range-label]').textContent = !visible.length ? 'No sessions' : value.settings.timestamps ? `${shortDate(graph.start)} — ${shortDate(graph.end, true)}` : 'Timeline';

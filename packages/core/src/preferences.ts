@@ -1,4 +1,4 @@
-export type GraphGrouping = 'repository' | 'worktree';
+export type GraphGrouping = 'repository' | 'worktree' | 'topic';
 
 export interface Preferences {
   autoImport: boolean;
@@ -20,19 +20,23 @@ export interface Preferences {
   trailFlow: boolean;
   trailSpeed: number;
   relationships: boolean;
+  /** Arcs between sessions with similar prompts (semantic search). Never ancestry. */
+  constellations: 'selected' | 'all' | 'off';
   messageDots: boolean;
   playbackSpeed: number;
+  /** Which default set saved values were written against; enables one-time default migrations. */
+  defaultsRevision: number;
 }
 
 export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
   autoImport: false,
   muted: false, clickSounds: true, clickVolume: 35,
   motion: 'system', grouping: 'worktree', density: 'comfortable', panelOpacity: 90,
-  quality: 'balanced', bloom: 32, stars: true, labels: true, nodeScale: 100, focusDimming: true,
-  trails: 'all', trailOpacity: 34, trailFlow: false, trailSpeed: 25, relationships: true, messageDots: true, playbackSpeed: 1,
+  quality: 'balanced', bloom: 10, stars: true, labels: true, nodeScale: 75, focusDimming: true,
+  trails: 'all', trailOpacity: 34, trailFlow: false, trailSpeed: 25, relationships: true, constellations: 'selected', messageDots: true, playbackSpeed: 1, defaultsRevision: 3,
 });
 export const PREFERENCES_KEY = 'sessiongraph.preferences';
-const choices = { motion: ['system', 'on', 'off'], grouping: ['repository', 'worktree'], density: ['comfortable', 'compact'], quality: ['performance', 'balanced', 'high'], trails: ['all', 'selected', 'off'] };
+const choices = { motion: ['system', 'on', 'off'], grouping: ['repository', 'worktree', 'topic'], density: ['comfortable', 'compact'], quality: ['performance', 'balanced', 'high'], trails: ['all', 'selected', 'off'], constellations: ['selected', 'all', 'off'] };
 const ranges = { clickVolume: [0, 100], panelOpacity: [55, 100], bloom: [0, 75], nodeScale: [60, 180], trailOpacity: [0, 100], trailSpeed: [10, 100], playbackSpeed: [.25, 3] };
 
 export function normalizePreferences(value: unknown): Preferences {
@@ -48,6 +52,11 @@ export function normalizePreferences(value: unknown): Preferences {
       if (typeof item === 'number' && Number.isFinite(item)) Object.assign(result, { [key]: Math.max(min, Math.min(max, item)) });
     } else if (typeof item === 'boolean') Object.assign(result, { [key]: item });
   }
+  // Revisions 2 and 3 made orbs smaller and glow softer. Saved values equal to an
+  // earlier default were never chosen deliberately, so they follow the new ones.
+  const revision = typeof input.defaultsRevision === 'number' ? input.defaultsRevision : 1;
+  if (revision < 2 && result.nodeScale === 100) result.nodeScale = DEFAULT_PREFERENCES.nodeScale;
+  if ((revision < 2 && result.bloom === 32) || (revision === 2 && result.bloom === 18)) result.bloom = DEFAULT_PREFERENCES.bloom;
   return result;
 }
 

@@ -46,8 +46,12 @@ export const connectionPositions = (from: GraphNode, to: GraphNode) => [
 
 export function makeGraph(sessions: Session[], projects: Project[], previous?: Graph, grouping?: GraphGrouping): Graph {
   if (!sessions.length) return { nodes: [], edges: [], lanes: [], start: 0, end: 0 };
+  const topicParents = grouping === 'topic' ? new Map(sessions.map((s) => [s.id, s])) : undefined;
+  // Child sessions follow their recorded parent's topic so subagent trails stay beside it.
+  const topicOf = (session: Session) => (session.parentID && !session.forkID && topicParents?.get(session.parentID)?.topic) || session.topic;
   const keyFor = (session: Session) => {
     if (!grouping) return laneKey(session);
+    if (grouping === 'topic') return JSON.stringify(['topic', topicOf(session)?.id ?? null]);
     const checkout = grouping === 'repository' ? session.checkout?.repository : session.checkout?.worktree;
     if (checkout) return JSON.stringify([grouping, checkout]);
     return session.directory ? JSON.stringify(['directory', directoryPath(session.directory)]) : JSON.stringify([grouping, null]);
@@ -84,7 +88,8 @@ export function makeGraph(sessions: Session[], projects: Project[], previous?: G
     const directory = group[0].directory;
     const lane: Lane = {
       key, slot: index, color,
-      label: grouping === 'repository' ? group[0].checkout?.repositoryLabel || (directory ? directoryLabel(directory) : 'Unknown repository')
+      label: grouping === 'topic' ? topicOf(group[0])?.label || 'Not yet indexed'
+        : grouping === 'repository' ? group[0].checkout?.repositoryLabel || (directory ? directoryLabel(directory) : 'Unknown repository')
         : grouping === 'worktree' ? (group[0].checkout ? directoryLabel(group[0].checkout.worktree) : directory ? directoryLabel(directory) : 'Unknown worktree')
         : directory ? directoryLabel(directory) : project?.name || group[0].projectID || 'Unknown directory',
       kind: grouping === 'worktree' && group[0].checkout || !grouping && directory && worktrees.has(directoryPath(directory)) ? 'worktree' : 'directory',

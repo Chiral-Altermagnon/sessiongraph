@@ -20,3 +20,18 @@ export type SearchResponse =
   | { type: 'results'; request: number; hits: SearchHit[]; total: number; elapsed: number; error?: string }
   | { type: 'status'; status: IndexStatus }
   | { type: 'error'; message: string };
+/** Local embedding index state. Semantic search is opt-in and never part of import. */
+export interface SemanticStatus {
+  enabled: boolean;
+  paused: boolean;
+  state: 'off' | 'downloading' | 'indexing' | 'ready' | 'paused' | 'error';
+  model: { name: string; license: string; bytes: number; downloaded: boolean };
+  download?: { received: number; total: number };
+  indexed: number;
+  total: number;
+  topics: number;
+  etaSeconds?: number;
+  error?: string;
+}
+/** A session whose saved prompts are close in meaning to the query; not a keyword match. */
+export interface SemanticHit { id: string; score: number; excerpt: string }

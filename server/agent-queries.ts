@@ -43,9 +43,11 @@ function query<S extends z.ZodRawShape>(name: string, path: string, description:
 // Explicit allowlist, shared by HTTP discovery, validation and MCP tools.
 export const agentQueries = [
   query('list_sessions', '/v1/sessions', 'List compact session summaries by most recent activity. Use get_session for detail or get_stats for counts.', { ...filters, ...page }, (s, v) => s.listSessionSummaries(selection(v), v)),
-  query('search_sessions', '/v1/search', 'Search saved titles, messages, tools, and files. Returns ranked excerpts and coverage.', {
+  query('search_sessions', '/v1/search', 'Search saved titles, messages, tools, and files. When semantic search is enabled, also matches saved prompts by meaning across languages (source "Similar meaning"). Returns ranked excerpts and coverage.', {
     query: z.string().min(1).max(300), ...filters, ...page,
+    mode: z.enum(['hybrid','keyword']).optional().describe('hybrid (default) adds meaning-based matches when available; keyword uses exact terms only.'),
   }, (s, v) => s.searchSessions(v.query, selection(v), v)),
+  query('find_similar_sessions', '/v1/sessions/{id}/similar', 'Find sessions whose saved prompts are similar in meaning. Requires semantic search. Excludes recorded parents, children, forks and links; similarity is not ancestry.', { ...id, ...page }, (s, v) => s.similarSessions(v.id, v)),
   query('get_session', '/v1/sessions/{id}', 'Get session metadata, usage, and history coverage.', id, (s, v) => s.getSession(v.id)),
   query('list_messages', '/v1/sessions/{id}/messages', 'Read saved messages, newest first.', { ...id, ...page }, (s, v) => s.getMessages(v.id, v)),
   query('list_events', '/v1/sessions/{id}/events', 'Inspect saved events and tool results. Pass item to read an event.', {

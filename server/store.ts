@@ -19,6 +19,17 @@ import { COMMIT_EXTRACTOR_VERSION } from './commit-extraction';
 import { IMPORT_METADATA_VERSION, summarizeUsage } from './usage';
 import { iterate } from './sqlite';
 
+/** Derived, opt-in embedding data. Older app versions ignore these tables; deleting them keeps history. */
+const SEMANTIC_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS semantic_sessions (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    version TEXT NOT NULL, model TEXT NOT NULL, chunks INTEGER NOT NULL, prompts INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS semantic_chunks (session_id TEXT NOT NULL REFERENCES semantic_sessions(session_id) ON DELETE CASCADE,
+    chunk INTEGER NOT NULL, text TEXT NOT NULL, vector BLOB NOT NULL, PRIMARY KEY(session_id, chunk));
+  CREATE TABLE IF NOT EXISTS semantic_topics (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    topic INTEGER NOT NULL, label TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS semantic_links (a TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    b TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, score REAL NOT NULL, PRIMARY KEY(a, b));`;
+
 /** SessionGraph owns this database. No adapter opens or modifies a harness database. */
 export class SessionGraphStore {
   private owner = randomUUID();
@@ -52,6 +63,7 @@ export class SessionGraphStore {
       CREATE INDEX IF NOT EXISTS messages_order ON messages(session_id, ordinal);
       CREATE TABLE IF NOT EXISTS search_cache (id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, data TEXT NOT NULL, characters INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS import_lock (id INTEGER PRIMARY KEY, owner TEXT NOT NULL, pid INTEGER NOT NULL, heartbeat INTEGER NOT NULL);
+      ${SEMANTIC_SCHEMA}
     `);
     if (!this.db.prepare('PRAGMA table_info(search_cache)').all().some((column) => column.name === 'characters')) {
       this.db.exec("ALTER TABLE search_cache ADD COLUMN characters INTEGER NOT NULL DEFAULT 0; UPDATE search_cache SET characters=json_extract(data, '$.characters');");
@@ -162,13 +174,13 @@ export class SessionGraphStore {
       sessions: Number(this.db.prepare(`SELECT COUNT(*) AS n FROM sessions WHERE source IN (${selected})`).get(ids)!.n),
       messages: count('messages', 'session_id'), events: count('timeline_items', 'session_id'),
       commits: count('session_commits', 'session_id'), pullRequests: count('session_pull_requests', 'session_id'),
-      searchCheckpoints: count('search_cache', 'id'),
+      searchCheckpoints: count('search_cache', 'id'), semanticSessions: count('semantic_sessions', 'session_id'),
       projects: Number(this.db.prepare(`SELECT COUNT(*) AS n FROM projects WHERE ${orphanProjects}`).get(ids, ids)!.n),
     };
     if (!dryRun) {
       this.setting('selected', this.selected().filter(source => !sources.includes(source)));
       this.setting('sourcePaths', Object.fromEntries(Object.entries(this.setting<Record<string, string>>('sourcePaths') || {}).filter(([source]) => !sources.includes(source))));
-      // Foreign keys cascade to messages, events, coverage, commits, PRs and search.
+      // Foreign keys cascade to messages, events, coverage, commits, PRs, search and embeddings.
       this.db.prepare(`DELETE FROM sessions WHERE source IN (${selected})`).run(ids);
       this.db.prepare(`DELETE FROM projects WHERE ${orphanProjects}`).run(ids, ids);
       this.db.prepare(`DELETE FROM sources WHERE id IN (${selected})`).run(ids);
@@ -233,6 +245,7 @@ export class SessionGraphStore {
       const activity = this.db.prepare(activitySQL).get(s.id);
       this.db.prepare('UPDATE sessions SET metadata=?, imported_revision=?, locator=? WHERE id=?').run(JSON.stringify({ ...s, activity, commits }), candidate.revision, JSON.stringify(candidate.locator), s.id);
       this.db.prepare('DELETE FROM search_cache WHERE id=?').run(s.id);
+      this.db.prepare('DELETE FROM semantic_sessions WHERE session_id=?').run(s.id);
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }

@@ -83,7 +83,7 @@ export function createImports(onChange: (background: boolean) => Promise<void>, 
       if (initialSetup) {
         setupImport = Boolean(sources?.length);
         if (view === startedView && dialog.open) dialog.close();
-        if (sources?.length) notice('Import started. You can explore the map as soon as your sessions are ready.');
+        if (sources?.length) notice('Import started. You can explore the graph as soon as your sessions are ready.');
         await onChange(true);
       }
       if (disposed) return;

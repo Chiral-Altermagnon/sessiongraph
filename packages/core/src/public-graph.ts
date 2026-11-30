@@ -7,10 +7,13 @@ import type { Graph, Session } from './types';
 export { publicModel } from './public-model.ts';
 export const PUBLIC_FIELDS = {
   tokens: 'Tokens', timestamps: 'Session times', messageCounts: 'Message counts',
-  messageTimestamps: 'Message times', model: 'Models', harness: 'Harness',
+  messageTimestamps: 'Message times', model: 'Models', harness: 'Harness', similarity: 'Similar sessions',
 } as const;
 export type PublishingSettings = Record<keyof typeof PUBLIC_FIELDS, boolean>;
-export const DEFAULT_PUBLISHING: PublishingSettings = { tokens: true, timestamps: true, messageCounts: true, messageTimestamps: true, model: true, harness: true };
+export const DEFAULT_PUBLISHING: PublishingSettings = { tokens: true, timestamps: true, messageCounts: true, messageTimestamps: true, model: true, harness: true, similarity: true };
+/** Older snapshots predate similarity links; their settings omit the key and mean "not shared". */
+const LEGACY_SETTINGS = Object.keys(DEFAULT_PUBLISHING).filter(key => key !== 'similarity');
+export const PUBLIC_GRAPH_MAX_LINKS = 3000;
 export function publishingSettings(value: unknown): PublishingSettings {
   const result = { ...DEFAULT_PUBLISHING };
   if (object(value)) for (const key of Object.keys(result) as (keyof PublishingSettings)[]) if (typeof value[key] === 'boolean') result[key] = value[key];
@@ -37,7 +40,11 @@ export interface PublicSession {
   harness?: string | null;
 }
 /** The entire public wire format: settings determine the exact keys allowed. */
-export interface PublicGraph { version: 1; settings: PublishingSettings; sessions: PublicSession[] }
+export interface PublicGraph {
+  version: 1; settings: PublishingSettings; sessions: PublicSession[];
+  /** Anonymous similar-session pairs [a, b, score]: a < b, two-decimal cosine similarity, no content. */
+  links?: [number, number, number][];
+}
 
 /** Anonymous IDs are assigned in creation order, even when timestamps are hidden. */
 export function publicSessionRecency(session: PublicSession) {
@@ -53,7 +60,7 @@ export const PUBLIC_GRAPH_MAX_MESSAGE_TIMES = 100_000;
 export const PUBLIC_GRAPH_DISCLOSURE = 'Visible on your profile and in Explore. Names, messages, code, paths, and costs stay private.';
 
 /** Construct, never redact/spread. Message stats must already contain no content. */
-export function publishableGraph(sessions: readonly Session[], settings: PublishingSettings, messages: ReadonlyMap<string, PublicMessageStats> = new Map()): PublicGraph {
+export function publishableGraph(sessions: readonly Session[], settings: PublishingSettings, messages: ReadonlyMap<string, PublicMessageStats> = new Map(), similar: readonly (readonly [string, string, number])[] = []): PublicGraph {
   const fields = publishingSettings(settings);
   const ordered = [...sessions].sort((a, b) => a.created - b.created || a.id.localeCompare(b.id));
   const ids = new Map(ordered.map((session, index) => [session.id, index]));
@@ -80,6 +87,19 @@ export function publishableGraph(sessions: readonly Session[], settings: Publish
     if (fields.harness) result.harness = isKnownSource(session.source) ? session.source! : null;
     return result;
   }) };
+  if (fields.similarity) {
+    // Only pairs among published sessions, strongest first; scores keep two decimals.
+    const seen = new Set<string>(), links: [number, number, number][] = [];
+    for (const [first, second, score] of [...similar].sort((x, y) => y[2] - x[2])) {
+      const a = ids.get(first), b = ids.get(second);
+      if (a === undefined || b === undefined || a === b || !(score > 0 && score <= 1)) continue;
+      const pair: [number, number, number] = [Math.min(a, b), Math.max(a, b), Math.round(score * 100) / 100], key = `${pair[0]}:${pair[1]}`;
+      if (seen.has(key)) continue;
+      seen.add(key); links.push(pair);
+      if (links.length === PUBLIC_GRAPH_MAX_LINKS) break;
+    }
+    graph.links = links;
+  }
   if (fields.messageTimestamps) {
     // Reserve the metadata first. A count-only bound can still exceed the byte
     // limit on larger libraries; timestamp omissions remain explicit on the wire.
@@ -107,9 +127,10 @@ const nullableCount = (value: unknown) => value === null || integer(value);
 /** No unknown keys, no free text, no disabled fields: enforced again on the website. */
 export function validatePublicGraph(value: unknown): PublicGraph {
   const fail = () => { throw new Error('Invalid anonymous graph. Reopen the publishing preview and try again.'); };
-  if (!exact(value, ['version', 'settings', 'sessions']) || value.version !== 1 || !Array.isArray(value.sessions)) return fail();
-  if (!exact(value.settings, Object.keys(DEFAULT_PUBLISHING)) || Object.values(value.settings).some(v => typeof v !== 'boolean')) return fail();
+  if (!object(value) || !object(value.settings)) return fail();
+  if (!exact(value.settings, Object.keys(DEFAULT_PUBLISHING)) && !exact(value.settings, LEGACY_SETTINGS) || Object.values(value.settings).some(v => typeof v !== 'boolean')) return fail();
   const settings = value.settings as PublishingSettings;
+  if (!exact(value, ['version', 'settings', 'sessions', ...(settings.similarity && Object.hasOwn(value, 'links') ? ['links'] : [])]) || value.version !== 1 || !Array.isArray(value.sessions)) return fail();
   if (settings.messageTimestamps && (!settings.timestamps || !settings.messageCounts)) return fail();
   if (value.sessions.length < 1 || value.sessions.length > PUBLIC_GRAPH_MAX_SESSIONS) throw new Error(`Choose between 1 and ${PUBLIC_GRAPH_MAX_SESSIONS.toLocaleString('en')} sessions to publish.`);
   const keys = ['id', 'group', 'parent', 'fork', ...(settings.timestamps ? ['timestamps'] : []), ...(settings.tokens ? ['tokens'] : []), ...(settings.messageCounts ? ['messages'] : []), ...(settings.messageTimestamps ? ['messageTimes'] : []), ...(settings.model ? ['model'] : []), ...(settings.harness ? ['harness'] : [])];
@@ -133,6 +154,15 @@ export function validatePublicGraph(value: unknown): PublicGraph {
     if (settings.harness && s.harness !== null && (typeof s.harness !== 'string' || !isKnownSource(s.harness))) return fail();
   }
   const sessions = value.sessions as PublicSession[];
+  if (Object.hasOwn(value, 'links')) {
+    const links = value.links, seen = new Set<string>();
+    if (!Array.isArray(links) || links.length > PUBLIC_GRAPH_MAX_LINKS) return fail();
+    for (const link of links) {
+      if (!Array.isArray(link) || link.length !== 3 || !integer(link[0], sessions.length - 1) || !integer(link[1], sessions.length - 1) || link[0] >= link[1]) return fail();
+      if (typeof link[2] !== 'number' || !(link[2] > 0 && link[2] <= 1) || Math.round(link[2] * 100) !== link[2] * 100 || seen.has(`${link[0]}:${link[1]}`)) return fail();
+      seen.add(`${link[0]}:${link[1]}`);
+    }
+  }
   // Iterative cycle detection: no stack overflow on hostile or deep ancestry.
   const colors = new Uint8Array(sessions.length);
   for (let i = 0; i < sessions.length; i++) {

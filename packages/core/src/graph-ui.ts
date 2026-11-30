@@ -33,7 +33,7 @@ export function soundButton(muted: boolean) {
 
 export function graphHelp(id: string, keys: readonly (keyof typeof mapShortcut)[], extra = '') {
   const hints = keys.map(key => mapShortcut[key]);
-  return `<dialog class="graph-help" id="${id}" aria-labelledby="${id}-title">${graphButton('x', 'Close help', { 'data-close-help': true })}<h2 id="${id}-title">Explore the map</h2>
+  return `<dialog class="graph-help" id="${id}" aria-labelledby="${id}-title">${graphButton('x', 'Close help', { 'data-close-help': true })}<h2 id="${id}-title">Explore the graph</h2>
     <div class="graph-help-rows"><div><span>Orbit</span><kbd>Drag</kbd></div><div><span>Zoom</span><kbd>Scroll / pinch</kbd></div><div><span>Pan</span><kbd>Right-drag</kbd></div>
     ${hints.map(([glyph, key, label]) => `<div><span>${icon(glyph)}${label}</span><kbd>${key}</kbd></div>`).join('')}</div>
     <p>Time runs left to right. Select a session to inspect its details, or click empty space to clear the selection.</p>${extra}</dialog>`;

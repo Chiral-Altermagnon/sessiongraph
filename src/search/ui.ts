@@ -4,6 +4,7 @@ import type { SessionGraphData, Session } from '@sessiongraph/core/types';
 import { sourceName, sourceIcon } from '@sessiongraph/core/sources';
 import { contentVersion } from './persistence';
 import type { ContentPage, IndexStatus, SearchHit, SearchRequest, SearchResponse } from './types';
+import { describeSemantic, semanticApi } from '../semantic';
 
 const escape = (text: string) => text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 export function highlight(text: string, terms: string[]): string {
@@ -28,9 +29,9 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
   dialog.setAttribute('aria-label', 'Search sessions');
   dialog.innerHTML = `
     <div class="search-command"><span class="search-command-icon" aria-hidden="true">${icon('search')}</span><input id="session-query" type="search" placeholder="Search sessions, messages, files…" autocomplete="off" spellcheck="false" role="combobox" aria-label="Search all sessions" aria-autocomplete="list" aria-expanded="true" aria-controls="search-results"/><button class="icon-button search-close" aria-label="Close search" title="Close (Esc)">${icon('x')}</button></div>
-    <div class="search-options"><select id="search-scope" aria-label="Search scope" title="Switch scope (Alt+S)"><option value="all">All history</option><option value="view">Current view</option></select><button id="search-conversations" class="search-chip" aria-label="Index conversations" aria-pressed="true" title="Pause or resume background indexing. Indexed messages, tools, and files remain searchable.">Conversations</button><span id="search-index-state" role="status">Loading index…</span></div>
+    <div class="search-options"><select id="search-scope" aria-label="Search scope" title="Switch scope (Alt+S)"><option value="all">All history</option><option value="view">Current view</option></select><span class="search-indexes"><span id="search-index-state" role="status">Keywords · loading…</span><span id="search-semantic-state" hidden></span></span></div>
     <div class="search-body"><div id="search-results" class="search-results" role="listbox" aria-label="Matching sessions"><div class="search-results-inner"></div></div><aside id="search-preview" class="search-preview" aria-label="Session preview"></aside></div>
-    <div class="search-footer"><span id="search-result-status" role="status">Loading sessions…</span><button id="search-more" hidden>More results</button><details class="search-syntax"><summary title="Search filters and cache">Filters</summary><div><code>project:sessiongraph</code><code>model:claude</code><code>in:files package.json</code><code>is:fork</code><code>after:2026-09-01</code><code>"exact phrase"</code><button id="search-clear-cache" title="Clear saved search text and pause indexing. Titles remain searchable; enable Conversations to rebuild.">Clear saved index</button></div></details><span class="search-keys"><kbd>↑↓</kbd> navigate <kbd>↵</kbd> open</span></div>`;
+    <div class="search-footer"><span id="search-result-status" role="status">Loading sessions…</span><button id="search-more" hidden>More results</button><details class="search-syntax"><summary title="Search filters and cache">Filters</summary><div><code>project:sessiongraph</code><code>model:claude</code><code>in:files package.json</code><code>is:fork</code><code>after:2026-09-01</code><code>"exact phrase"</code><button id="search-clear-cache" title="Clear saved keyword search text and rebuild it from your library. Imported sessions and the semantic index are kept.">Clear saved index</button></div></details><span class="search-keys"><kbd>↑↓</kbd> navigate <kbd>↵</kbd> open</span></div>`;
   document.body.append(dialog);
   const $ = <T extends HTMLElement = HTMLElement>(selector: string) => dialog.querySelector<T>(selector)!;
   const input = $<HTMLInputElement>('#session-query');
@@ -42,7 +43,7 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
   let sourceID: string | undefined;
   let hits: SearchHit[] = [], active = 0, total = 0, request = 0, limit = 80;
   let queryFrame = 0, started = 0, elapsed = 0, pending = false, composing = false;
-  let conversations = true, status: IndexStatus | undefined;
+  let status: IndexStatus | undefined;
   let returnFocus: HTMLElement | null = null;
   let previewController: AbortController | undefined;
   let previewTimer = 0, previewKey = '';
@@ -54,11 +55,26 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
   let renderedHits: SearchHit[] | undefined, rowsFrame = 0;
   const send = (message: SearchRequest) => worker.postMessage(message);
 
+  let semanticTimer = 0;
+  /** Meaning-based results are opt-in; show their indexing state only when enabled. */
+  async function updateSemantic() {
+    window.clearTimeout(semanticTimer);
+    if (!dialog.open) return;
+    const chip = $('#search-semantic-state');
+    try {
+      const status = await semanticApi.status(), described = describeSemantic(status);
+      chip.hidden = !status.enabled; chip.textContent = described.short;
+      if (status.enabled && status.indexed) void fetch('/api/sessiongraph/semantic/warm', { method: 'POST', headers: { 'X-SessionGraph-Action': 'semantic' } }).catch(() => {});
+      chip.title = `${described.text} Meaning-based results are labeled “Similar meaning”. Quoted phrases and in: filters use exact keywords.`;
+      if (status.enabled && ['downloading', 'indexing'].includes(status.state)) semanticTimer = window.setTimeout(() => void updateSemantic(), 4000);
+    } catch { chip.hidden = true; }
+  }
   function updateStatus() {
     if (!status) return;
     const state = $('#search-index-state');
-    state.textContent = status.storage === 'restoring' ? 'Restoring saved index…' : status.complete === status.total && status.total ? `Conversations ready${status.storage === 'local' ? ' · saved locally' : ''}` : `${status.indexed.toLocaleString()} / ${status.total.toLocaleString()} conversations${!conversations ? ' · paused' : status.active ? ' · indexing' : ' · partial'}`;
-    state.title = `Titles and metadata cover all ${status.total.toLocaleString()} imported sessions. ${status.complete.toLocaleString()} conversations have all supported text indexed. ${status.failed ? `${status.failed} unavailable; toggle Conversations to retry. ` : ''}${status.limited ? 'Large histories are sampled; missing matches may be in unindexed text. ' : ''}${status.storage === 'memory' ? 'Saving unavailable; search continues in memory.' : `Saved in local SQLite. ${status.restored.toLocaleString()} conversations restored; unchanged pages are reused. Clear saved index under Filters. Imported sessions remain saved.`}`;
+    // Keyword indexing always runs in the background; this only reports its coverage.
+    state.textContent = status.storage === 'restoring' ? 'Keywords · restoring…' : status.complete === status.total && status.total ? 'Keywords · ready' : `Keywords · ${status.indexed.toLocaleString()} / ${status.total.toLocaleString()}${status.active ? ' · indexing' : status.limited ? ' · sampled' : ''}`;
+    state.title = `Titles and metadata cover all ${status.total.toLocaleString()} imported sessions. ${status.complete.toLocaleString()} conversations have all supported text indexed. ${status.failed ? `${status.failed} unavailable; reopen search to retry. ` : ''}${status.limited ? 'Large histories are sampled; missing matches may be in unindexed text. ' : ''}${status.storage === 'memory' ? 'Saving unavailable; search continues in memory.' : `Saved in local SQLite. ${status.restored.toLocaleString()} conversations restored; unchanged pages are reused. Clear saved index under Filters. Imported sessions remain saved.`}`;
   }
   function renderRows() {
     cancelAnimationFrame(rowsFrame); rowsFrame = 0;
@@ -102,7 +118,7 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
     }).slice(0, 4) || [];
     const conversation = page?.fragments.filter((f) => ['You', 'Assistant'].includes(f.kind)).slice(0, 5).reverse() || [];
     const lines = matching.length ? matching : conversation;
-    preview.innerHTML = `<div class="search-preview-heading"><span>${escape(projects.get(session.projectID) || 'Session')}</span><h2>${highlight(session.title, terms)}</h2><p>${escape(session.model)} · ${new Date(session.created).toLocaleDateString()}</p><button class="secondary-button search-open">Explore session <span aria-hidden="true">↗</span></button></div>${hit.excerpt ? `<section class="search-preview-section"><h3>Matching passage</h3><p>${highlight(hit.excerpt, terms)}</p></section>` : ''}<section class="search-preview-section"><h3>${matching.length ? 'Matching context' : 'Recent conversation'}</h3>${loading ? '<p class="preview-loading">Loading preview…</p>' : failed ? '<p>Preview unavailable.</p><button class="text-button preview-retry">Retry</button>' : lines.length ? lines.map((fragment) => `<article><span>${escape(fragment.kind)}</span><p>${highlight(excerpt(fragment.text, terms, 360), terms)}</p></article>`).join('') : '<p>No conversation text in this batch.</p>'}${page && (page.nextCursor || page.truncated) ? '<p class="preview-coverage">Recent messages · partial preview</p>' : ''}</section>`;
+    preview.innerHTML = `<div class="search-preview-heading"><span>${escape(projects.get(session.projectID) || 'Session')}</span><h2>${highlight(session.title, terms)}</h2><p>${escape(session.model)} · ${new Date(session.created).toLocaleDateString()}</p><button class="secondary-button search-open">Explore session <span aria-hidden="true">↗</span></button></div>${hit.excerpt ? `<section class="search-preview-section"><h3>${hit.source === 'Similar meaning' ? 'Similar prompt' : 'Matching passage'}</h3><p>${highlight(hit.excerpt, terms)}</p></section>` : ''}<section class="search-preview-section"><h3>${matching.length ? 'Matching context' : 'Recent conversation'}</h3>${loading ? '<p class="preview-loading">Loading preview…</p>' : failed ? '<p>Preview unavailable.</p><button class="text-button preview-retry">Retry</button>' : lines.length ? lines.map((fragment) => `<article><span>${escape(fragment.kind)}</span><p>${highlight(excerpt(fragment.text, terms, 360), terms)}</p></article>`).join('') : '<p>No conversation text in this batch.</p>'}${page && (page.nextCursor || page.truncated) ? '<p class="preview-coverage">Recent messages · partial preview</p>' : ''}</section>`;
     preview.querySelector('.search-open')?.addEventListener('click', choose, options);
     if (onOpen) {
       const button = document.createElement('button');
@@ -162,7 +178,7 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
   function close() {
     dialog.close();
     onVisibility(false);
-    previewController?.abort(); window.clearTimeout(previewTimer);
+    previewController?.abort(); window.clearTimeout(previewTimer); window.clearTimeout(semanticTimer);
     previewKey = '';
     returnFocus?.focus({ preventScroll: true });
   }
@@ -176,7 +192,8 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
     onVisibility(true);
     input.focus({ preventScroll: true }); input.select();
     runQuery();
-    if (conversations) send({ type: 'warm', enabled: true });
+    send({ type: 'warm', enabled: true });
+    void updateSemantic();
   }
   worker.onmessage = (event: MessageEvent<SearchResponse>) => {
     const message = event.data;
@@ -205,14 +222,7 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
   }, options);
   list.addEventListener('dblclick', choose, options);
   $('#search-more').addEventListener('click', () => { limit = Math.min(250, limit + 80); runQuery(); }, options);
-  $('#search-conversations').addEventListener('click', () => {
-    conversations = !conversations;
-    $('#search-conversations').setAttribute('aria-pressed', String(conversations));
-    send({ type: 'warm', enabled: conversations }); updateStatus();
-  }, options);
   $('#search-clear-cache').addEventListener('click', () => {
-    conversations = false;
-    $('#search-conversations').setAttribute('aria-pressed', 'false');
     cache.clear(); previewKey = ''; previewController?.abort(); window.clearTimeout(previewTimer);
     $<HTMLDetailsElement>('.search-syntax').open = false;
     send({ type: 'clear-cache' }); input.focus();
