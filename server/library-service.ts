@@ -9,7 +9,7 @@ import { sourcePathHint } from './source-paths';
 import { filterSessions, fingerprint, invalid, LibraryError, localPath, nextCursor, page, pageLimit, pageOffset, relationshipOf, type PageOptions, type SessionFilters } from './library-query';
 import { SessionSearchIndex, parseQuery, semanticEligible } from '../src/search/engine';
 import { SemanticService, type SemanticOptions } from './semantic/service';
-import { MAX_CHARACTERS, SESSION_CHARACTERS } from '../src/search/persistence';
+import { MAX_CHARACTERS, SESSION_CHARACTERS, contentVersion, validRecord, type CachedContent } from '../src/search/persistence';
 import { sampleContent } from '../src/search/sampling';
 import { MAX_SESSION_RECORDS } from './history-limits';
 import { findPurgeHandoffs, removePurgeHandoffs } from './purge-handoffs';
@@ -17,7 +17,8 @@ import { findPurgeHandoffs, removePurgeHandoffs } from './purge-handoffs';
 const utc = (ms: number) => ms > 0 && ms <= 8.64e15 ? new Date(ms).toISOString() : null;
 
 export class LibraryService {
-  private searchCache?: { key: string; index: SessionSearchIndex; complete: number; characters: number };
+  /** One keyword index per filter set, kept across library changes and refreshed per session. */
+  private searchCache?: { filters: string; generation: string; index: SessionSearchIndex; states: Map<string, { version: string; characters: number; complete: boolean }> };
   readonly importer: Importer;
   private semanticService?: SemanticService;
   constructor(readonly store: SessionGraphStore, adapters: SessionAdapter[] | Importer, private semanticOptions: SemanticOptions = {}) { this.importer = adapters instanceof Importer ? adapters : new Importer(store, adapters); }
@@ -187,28 +188,9 @@ export class LibraryService {
     const semantic = options.mode !== 'keyword' && semanticEligible(plan) && this.semantic.ready() ? await this.semantic.search(plan.query) : undefined;
     return this.snapshot(() => {
       const { sessions, projects } = this.sessions(filters);
-      // Keep one bounded index for follow-up searches/pages. Both local writes and
-      // commits from a separate desktop/sync process invalidate it.
-      const generation = [this.store.db.prepare('PRAGMA data_version').get(), this.store.db.prepare('SELECT total_changes() AS n').get()];
-      const indexKey = fingerprint([filters, generation]);
-      if (this.searchCache?.key !== indexKey) {
-        this.searchCache = undefined;
-        const index = new SessionSearchIndex(); index.setData(sessions, projects);
-        let characters = 0, complete = 0;
-        const quota = Math.min(SESSION_CHARACTERS, Math.floor(MAX_CHARACTERS / Math.max(1, sessions.length)));
-        for (const session of sessions) {
-          let cursor: string | undefined, used = 0, partial = session.coverage?.history !== 'complete', done = false;
-          for (let n = 0; n < 8 && used < quota; n++) {
-            const content = this.store.content(session.id, cursor), sampled = sampleContent(content, quota - used);
-            index.addContent(session.id, sampled.fragments); used += sampled.characters; partial ||= sampled.partial;
-            if (!content.nextCursor) { done = true; break; }
-            cursor = content.nextCursor;
-          }
-          characters += used; if (done && !partial) complete++;
-        }
-        this.searchCache = { key: indexKey, index, complete, characters };
-      }
-      const { index, complete, characters } = this.searchCache;
+      const index = this.searchIndex(sessions, projects, filters);
+      const states = [...this.searchCache!.states.values()];
+      const complete = states.filter(state => state.complete).length, characters = states.reduce((sum, state) => sum + state.characters, 0);
       const key = this.key('search', sessions, [query, filters, projects, Boolean(semantic)]), offset = pageOffset(options.cursor, key), limit = pageLimit(options.limit);
       const result = index.search(query, false, limit, offset, semantic), byID = new Map(sessions.map(s => [s.id, s]));
       return { query, mode: semantic ? 'hybrid' : 'keyword', hits: result.hits.map(hit => ({ ...hit, session: byID.get(hit.id)! })), total: result.total,
@@ -216,6 +198,49 @@ export class LibraryService {
         coverage: { sessions: sessions.length, complete, partial: sessions.length - complete, characters, limited: complete < sessions.length },
         note: `Search samples saved content. Narrow filters for more coverage; use messages/events for details.${semantic ? ' "Similar meaning" hits match saved prompts by meaning, not by keyword.' : this.semantic.enabled ? '' : ' Semantic search is off; enable it in SessionGraph Settings → Search for meaning-based results.'}` };
     });
+  }
+  /**
+   * Builds the keyword index cheaply: sessions start from the app's saved search checkpoints
+   * (already sampled text), and later library changes re-index only sessions whose content
+   * changed. Raw messages are read only for sessions without a usable checkpoint. Read-only.
+   */
+  private searchIndex(sessions: Session[], projects: Project[], filters: SessionFilters) {
+    const filterKey = fingerprint([filters]);
+    const generation = fingerprint([this.store.db.prepare('PRAGMA data_version').get(), this.store.db.prepare('SELECT total_changes() AS n').get()]);
+    if (this.searchCache?.filters !== filterKey) this.searchCache = { filters: filterKey, generation: '', index: new SessionSearchIndex(), states: new Map() };
+    const cache = this.searchCache;
+    if (cache.generation === generation) return cache.index;
+    // Keeps transcript content for unchanged sessions; changed ones start empty.
+    cache.index.setData(sessions, projects);
+    const changed = sessions.filter(session => cache.states.get(session.id)?.version !== contentVersion(session));
+    const checkpoints = new Map<string, CachedContent>();
+    if (changed.length) {
+      const read = this.store.db.prepare('SELECT data FROM search_cache WHERE id=?');
+      for (const session of changed) {
+        const row = read.get(session.id);
+        if (!row) continue;
+        try { const record = JSON.parse(String(row.data)) as CachedContent; if (validRecord(record, session)) checkpoints.set(session.id, record); } catch { /* Rebuild from messages. */ }
+      }
+    }
+    const quota = Math.min(SESSION_CHARACTERS, Math.floor(MAX_CHARACTERS / Math.max(1, sessions.length)));
+    for (const session of changed) {
+      const record = checkpoints.get(session.id);
+      let cursor = record && !record.complete && !record.capped ? record.cursor : undefined, used = record?.characters ?? 0;
+      let partial = session.coverage?.history !== 'complete' || Boolean(record?.partial), done = Boolean(record?.complete), pages = record?.pages ?? 0;
+      if (record) cache.index.addContent(session.id, record.fragments);
+      // Continue where the checkpoint stopped, or read from the newest messages.
+      while ((!record || cursor) && pages < 8 && used < quota) {
+        const content = this.store.content(session.id, cursor), sampled = sampleContent(content, quota - used);
+        cache.index.addContent(session.id, sampled.fragments); used += sampled.characters; partial ||= sampled.partial; pages++;
+        if (!content.nextCursor) { done = true; break; }
+        cursor = content.nextCursor;
+      }
+      cache.states.set(session.id, { version: contentVersion(session), characters: used, complete: done && !partial });
+    }
+    const visible = new Set(sessions.map(session => session.id));
+    for (const id of cache.states.keys()) if (!visible.has(id)) cache.states.delete(id);
+    cache.generation = generation;
+    return cache.index;
   }
   /** Sessions whose saved prompts are similar in meaning. Recorded relationships are listed separately. */
   similarSessions(id: string, options: PageOptions = {}) {
