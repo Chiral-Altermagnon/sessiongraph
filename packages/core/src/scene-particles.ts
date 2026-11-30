@@ -216,7 +216,7 @@ export class SceneParticles {
     if (!this.sparkGeometry || !nodes.length) return;
     const geometry = this.sparkGeometry;
     const budget = PARTICLE_BUDGETS[this.preferences.quality];
-    // Reserve half the batch for branching; spread a dense import's flashes around the map.
+    // Reserve half the batch for branching; spread a dense import's flashes around the graph.
     const branches = particleSample(nodes.filter(node => this.kinds.has(node.session.id)), Math.ceil(budget.bursts / 2));
     const chosen = [...branches, ...particleSample(nodes.filter(node => !this.kinds.has(node.session.id)), budget.bursts - branches.length)];
     for (const node of chosen) {

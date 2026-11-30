@@ -16,7 +16,7 @@ export const semanticApi = {
 
 const duration = (seconds: number) => seconds < 90 ? 'about a minute' : seconds < 5400 ? `about ${Math.round(seconds / 60)} min` : `about ${Math.round(seconds / 3600)} h`;
 const megabytes = (bytes: number) => `${Math.round(bytes / 1e6).toLocaleString()} MB`;
-/** Compact line for the map's corner indicator; undefined when there is nothing in progress. */
+/** Compact line for the graph's corner indicator; undefined when there is nothing in progress. */
 export function semanticProgress(status: SemanticStatus): { label: string; progress: number } | undefined {
   if (!status.enabled || status.state === 'ready' || status.state === 'off') return undefined;
   const count = `${status.indexed.toLocaleString()} / ${status.total.toLocaleString()}`;

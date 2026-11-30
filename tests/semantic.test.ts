@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Session } from '@sessiongraph/core/types';
 import { makeGraph } from '@sessiongraph/core/layout';
+import { normalizePreferences } from '@sessiongraph/core/preferences';
 import { SessionGraphStore } from '../server/store';
 import { LibraryService } from '../server/library-service';
 import { blankMessage, blankSession } from '../server/adapters/common';
@@ -12,7 +13,7 @@ import { SemanticService } from '../server/semantic/service';
 import { WorkerEngine, type SemanticEngine } from '../server/semantic/engine';
 import { chunkPrompts, cleanPrompt } from '../server/semantic/text';
 import { downloadModel, MODEL } from '../server/semantic/model';
-import { kmeans, nearestTopic, normalize, topicLabels } from '../server/semantic/vectors';
+import { kmeans, nearestTopic, normalize, similarPairs, topicLabels } from '../server/semantic/vectors';
 import { SessionSearchIndex, parseQuery, semanticEligible } from '../src/search/engine';
 
 // Deterministic stand-in for the model: English and Spanish words share concept dimensions.
@@ -37,6 +38,7 @@ function fakeEngine(calls: string[][] = []): () => SemanticEngine {
       assignments.forEach((topic, i) => { if (input.clustered[i]) groups[topic].push(input.texts[i]); });
       return { assignments, centroids, labels: topicLabels(groups) };
     },
+    async pairs(vectors, threshold, perNode) { return similarPairs(vectors, threshold, perNode); },
     close() {},
   });
 }
@@ -181,4 +183,26 @@ test('model downloads are verified before use and the worker reports load failur
   const engine = new WorkerEngine(dir, 1_000, 1);
   t.after(() => engine.close());
   await assert.rejects(engine.embed(['hello']), /ENOENT|no such file/);
+});
+
+test('constellation pairs are strong, capped per session, and never duplicate recorded relationships', async (t) => {
+  const unit = (values: number[]) => normalize(Float32Array.from(values));
+  const pairs = similarPairs([unit([1, 0]), unit([1, .02]), unit([1, .3]), unit([0, 1])], .9, 1);
+  assert.deepEqual(pairs.map(([i, j]) => [i, j]), [[0, 1]], 'one link per session at most, strongest first');
+  assert.equal(similarPairs([unit([1, 0]), unit([0, 1])], .9, 4).length, 0);
+  const store = new SessionGraphStore(':memory:');
+  t.after(() => store.close());
+  const parent = save(store, 'parent', 'Billing', ['Charge the saved card and send the invoice']);
+  const child = save(store, 'child', 'Billing helper', ['Charge the saved card and send the invoice'], { parentID: parent });
+  const peer = save(store, 'peer', 'Billing again', ['Charge the saved card and send the invoice']);
+  const semantic = await indexed(store);
+  const links = semantic.links();
+  assert.ok(links.some(([a, b]) => [a, b].includes(peer)), 'similar unrelated sessions are linked');
+  assert.ok(!links.some(([a, b]) => [a, b].includes(parent) && [a, b].includes(child)), 'recorded parent/child stay relationship links');
+  store.db.prepare('DELETE FROM sessions WHERE id=?').run(peer);
+  assert.ok(!semantic.links().some(([a, b]) => [a, b].includes(peer)), 'deleting history cascades to links');
+  semantic.configure({ enabled: false });
+  assert.deepEqual(semantic.links(), []);
+  assert.equal(normalizePreferences({ constellations: 'all' }).constellations, 'all');
+  assert.equal(normalizePreferences({ constellations: 'everywhere' }).constellations, 'selected');
 });

@@ -26,7 +26,9 @@ const SEMANTIC_SCHEMA = `
   CREATE TABLE IF NOT EXISTS semantic_chunks (session_id TEXT NOT NULL REFERENCES semantic_sessions(session_id) ON DELETE CASCADE,
     chunk INTEGER NOT NULL, text TEXT NOT NULL, vector BLOB NOT NULL, PRIMARY KEY(session_id, chunk));
   CREATE TABLE IF NOT EXISTS semantic_topics (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
-    topic INTEGER NOT NULL, label TEXT NOT NULL);`;
+    topic INTEGER NOT NULL, label TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS semantic_links (a TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    b TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, score REAL NOT NULL, PRIMARY KEY(a, b));`;
 
 /** SessionGraph owns this database. No adapter opens or modifies a harness database. */
 export class SessionGraphStore {

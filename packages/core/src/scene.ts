@@ -9,6 +9,7 @@ import { connectionPositions, hash, headPosition, orbPosition, progressX, timeX 
 import { monthTicks } from './month-ticks';
 import { cometTrails } from './comet-trails';
 import { ForkLinks } from './fork-links';
+import { Constellations } from './constellations';
 import { orbArrivals } from './orb-arrivals';
 import { SceneParticles } from './scene-particles';
 import { graphFamily } from './particle-motion';
@@ -22,7 +23,7 @@ import { isConversationMessage, type TimelineItem, type TimelineSummary } from '
 import { ScreenGrid } from './screen-grid';
 import { eventIcon } from './event-icons';
 
-type Label = { element: HTMLDivElement; point: THREE.Vector3; priority?: boolean; month?: boolean; visible?: boolean; transform?: string; x?: number; y?: number };
+type Label = { element: HTMLDivElement; point: THREE.Vector3; priority?: boolean; month?: boolean; constellation?: boolean; visible?: boolean; transform?: string; x?: number; y?: number };
 const gridY = -105, gridDepth = 70;
 
 function clearGroup(group: THREE.Group) {
@@ -109,6 +110,12 @@ export class TimelineScene {
   private selectedComets?: ReturnType<typeof cometTrails>;
   private links?: ForkLinks;
   private selectedLinks?: ForkLinks;
+  /** Similarity arcs: never recorded ancestry. Inputs are kept so filters and refreshes rebuild them. */
+  private constellation?: Constellations;
+  private constellationRequest?: { id: string; items: { id: string; score: number; title: string }[] };
+  private constellationBorn = 0;
+  private strongLinks?: Constellations;
+  private strongPairs: [string, string, number][] = [];
   private headDirection = new THREE.Vector3();
   private revealAttribute?: THREE.BufferAttribute;
   private revealsActive = false;
@@ -256,6 +263,7 @@ export class TimelineScene {
       if (object.userData.kind === 'relationship') object.visible = values.relationships;
     }
     const markers = this.selectionGroup.getObjectByName('event-markers'); if (markers) markers.visible = values.messageDots;
+    if (values.constellations !== previous.constellations) { this.buildStrongLinks(); this.buildConstellation(); }
     if (this.nodeMesh && previous.nodeScale !== values.nodeScale) { this.nodeMesh.boundingSphere = null; this.revealsActive = true; }
     if (previous.messageDots !== values.messageDots) this.revealsActive = true;
     this.dirty = true;
@@ -286,7 +294,7 @@ export class TimelineScene {
     this.pickMesh = undefined;
     this.glowMaterial = undefined;
     this.glowPositions = undefined;
-    this.arrivals = undefined; this.links = undefined; this.selectedLinks = undefined;
+    this.arrivals = undefined; this.links = undefined; this.selectedLinks = undefined; this.constellation = undefined; this.strongLinks = undefined;
     this.comets = undefined; this.selectedComets = undefined;
     this.graphBorn = preserve ? this.time - 1 : this.time;
     this.nodeBorn = Float64Array.from(graph.nodes, node => births?.get(node.session.id) ?? NaN);
@@ -354,6 +362,7 @@ export class TimelineScene {
     });
 
     this.links = this.addForks(graph.edges, this.graphGroup);
+    this.buildStrongLinks();
 
     // Time reference marks sit below the main trunk, with real linear spacing.
     const gridPositions: number[] = [], gridColors: number[] = [];
@@ -594,7 +603,8 @@ export class TimelineScene {
     this.clearEventIcons();
     this.fileMesh = undefined;
     this.fileOffsets = [];
-    this.labels = this.labels.filter((label) => { if (label.priority) label.element.remove(); return !label.priority; });
+    this.constellation = undefined;
+    this.labels = this.labels.filter((label) => { if (label.priority || label.constellation) label.element.remove(); return !label.priority && !label.constellation; });
     const node = id ? this.nodeByID.get(id) : undefined;
     this.particles.select(node);
     if (!node) return;
@@ -607,7 +617,50 @@ export class TimelineScene {
     this.selectedComets = this.addComets([node], this.selectionGroup);
     this.selectedLinks = this.addForks(family.edges.map(item => item.edge), this.selectionGroup, family.edges.map(item => item.depth));
     this.addLabel(node.session.title.slice(0, 52), new THREE.Vector3(...node.position).add(new THREE.Vector3(0, 6, 0)), '#e6f3ef', true);
+    if (this.constellationRequest?.id === id) this.buildConstellation(false);
     this.setCutoff(this.cutoff);
+  }
+
+  /** Similar sessions for the selected node (already filtered of recorded relationships). */
+  setConstellations(id: string, items: { id: string; score: number; title: string }[]) {
+    this.constellationRequest = { id, items };
+    if (this.selected === id) this.buildConstellation();
+  }
+  /** Strong similar pairs across the library, drawn faintly when "All strong links" is chosen. */
+  setStrongLinks(pairs: [string, string, number][]) { this.strongPairs = pairs; this.buildStrongLinks(); }
+
+  private buildConstellation(animate = true) {
+    if (this.constellation) { this.constellation.group.removeFromParent(); clearGroup(this.constellation.group); this.constellation = undefined; }
+    this.labels = this.labels.filter((label) => { if (label.constellation) label.element.remove(); return !label.constellation; });
+    this.dirty = true;
+    const request = this.constellationRequest, from = this.selected ? this.nodeByID.get(this.selected) : undefined;
+    if (!request || !from || request.id !== this.selected || this.preferences.constellations === 'off') return;
+    const items = request.items.flatMap((item) => { const to = this.nodeByID.get(item.id); return to && to !== from ? [{ ...item, to }] : []; }).slice(0, 5);
+    if (!items.length) return;
+    this.constellation = new Constellations(items.map((item) => ({ from, to: item.to, score: item.score })),
+      { uCutoff: this.lineUniforms.uCutoff, uPixelRatio: this.markerUniforms.uPixelRatio, uContextFocus: { value: 0 } }, true);
+    this.selectionGroup.add(this.constellation.group);
+    if (animate) this.constellationBorn = this.time;
+    items.forEach((item, index) => {
+      this.addLabel(`${Math.round(item.score * 100)}% · ${item.title}`, this.constellation!.targets[index].clone().add(new THREE.Vector3(0, -3.5, 0)), '#7dffc4');
+      // Place similarity labels right after the selected title so lane names yield to them.
+      const label = this.labels.pop()!; label.constellation = true;
+      this.labels.splice(this.labels.filter((other) => other.priority || other.constellation).length, 0, label);
+    });
+  }
+  private buildStrongLinks() {
+    if (this.strongLinks) { this.strongLinks.group.removeFromParent(); clearGroup(this.strongLinks.group); this.strongLinks = undefined; }
+    this.dirty = true;
+    if (this.preferences.constellations !== 'all' || !this.graph.nodes.length) return;
+    // Cross-lane only: the overlay shows similar work in different places.
+    const lane = new Map(this.graph.lanes.flatMap((item) => item.nodes.map((node) => [node.session.id, item.key] as const)));
+    const links = this.strongPairs.flatMap(([a, b, score]) => {
+      const from = this.nodeByID.get(a), to = this.nodeByID.get(b);
+      return from && to && lane.get(a) !== lane.get(b) ? [{ from, to, score }] : [];
+    }).slice(0, 600);
+    if (!links.length) return;
+    this.strongLinks = new Constellations(links, { uCutoff: this.lineUniforms.uCutoff, uPixelRatio: this.markerUniforms.uPixelRatio, uContextFocus: this.focusUniforms.uFocus }, false);
+    this.graphGroup.add(this.strongLinks.group);
   }
 
   setEvents(items: TimelineSummary[], refocus = false) {
@@ -834,6 +887,7 @@ export class TimelineScene {
     return {
       camera: this.camera.position.toArray(), target: this.controls.target.toArray(),
       cameraZoom: this.camera.zoom,
+      constellations: { selected: this.constellation?.targets.length ?? 0, requested: this.constellationRequest?.items.length ?? 0, strong: this.strongPairs.length, drawn: this.strongLinks ? 1 : 0, mode: this.preferences.constellations },
       zoomRestricted: this.controls.minDistance > 0 || Number.isFinite(this.controls.maxDistance),
       cameraMoving: Boolean(this.targetPosition || this.targetLook),
       timeFrame: this.graph.timeFrame, timeRange: [this.graph.start, this.graph.end],
@@ -1135,7 +1189,8 @@ export class TimelineScene {
       selectedCenter: selected && this.selectionGroup.visible ? this.orbCenter(selected) : undefined,
       hoverCenter: hovered ? this.orbCenter(hovered) : undefined,
     });
-    if (!this.dirty && !changed && !animatingCamera && !focusing && !this.revealsActive && !flow && !particleMotion && !(this.motion && this.selected && this.selectionGroup.visible)) return;
+    const constellating = this.motion && Boolean(this.strongLinks);
+    if (!this.dirty && !changed && !animatingCamera && !focusing && !this.revealsActive && !flow && !particleMotion && !constellating && !(this.motion && this.selected && this.selectionGroup.visible)) return;
     // Hover, labels, and focus dimming only change uniforms. Rebuild instance
     // transforms when geometry, reveal state, or the camera actually changes.
     if (changed || animatingCamera) this.revealsActive = true;
@@ -1147,6 +1202,8 @@ export class TimelineScene {
       for (const label of this.labels) if (label.priority) label.point.set(center[0], center[1] + 6, center[2]);
     }
     this.animateFiles();
+    this.constellation?.update(this.time, this.time - this.constellationBorn, this.motion, this.camera, this.clipPlane.constant);
+    this.strongLinks?.update(this.time, Infinity, this.motion, this.camera, this.clipPlane.constant);
     this.lineUniforms.uReveal.value = this.motion ? THREE.MathUtils.smoothstep(this.time - this.graphBorn, 0, .9) : 1;
     const ring = this.selectionGroup.getObjectByName('selection-ring');
     if (ring) {

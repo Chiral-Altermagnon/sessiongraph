@@ -21,7 +21,7 @@ export function createEventHover(tooltip: HTMLElement, container: HTMLElement, c
     const width = tooltip.offsetWidth, height = tooltip.offsetHeight;
     const bounds = container.getBoundingClientRect();
     const panels = [...document.querySelectorAll<HTMLElement>('.floating-panel:not([hidden]), .app-header, .map-controls')].map((panel) => panel.getBoundingClientRect());
-    // Prefer a quadrant that keeps the preview in the map, including moved panels.
+    // Prefer a quadrant that keeps the preview in the graph, including moved panels.
     const positions = [y + 18, y - height - 18].flatMap((top) => [x + 18, x - width - 18].map((left) => {
       left = Math.max(8, Math.min(left, container.clientWidth - width - 8));
       top = Math.max(8, Math.min(top, container.clientHeight - height - 8));

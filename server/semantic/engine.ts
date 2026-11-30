@@ -11,6 +11,8 @@ export interface ClusterResult { assignments: Int32Array; centroids: Float32Arra
 export interface SemanticEngine {
   embed(texts: string[]): Promise<Float32Array[]>;
   cluster(input: ClusterInput): Promise<ClusterResult>;
+  /** Strong similar pairs [i, j, score] between session vectors. */
+  pairs(vectors: Float32Array[], threshold: number, perNode: number): Promise<[number, number, number][]>;
   close(): void;
 }
 
@@ -75,6 +77,14 @@ export class WorkerEngine implements SemanticEngine {
     const response = await this.request({ type: 'cluster', vectors, dimensions, clustered: Uint8Array.from(input.clustered, Number), texts: input.texts, k: input.k, previous }, [vectors.buffer, previous.buffer]);
     if (response.type !== 'clustered') throw new Error('Unexpected semantic worker response.');
     return { assignments: response.assignments, centroids: split(response.centroids, dimensions), labels: response.labels };
+  }
+  async pairs(vectors: Float32Array[], threshold: number, perNode: number) {
+    const dimensions = vectors[0]?.length ?? 0;
+    if (!dimensions) return [];
+    const flat = join(vectors, dimensions);
+    const response = await this.request({ type: 'pairs', vectors: flat, dimensions, threshold, perNode }, [flat.buffer]);
+    if (response.type !== 'paired') throw new Error('Unexpected semantic worker response.');
+    return Array.from({ length: response.pairs.length / 3 }, (_, i) => [response.pairs[i * 3], response.pairs[i * 3 + 1], response.pairs[i * 3 + 2]] as [number, number, number]);
   }
   close() {
     clearTimeout(this.idle);

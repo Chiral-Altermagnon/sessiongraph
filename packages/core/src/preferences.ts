@@ -20,6 +20,8 @@ export interface Preferences {
   trailFlow: boolean;
   trailSpeed: number;
   relationships: boolean;
+  /** Arcs between sessions with similar prompts (semantic search). Never ancestry. */
+  constellations: 'selected' | 'all' | 'off';
   messageDots: boolean;
   playbackSpeed: number;
 }
@@ -29,10 +31,10 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
   muted: false, clickSounds: true, clickVolume: 35,
   motion: 'system', grouping: 'worktree', density: 'comfortable', panelOpacity: 90,
   quality: 'balanced', bloom: 32, stars: true, labels: true, nodeScale: 100, focusDimming: true,
-  trails: 'all', trailOpacity: 34, trailFlow: false, trailSpeed: 25, relationships: true, messageDots: true, playbackSpeed: 1,
+  trails: 'all', trailOpacity: 34, trailFlow: false, trailSpeed: 25, relationships: true, constellations: 'selected', messageDots: true, playbackSpeed: 1,
 });
 export const PREFERENCES_KEY = 'sessiongraph.preferences';
-const choices = { motion: ['system', 'on', 'off'], grouping: ['repository', 'worktree', 'topic'], density: ['comfortable', 'compact'], quality: ['performance', 'balanced', 'high'], trails: ['all', 'selected', 'off'] };
+const choices = { motion: ['system', 'on', 'off'], grouping: ['repository', 'worktree', 'topic'], density: ['comfortable', 'compact'], quality: ['performance', 'balanced', 'high'], trails: ['all', 'selected', 'off'], constellations: ['selected', 'all', 'off'] };
 const ranges = { clickVolume: [0, 100], panelOpacity: [55, 100], bloom: [0, 75], nodeScale: [60, 180], trailOpacity: [0, 100], trailSpeed: [10, 100], playbackSpeed: [.25, 3] };
 
 export function normalizePreferences(value: unknown): Preferences {

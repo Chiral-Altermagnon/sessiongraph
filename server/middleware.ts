@@ -130,6 +130,7 @@ export async function sessionGraphMiddleware(req: IncomingMessage, res: ServerRe
       if (req.method === 'DELETE') return json(200, await semantic.clear());
       return json(405, { error: 'Method not allowed.' });
     }
+    if (url.pathname === '/api/sessiongraph/semantic/links' && req.method === 'GET') return json(200, { available: semantic.enabled, links: semantic.links() });
     if (url.pathname === '/api/sessiongraph/semantic/warm' && req.method === 'POST') { semantic.warm(); return json(202, { warming: semantic.ready() }); }
     if (url.pathname === '/api/sessiongraph/semantic/search' && req.method === 'GET') {
       const text = url.searchParams.get('q') || '';

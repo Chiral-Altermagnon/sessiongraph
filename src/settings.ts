@@ -24,7 +24,7 @@ export function createSettings(callbacks: { publishing: () => void; change: (pat
         ${select('grouping', 'Cluster sessions by', 'Worktree keeps checkouts separate. Repository combines them. Both use the session directory when Git metadata is unavailable. Topic groups similar prompts and needs semantic search (Settings → Search).', [['worktree', 'Worktree / Directory'], ['repository', 'Repository'], ['topic', 'Topic (semantic)']])}
         ${select('motion', 'Motion', 'Camera transitions, reveals, and ambient movement.', [['system', 'Follow system'], ['on', 'On'], ['off', 'Off']])}
         ${select('density', 'Session list', 'Adjust spacing between sessions.', [['comfortable', 'Comfortable'], ['compact', 'Compact']])}
-        <label class="setting-row"><span><strong>Show archived sessions</strong><small>Include archived history in the map and session list.</small></span><input class="settings-archived" type="checkbox" role="switch" aria-label="Show archived sessions"/></label>
+        <label class="setting-row"><span><strong>Show archived sessions</strong><small>Include archived history in the graph and session list.</small></span><input class="settings-archived" type="checkbox" role="switch" aria-label="Show archived sessions"/></label>
         ${range('panelOpacity', 'Panel opacity', 'Adjust panel background transparency.', 55, 100)}
       </section>
       <section id="settings-sources" role="tabpanel" aria-labelledby="settings-tab-sources" hidden><h3>Sources</h3><p class="settings-description">Choose the local apps to import. Expand History location under any harness to override its automatic discovery. Importing is read-only.</p>
@@ -44,22 +44,23 @@ export function createSettings(callbacks: { publishing: () => void; change: (pat
         ${toggle('clickSounds', 'Interaction sounds', 'A soft tick for controls; a chime for sessions.')}
         ${range('clickVolume', 'Interaction volume', 'Adjust interaction sound volume.', 0, 100)}
         <div class="settings-note"><span class="settings-audio-status" role="status">Sound starts after your first interaction.</span><button class="secondary-button settings-preview" data-sound="none">Preview chime</button></div>
-        <p class="settings-footnote">Audio pauses while this tab is hidden. The speaker button on the map is a quick mute.</p>
+        <p class="settings-footnote">Audio pauses while this tab is hidden. The speaker button on the graph is a quick mute.</p>
       </section>
-      <section id="settings-graphics" role="tabpanel" aria-labelledby="settings-tab-graphics" hidden><h3>Graphics</h3><p class="settings-description">Adjust rendering quality and map appearance.</p>
+      <section id="settings-graphics" role="tabpanel" aria-labelledby="settings-tab-graphics" hidden><h3>Graphics</h3><p class="settings-description">Adjust rendering quality and graph appearance.</p>
         ${select('quality', 'Render quality', 'Performance uses 1× resolution and skips post-process effects.', [['performance', 'Performance'], ['balanced', 'Balanced'], ['high', 'High fidelity']])}
         ${range('bloom', 'Glow strength', 'Soft light around bright nodes; disabled in Performance.', 0, 75)}
         ${range('nodeScale', 'Node size', 'Scale the lights without changing their positions.', 60, 180)}
         ${toggle('stars', 'Starfield', 'A faint field of stars behind the timeline.')}
-        ${toggle('labels', 'Map labels', 'Month labels, cluster names, and the selected session title.')}
+        ${toggle('labels', 'Graph labels', 'Month labels, cluster names, and the selected session title.')}
         ${toggle('focusDimming', 'Focus dimming', 'Dim surrounding nodes when a session is selected.')}
       </section>
       <section id="settings-trails" role="tabpanel" aria-labelledby="settings-tab-trails" hidden><h3>Trails &amp; playback</h3><p class="settings-description">Trails start at creation and end at the latest recorded message.</p>
-        ${select('trails', 'Session trails', 'Choose how much history to draw on the map.', [['all', 'All sessions'], ['selected', 'Selected session'], ['off', 'Hidden']])}
+        ${select('trails', 'Session trails', 'Choose how much history to draw on the graph.', [['all', 'All sessions'], ['selected', 'Selected session'], ['off', 'Hidden']])}
         ${range('trailOpacity', 'Trail brightness', 'Fade lifetime trails into the background.', 0, 100)}
         ${toggle('trailFlow', 'Flowing trails', 'A decorative pulse along each lifetime; respects Motion.')}
         ${range('trailSpeed', 'Flow speed', 'How quickly the light travels along the trails.', 10, 100)}
         ${toggle('relationships', 'Relationship links', 'Show recorded fork and child connections.')}
+        ${select('constellations', 'Similarity constellations', 'Dotted arcs between sessions with similar prompts. Requires semantic search. Similarity is never recorded ancestry.', [['selected', 'Selected session'], ['all', 'All strong links'], ['off', 'Off']])}
         ${toggle('messageDots', 'Message dots', 'User and assistant messages, colored to match the selected session.')}
         ${range('playbackSpeed', 'Playback speed', '1× plays the full timeline in 15 seconds.', .25, 3, '×', .25)}
         <p class="settings-footnote">Flow is decorative. Message dots reflect saved timestamps; visual settings never alter your history.</p>

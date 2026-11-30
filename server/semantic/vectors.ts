@@ -20,6 +20,19 @@ export function centroid(vectors: Float32Array[], dimensions = vectors[0]?.lengt
   return normalize(result);
 }
 
+/** Strongest similar pairs (i < j), at most `perNode` per session. Brute force; run off the API thread. */
+export function similarPairs(vectors: Float32Array[], threshold: number, perNode: number) {
+  const candidates: [number, number, number][] = [];
+  for (let i = 0; i < vectors.length; i++) for (let j = i + 1; j < vectors.length; j++) {
+    const score = dot(vectors[i], vectors[j]);
+    if (score >= threshold) candidates.push([i, j, score]);
+  }
+  candidates.sort((a, b) => b[2] - a[2]);
+  const used = new Uint16Array(vectors.length), pairs: [number, number, number][] = [];
+  for (const pair of candidates) if (used[pair[0]] < perNode && used[pair[1]] < perNode) { used[pair[0]]++; used[pair[1]]++; pairs.push(pair); }
+  return pairs;
+}
+
 export const topicCount = (sessions: number) => sessions < 12 ? 0 : Math.max(2, Math.min(36, Math.round(Math.sqrt(sessions / 2.5))));
 
 /** Deterministic spherical k-means. Previous centroids keep topic IDs stable between runs. */

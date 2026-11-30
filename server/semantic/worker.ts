@@ -4,15 +4,17 @@ import { join } from 'node:path';
 import * as ort from 'onnxruntime-web';
 import { Tokenizer } from '@huggingface/tokenizers';
 import { MODEL } from './model';
-import { kmeans, nearestTopic, normalize, topicLabels } from './vectors';
+import { kmeans, nearestTopic, normalize, similarPairs, topicLabels } from './vectors';
 
 /** Local inference only: reads verified model files and returns vectors. No I/O beyond the model directory. */
 export type WorkerRequest =
   | { type: 'embed'; id: number; texts: string[] }
-  | { type: 'cluster'; id: number; vectors: Float32Array; dimensions: number; clustered: Uint8Array; texts: string[]; k: number; previous: Float32Array };
+  | { type: 'cluster'; id: number; vectors: Float32Array; dimensions: number; clustered: Uint8Array; texts: string[]; k: number; previous: Float32Array }
+  | { type: 'pairs'; id: number; vectors: Float32Array; dimensions: number; threshold: number; perNode: number };
 export type WorkerResponse =
   | { id: number; type: 'embedded'; vectors: Float32Array }
   | { id: number; type: 'clustered'; assignments: Int32Array; centroids: Float32Array; labels: string[] }
+  | { id: number; type: 'paired'; pairs: Float32Array }
   | { id: number; type: 'error'; message: string };
 
 const { directory, threads } = workerData as { directory: string; threads: number };
@@ -74,6 +76,11 @@ async function handle(request: WorkerRequest) {
     if (request.type === 'embed') {
       const vectors = await embed(request.texts);
       parentPort!.postMessage({ id: request.id, type: 'embedded', vectors } satisfies WorkerResponse, [vectors.buffer]);
+    } else if (request.type === 'pairs') {
+      const rows = request.vectors.length / request.dimensions;
+      const vectors = Array.from({ length: rows }, (_, i) => request.vectors.subarray(i * request.dimensions, (i + 1) * request.dimensions));
+      const pairs = Float32Array.from(similarPairs(vectors, request.threshold, request.perNode).flat());
+      parentPort!.postMessage({ id: request.id, type: 'paired', pairs } satisfies WorkerResponse, [pairs.buffer]);
     } else {
       const result = cluster(request);
       parentPort!.postMessage({ id: request.id, type: 'clustered', ...result } satisfies WorkerResponse, [result.assignments.buffer, result.centroids.buffer]);
