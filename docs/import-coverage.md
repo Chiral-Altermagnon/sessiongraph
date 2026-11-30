@@ -1,6 +1,6 @@
 # Extended import coverage
 
-The comparison uses [Tokscale at `8d9b509`](https://github.com/junhoyeo/tokscale/tree/8d9b509c4d719f3385e3c2464b770dc5257cb354), especially its scanner and session parsers. Tokscale is a format reference, not a runtime dependency. Its usage inventory includes providers, account aggregates, and opaque metadata; those are not equivalent to conversation history.
+The comparison uses [Tokscale at `b265e83`](https://github.com/junhoyeo/tokscale/tree/b265e83), especially its scanner and session parsers. Tokscale is a format reference, not a runtime dependency. Its usage inventory includes providers, account aggregates, and opaque metadata; those are not equivalent to conversation history.
 
 The source picker includes harnesses that can provide session identities and dates, including explicitly disclosed inferred placement dates. **Metadata only** imports a session without conversation messages. Usage-only inputs that cannot establish a session list and dates are excluded. Other sources import the recognized conversation/event formats below; this is not a guarantee of every historical version or complete pre-compaction context. The existing core sources are documented in the [guide](guide.md#source-coverage).
 
@@ -41,7 +41,8 @@ This table describes **the current importer**, not every capability of the harne
 | Cherry Studio (agent mode) | ⚠️ Claude envelopes | ⚠️ retained blocks | ❌ | ❌ | ⚠️ recorded cwd | ❌ |
 | Command Code | ⚠️ envelopes | ⚠️ retained blocks | ❌ | ❌ | ⚠️ recorded cwd | ❌ |
 | ZCode | ⚠️ legacy envelopes | ⚠️ retained blocks | ❌ | ❌ | ⚠️ recorded cwd | ❌ |
-| CodeBuddy | ⚠️ envelopes | ⚠️ retained blocks | ❌ | ❌ | ⚠️ recorded cwd | ❌ |
+| CodeBuddy | ⚠️ envelopes | ⚠️ retained blocks | ❌ | ❌ | ⚠️ recorded cwd | ⚠️ sub-agent parents |
+| Qoder / Qoder CN | ⚠️ envelopes | ⚠️ retained blocks | ❌ | ❌ | ⚠️ recorded cwd | ⚠️ sub-agent parents |
 | WorkBuddy | ⚠️ envelopes | ⚠️ retained blocks | ❌ | ❌ | ⚠️ recorded cwd | ❌ |
 | Proma | ⚠️ Pi / legacy envelopes | ⚠️ retained blocks | ⚠️ Pi format only | ❌ | ⚠️ header / recorded cwd | ❌ |
 | DeepSeek Harness | ⚠️ final saved messages | ⚠️ retained blocks | ❌ | ❌ | ⚠️ recorded metadata | ❌ |
@@ -59,6 +60,7 @@ This table describes **the current importer**, not every capability of the harne
 | Unsloth Studio | ⚠️ saved content | ⚠️ supported blocks | ❌ | ❌ | ❌ | ⚠️ explicit forks |
 | Kiro | ⚠️ CLI / IDE / SQLite | ⚠️ representation-dependent | ❌ | ❌ | ⚠️ recorded metadata | ❌ |
 | Mux | ⚠️ archive + active chat | ⚠️ retained blocks | ❌ | ❌ | ❌ | ❌ |
+| MiniMax Code | ✅ active transcript + compaction snapshots | ✅ tool calls/results | ❌ | ❌ | ⚠️ runtime database workspace | ⚠️ runtime database parents |
 | Muse Code | ⚠️ recognized event bodies | ⚠️ recognized blocks | ❌ | ❌ | ✅ workspace_root | ❌ |
 | Junie | ⚠️ basic events only | ❌ full executions | ❌ | ❌ | ❌ | ❌ |
 | Augment Code | ⚠️ response text only | ❌ | ❌ | ❌ | ❌ | ❌ |
@@ -99,7 +101,7 @@ Recorded totals are available to playback and node sizing for **every source**, 
 | Codex | Latest recorded cumulative `total_token_usage`, plus response usage when present | Cumulative snapshots are not summed. Usage-only clocks do not extend conversation activity. Earlier totals are marked partial if the latest parsed snapshot has only a breakdown. |
 | Gemini / Qwen | Recorded native totals, cached input, thoughts/reasoning and tool-token counters | Late Gemini patches are retained. Qwen zero-total placeholders remain unknown; provider-dependent overlaps are not guessed. |
 | Pi and Pi-compatible sources | Assistant input/output/cache and native totals; saved cost with estimate provenance | Includes Prime, Oh My Pi, Senpi, Kimchi, Gajae, OpenClaw exports and Pi-format Proma. |
-| Claude-envelope clients | Recognized structured assistant usage | Droid, Cherry Studio agent mode, Command Code, ZCode legacy, CodeBuddy, WorkBuddy, Aside and legacy Proma; this does not add unsupported databases or log variants. |
+| Claude-envelope clients | Recognized structured assistant usage | Droid, Cherry Studio agent mode, Command Code, ZCode legacy, CodeBuddy, WorkBuddy, Qoder, Aside and legacy Proma; this does not add unsupported databases or log variants. |
 | Cline extension / CLI-SDK | UI request billing rows or SDK message metrics | UI rows remain session aggregates, not extra turns. SDK gross input already includes caches. |
 | Roo / Kilo extensions | UI request breakdowns and cost; explicit totals or unambiguous zero-cache totals | Historical nonzero-cache overlap is ambiguous. Such breakdowns are retained without inventing a total. |
 | Continue | Session prompt/completion breakdown and recorded cost; recognized message usage | Session totals take precedence over message sums. |
@@ -145,7 +147,7 @@ The following are importer limitations or unresolved schema questions, **not** p
 | Medium: execution context | Permissions, sandbox/approval mode, context windows, model settings, per-turn environment, tool timing and retries are not normalized consistently. | Add explicit bounded fields with recorded provenance. Do not import credentials, environment dumps, or assume the final cwd applies throughout. |
 | Medium: outcomes and workflow | Native interruption/error/completion events often survive only as timeline events. Session outcome, plans/todos, approvals and checkpoints lack a common model across adapters. | Normalize only explicit native state and keep checkpoint state distinct from user-created Git commits. |
 | Medium: Git observations | Branch/repository/start-HEAD observations and richer Git metadata remain outside the conservative commit index. Most harnesses have no validated commit extractor. | Retain observations separately from commit-creation evidence; extend confirmed execution fixtures. |
-| Medium: alternate stores | Kimi Work desktop; WorkBuddy SQLite; CodeBuddy extension logs; ZCode v2 usage DB; legacy Kiro IDE snapshots; Proma index/journal reconciliation; opaque Antigravity protobuf conversation bodies remain unsupported. | Add read-only, bounded native adapters with explicit representation precedence, rather than silently mixing stale exports. |
+| Medium: alternate stores | OpenClaw `session_transcript_archives` (deleted/reset sessions); BB thread events; OpenCode `claude-agent` turns that also exist as Claude Code transcripts (an explicit `native.sessionID` link, not yet represented); Kimi Work desktop; WorkBuddy SQLite; CodeBuddy extension logs; ZCode v2 usage DB; legacy Kiro IDE snapshots; Proma index/journal reconciliation; opaque Antigravity protobuf conversation bodies remain unsupported. | Add read-only, bounded native adapters with explicit representation precedence, rather than silently mixing stale exports. |
 | Ongoing: schema drift and bounds | Historical producer versions, unknown blocks, missing timestamps, encrypted reasoning and records above import limits can remain incomplete. | Keep omissions visible, add real redacted regression fixtures, and bump the import metadata version whenever normalized extraction changes. |
 
 Coverage is tested in `tests/usage.test.ts` alongside the per-adapter, import-retention, timeline, and privacy suites. No live user library is refreshed by those fixtures.
@@ -158,21 +160,22 @@ Paths below use `~` for the user's home. XDG data/config locations respect their
 | --- | --- | --- |
 | `prime-agent` / Prime Agent | `~/.prime/agent/{sessions,session-artifacts}/` | Pi-format session/message entries; explicit native IDs; child artifact history without guessed ancestry. |
 | `omp` / Oh My Pi | `~/.omp/agent/sessions/` | Pi-format entries, reasoning, tools, compaction and branch events. |
-| `senpi` / Senpi / OmO Native | `~/.senpi/agent/sessions/`, `~/.omo/agent/sessions/` | Pi-format entries. Project-local task children need an explicit history directory override. |
+| `senpi` / Senpi / OmO Native | `~/.senpi/agent/sessions/`, `~/.omo/agent/sessions/`, `~/.omo/agent/projects/*/senpi-task/children/`, `~/.omo/memory/agents/*/runtime/transcripts/` | Pi-format entries, including OmO home-agent task children and memory-agent runs. Project-local task children need an explicit history directory override. |
 | `kimchi` / Kimchi | `~/.config/kimchi/harness/sessions/` | Pi-format entries. |
 | `gajae` / Gajae-Code | `~/.gjc/agent/sessions/`, XDG `gjc/sessions/` | Pi-format entries. |
 | `openclaw` / OpenClaw | `~/.openclaw/agents/*/{sessions/,agent/openclaw-agent.sqlite}`; `.clawdbot`, `.moltbot`, `.moldbot` equivalents | SQLite transcript events take precedence over overlapping JSONL/zstd exports. Non-message events and summaries are retained. Rollover and event-parent links do not imply ancestry. |
 | `hermes` / Hermes Agent | `~/.hermes/state.db`, `profiles/*/state.db` | Native messages and retained summaries. Structured content uses Hermes's explicit NUL + `json:` marker; ordinary JSON-looking text stays text. Only `source=subagent` establishes a child link; `_branched_from` establishes a fork. Compression/reset parents are not ancestry. |
 | `amp` / Amp | XDG `amp/threads/`, Tokscale `amp-cache/threads/` | Local/exported thread messages. No sync is invoked. Usage-ledger times are not assigned to prompts. |
 | `droid` / Factory Droid | `~/.factory/sessions/` | Saved conversation envelopes; excludes usage apportionment. |
-| `codebuff`, `freebuff` / Codebuff, Freebuff | XDG config `manicode`, `manicode-dev`, `manicode-staging` chat messages | A positive `base2-free` root-agent marker assigns Freebuff; shared storage is not imported into both sources. No text-based token estimates. |
+| `codebuff`, `freebuff` / Codebuff, Freebuff | XDG config `manicode`, `manicode-dev`, `manicode-staging` chat messages | A positive `free` root-agent segment (`base2-free`, `base3-free-*`, `base3-fast-free-*`) assigns Freebuff; shared storage is not imported into both sources. No text-based token estimates. |
 | `kimi` / Kimi CLI / Code | `~/.kimi/sessions/`, `~/.kimi-code/sessions/` | `context.jsonl` and optional wire-log session date. Untimed context stays untimed; pre-compaction and wire-only content may be absent. Desktop Kimi Work discovery is not implemented. |
 | `grok` / Grok Build | `~/.grok/sessions/**/updates.jsonl` | ACP text chunks and basic events. Adjacent chunks are grouped; complete turn/tool reconstruction is unavailable. |
 | `jcode` / Jcode | `~/.jcode/sessions/session_*.json` with `.journal.jsonl` | Snapshots plus append-message journals, deduplicated by message ID. |
 | `cherry-studio` / Cherry Studio | Application `CherryStudio/{Data/Agents/.claude,.claude}/projects/` | Agent/Claude-mode transcripts only. Built-in chat `ai_usage_record` ledgers lack conversation text. |
-| `command-code` / Command Code | `~/.commandcode/projects/` | Claude-style conversation envelopes. |
+| `command-code` / Command Code | `~/.commandcode/projects/` | Claude-style conversation envelopes. In Claude-style project trees, `<session>/subagents/agent-<id>.jsonl` becomes a child session linked to its recorded parent; sub-agent `journal.jsonl` and `*.checkpoints.jsonl` logs are not transcripts. |
 | `zcode` / ZCode | `~/.zcode/projects/` | Legacy transcript envelopes; v2 usage database is not a conversation import. |
 | `codebuddy` / CodeBuddy | `~/.codebuddy/projects/` | Transcript envelopes; extension log variants are not yet decoded. |
+| `qoder` / Qoder, Qoder CN | `$QODER_CONFIG_DIR` or `~/.qoder`, and `$QODERCN_CONFIG_DIR` or `~/.qoder-cn`, then `projects/` | Claude-style transcript envelopes. Managed models may scrub usage; no text-based token estimates are made. |
 | `workbuddy` / WorkBuddy | `~/.workbuddy-ai/projects/`, `~/.workbuddy/projects/` | Transcript envelopes; SQLite fallback is not yet decoded. |
 | `proma` / Proma | `~/.proma/{agent-sessions,sdk-config/sessions,sdk-config/projects}/` and `.proma-dev` equivalents | Native Pi and legacy Claude envelopes. Matching native session IDs deduplicate copies. UI-journal/native-index reconciliation is not implemented. |
 | `deepseek-harness` / DeepSeek Harness | `~/.dsh/sessions/**/session[.vN].jsonl[.zstd]` | Final saved message records. Streaming attempts and billing-only records are not turns. |
@@ -189,6 +192,7 @@ Paths below use `~` for the user's home. XDG data/config locations respect their
 | `unsloth` / Unsloth Studio | `~/.unsloth/studio/studio.db` | Chat threads and content, including explicit thread forks. Content-free API usage and training metrics are excluded. |
 | `kiro` / Kiro | `~/.kiro/sessions/`; application/XDG `kiro-cli/data.sqlite3` | CLI header/JSONL, IDE `sess_*/session.json` plus messages, and `conversations_v2` tagged turns. Legacy IDE execution/chat snapshots are not yet decoded. |
 | `mux` / Mux | `~/.mux/sessions/*/{chat-archive.jsonl,chat.jsonl,session-usage.json}` | Durable archive followed by active chat, deduplicated by message ID, plus session usage. In-flight partials and workspace ancestry are unavailable. |
+| `minimax-code` / MiniMax Code | `$MINIMAX_DATA_DIR` or `$MAVIS_DATA_DIR` or `~/.minimax`, then `v2/sessions/YYYY/MM/DD/*-session_*/{messages.jsonl,manifest.json}` | Native runtime transcripts with user, assistant, tool-result, and usage records, identified by the manifest `sessionId` (falling back to the folder's base64url ID). Turns that compaction moved into `snapshots/` are shown only as their compaction summary. Profile stores (`.minimax-*`, legacy `.mavis`, `.mavis-*`) are read once each. History that compaction moved into `snapshots/g<generation>--*.jsonl` is restored oldest generation first, counting each message ID once; snapshots beyond a 24 MB budget remain summarized and the session is marked partial. Titles, non-default workspaces, and explicit sub-agent parents come from a private snapshot of `v2/sqlite/runtime-state.sqlite`. No harness command is executed. |
 
 ## Partial event and metadata formats
 
@@ -203,7 +207,7 @@ Paths below use `~` for the user's home. XDG data/config locations respect their
 
 **Excluded usage-only inputs:** Reasonix statistics, Trae and Warp/Oz usage caches, LM Studio server logs, and Hindsight memory-operation usage cannot establish supported session lists with dates. They are not offered as import sources. The schema v6 upgrade removes their obsolete selections, custom paths, status records, and active source filters; saved sessions and other source settings are retained. Fx and Antigravity remain available because their supported metadata formats provide session identities and dates.
 
-**Excluded third-party caches:** Sources must be a harness's own persisted session store. Tokscale's Antigravity usage cache and MiniMax Code headless captures are copies made by another tool, so they are not offered as import sources. The schema v9 upgrade removes their selections, custom paths, status records, and active source filters; previously saved `antigravity` and `minimax-code` sessions are retained and can be purged explicitly.
+**Excluded third-party caches:** Sources must be a harness's own persisted session store. Tokscale's Antigravity usage cache and MiniMax Code headless captures are copies made by another tool, so they are not offered as import sources. The schema v9 upgrade removes their selections, custom paths, status records, and active source filters; previously saved `antigravity` sessions are retained and can be purged explicitly. `minimax-code` returned as a source for MiniMax Code's own runtime store; a native transcript replaces a previously saved headless capture with the same session ID.
 
 **Provider attribution:** Sakana Fugu rollouts remain Codex sessions. Synthetic remains the provider of its originating harness; Octofriend has its own source. They do not create duplicate source identities.
 

@@ -1,3 +1,4 @@
+import { readdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { localFileAdapter, json, jsonLines, object, text, time, type LocalHistory, type Raw } from './local-files';
 import { piHistory } from './pi';
@@ -5,6 +6,7 @@ import { acpHistory, ampHistory, codebuffHistory, dshHistory, envelopeHistory, f
 import { appPath, configPath, dataPath, envHome, harnessRoots, homePath, tokscalePath } from './harness-paths';
 import type { SessionAdapter } from './types';
 import { devinDesktopHistory, kiroHistory, muxHistory } from './harness-extra-formats';
+import { minimaxExtras, minimaxHistory, minimaxNative, minimaxRoots } from './minimax';
 import { recordedUsage, sessionUsage, sumTokens } from '../usage';
 
 interface FileHarness {
@@ -16,17 +18,33 @@ interface FileHarness {
   parse?: (path: string, files: Map<string, string>) => LocalHistory | undefined;
   description?: string;
   history?: boolean;
+  children?: boolean;
 }
 const piParse = (path: string, files: Map<string, string>) => piHistory(files.get(path)!);
 const jsonl = (path: string) => path.endsWith('.jsonl');
+/** Claude-style project trees: sub-agent journals and checkpoint logs are not transcripts. */
+const claudeStyle = (path: string) => jsonl(path) && !path.endsWith('.checkpoints.jsonl') && !(path.includes('subagents/') && basename(path) === 'journal.jsonl');
+/** Sub-agent transcripts repeat their parent's session ID; give them their own identity with an explicit parent link. */
+function claudeStyleHistory(path: string, files: Map<string, string>) {
+  const history = envelopeHistory(path, files.get(path)!);
+  const agent = /^agent-(.+)\.jsonl$/.exec(basename(path))?.[1];
+  if (!agent || basename(dirname(path)) !== 'subagents') return history;
+  const recorded = jsonLines(files.get(path)!).rows.map(r => text(r.agentId)).find(Boolean) || agent;
+  history.parent = history.nativeID; history.nativeID = `${history.nativeID}/agent/${recorded}`;
+  return history;
+}
 const piSources: FileHarness[] = [
   { id: 'prime-agent', name: 'Prime Agent', roots: () => [process.env.PRIME_AGENT_SESSION_DIR || process.env.PRIME_AGENT_CODING_AGENT_SESSION_DIR || envHome('PRIME_AGENT_CODING_AGENT_DIR', '.prime/agent', 'sessions'), envHome('PRIME_AGENT_CODING_AGENT_DIR', '.prime/agent', 'session-artifacts')] },
   { id: 'omp', name: 'Oh My Pi', roots: () => [envHome('PI_CODING_AGENT_DIR_OMP', '.omp/agent', 'sessions')] },
-  { id: 'senpi', name: 'Senpi / OmO Native', roots: () => [envHome('SENPI_CODING_AGENT_DIR', '.senpi/agent', 'sessions'), homePath('.omo/agent/sessions')] },
+  { id: 'senpi', name: 'Senpi / OmO Native', roots: () => [envHome('SENPI_CODING_AGENT_DIR', '.senpi/agent', 'sessions'), homePath('.omo/agent/sessions'), ...omoChildRoots()] },
   { id: 'kimchi', name: 'Kimchi', roots: () => [join(process.env.KIMCHI_CODING_AGENT_DIR || configPath('kimchi/harness'), 'sessions')] },
   { id: 'gajae', name: 'Gajae-Code', roots: () => [join(process.env.GJC_CODING_AGENT_DIR || (process.env.GJC_CONFIG_DIR || process.env.PI_CONFIG_DIR ? join(process.env.GJC_CONFIG_DIR || process.env.PI_CONFIG_DIR!, 'agent') : homePath('.gjc/agent')), 'sessions'), dataPath('gjc/sessions')] },
 ].map(s => ({ ...s, parse: piParse }));
 
+/** OmO sub-agent runs: `~/.omo/agent/projects/<project>-<hash>/senpi-task/children` and `~/.omo/memory/agents/<agent>/runtime/transcripts`. */
+const omoChildRoots = () => [['.omo/agent/projects', 'senpi-task/children'], ['.omo/memory/agents', 'runtime/transcripts']].flatMap(([parent, child]) => {
+  try { return readdirSync(homePath(parent), { withFileTypes: true }).filter(e => e.isDirectory()).map(e => homePath(parent, e.name, child)); } catch { return []; }
+});
 export const openclawRoots = () => [envHome('OPENCLAW_STATE_DIR', '.openclaw', 'agents'), ...['.clawdbot', '.moltbot', '.moldbot'].map(p => homePath(p, 'agents'))];
 export const promaRoots = () => ['.proma', '.proma-dev'].flatMap(p => ['agent-sessions', 'sdk-config/sessions', 'sdk-config/projects'].map(s => homePath(p, s)));
 
@@ -104,6 +122,7 @@ const definitions: FileHarness[] = [
   { id: 'grok', name: 'Grok Build', roots: () => [envHome('GROK_HOME', '.grok', 'sessions')], match: p => p.endsWith('/updates.jsonl'), parse: (p, f) => acpHistory(p, f.get(p)!) },
   { id: 'jcode', name: 'Jcode', roots: () => [envHome('JCODE_HOME', '.jcode', 'sessions')], match: p => /(?:^|\/)session_[^/]+\.json$/.test(p), extras: p => [p.replace(/\.json$/, '.journal.jsonl')], parse: jcodeHistory },
   { id: 'cherry-studio', name: 'Cherry Studio', roots: () => [appPath('CherryStudio/Data/Agents/.claude/projects'), appPath('CherryStudio/.claude/projects')] },
+  { id: 'qoder', name: 'Qoder', roots: () => [envHome('QODER_CONFIG_DIR', '.qoder', 'projects'), envHome('QODERCN_CONFIG_DIR', '.qoder-cn', 'projects')] },
   { id: 'command-code', name: 'Command Code', roots: () => [homePath('.commandcode/projects')] },
   { id: 'zcode', name: 'ZCode', roots: () => [homePath('.zcode/projects')] },
   { id: 'codebuddy', name: 'CodeBuddy', roots: () => [homePath('.codebuddy/projects')] },
@@ -116,6 +135,9 @@ const definitions: FileHarness[] = [
   { id: 'junie', name: 'Junie', roots: () => [homePath('.junie/sessions')], match: p => p.endsWith('/events.jsonl'), parse: junieHistory, description: 'Local agent event history · partial conversation coverage' },
   { id: 'augment', name: 'Augment Code', roots: () => [homePath('.augment/sessions')], match: p => p.endsWith('.json'), parse: augmentHistory, description: 'Local exchange records · partial conversation coverage' },
   { id: 'fx', name: 'Fx', roots: () => [homePath('.fx/sessions')], match: p => p.endsWith('/usage-v2.json'), extras: p => [join(dirname(p), 'session.json')], parse: fxHistory, history: false, description: 'Session metadata only' },
+  { id: 'minimax-code', name: 'MiniMax Code', description: 'Local runtime transcripts (CLI and desktop)', roots: minimaxRoots, children: true,
+    // Session folders hold other JSONL logs (ledger, display, snapshots); only messages.jsonl is the transcript.
+    match: minimaxNative, extras: minimaxExtras, parse: minimaxHistory },
   { id: 'opencodereview', name: 'OpenCodeReview', roots: () => [homePath('.opencodereview/sessions')], parse(p, f) {
     const { rows } = jsonLines(f.get(p)!), header = rows.find(r => r.type === 'session_start');
     if (!header) throw new Error('Unsupported review session.');
@@ -124,8 +146,8 @@ const definitions: FileHarness[] = [
 ];
 
 export const fileHarnessAdapters: SessionAdapter[] = definitions.map(source => localFileAdapter({
-  ...source, roots: harnessRoots(source.id, source.roots), match: source.match || jsonl,
+  ...source, roots: harnessRoots(source.id, source.roots), match: source.match || claudeStyle,
   description: source.description || 'Local session transcripts',
-  capabilities: { history: source.history !== false, forks: false, children: false, files: false },
-  parse: source.parse || ((p, f) => envelopeHistory(p, f.get(p)!)),
+  capabilities: { history: source.history !== false, forks: false, children: source.children === true || !source.parse, files: false },
+  parse: source.parse || claudeStyleHistory,
 }));

@@ -51,6 +51,8 @@ export function codexRecord(raw: any, offset: number, candidate: Candidate) {
   if (!p || typeof p !== 'object') return;
   if (raw.type === 'session_meta' || raw.type === 'turn_context') candidate.locator.executionCwd = typeof p.cwd === 'string' ? p.cwd : '';
   if (raw.type === 'turn_context' && typeof p.model === 'string') candidate.session.model = p.model;
+  // Some rollouts name the model only in a full world_state snapshot; it never overrides a reported model.
+  if (raw.type === 'world_state' && typeof p.state?.model === 'string' && p.state.model && candidate.session.model === 'Unknown model') candidate.session.model = p.state.model;
   if (raw.type === 'event_msg' && p.type === 'item_completed' && ['FileChange', 'fileChange'].includes(p.item?.type)) {
     const msg = blankMessage(`event:${p.item.id || raw.ordinal || offset}`, p.completed_at_ms || Date.parse(raw.timestamp) || 0, 'tool');
     msg.events = [eventFor(msg, 'change', 'event', 'File-change result', eventText(p.item), { nativeType: p.type, status: ['completed', 'Completed'].includes(p.item.status) ? 'completed' : 'unknown' })];
