@@ -36,13 +36,13 @@
         <section aria-labelledby="website-account">
           <h2 id="website-account">Website and account data</h2>
           <p>When you sign in, we store your GitHub user ID and username, hashed login tokens, and short-lived desktop sign-in approval records. Browser sign-in uses cookies. We don’t request repository access, and we discard the GitHub OAuth token after sign-in. If you use organizations, we store organization names, slugs, memberships, and invitations; membership does not grant access to local sessions.</p>
-          <p>Vercel handles website and API requests, and AWS stores hosted records. Hosting providers receive ordinary connection information, such as IP addresses. SessionGraph uses short-lived hashed request identifiers for rate limiting. Desktop update checks contact GitHub, and npm installs contact the npm registry; neither sends session history.</p>
+          <p>We use third-party hosting and storage services to operate the website and store hosted records. These services receive ordinary connection information, such as IP addresses. SessionGraph uses short-lived hashed request identifiers for rate limiting. App updates and package installs contact software distribution services; neither sends session history.</p>
         </section>
 
         <section aria-labelledby="website-analytics">
           <h2 id="website-analytics">Website visitor analytics</h2>
-          <p>We use PostHog on public website pages to estimate visitors and count page views. Analytics do not run in the local or desktop app, account pages, or sign-in flows. We do not record sessions, clicks, forms, conversations, or graph contents, and do not identify signed-in users.</p>
-          <p>Analytics use no cookies or browser storage. PostHog derives a daily anonymous visitor identifier from the day, website host, IP address, and browser user agent, then discards the raw IP address and user agent. Events contain basic browser and device information, a public page category, and the referring domain. We strip URL queries, fragments, and profile usernames before sending events. We skip analytics when your browser sends Do Not Track or Global Privacy Control.</p>
+          <p>We use a third-party analytics service on public website pages to estimate visitors and count page views. Analytics do not run in the local or desktop app, account pages, or sign-in flows. We do not record sessions, clicks, forms, conversations, or graph contents, and do not identify signed-in users.</p>
+          <p>Analytics use no cookies or browser storage. The analytics service uses connection information to derive a daily anonymous visitor identifier, then discards the raw IP address and browser user agent. Events contain basic browser and device information, a public page category, and the referring domain. We strip URL queries, fragments, and profile usernames before sending events. We skip analytics when your browser sends Do Not Track or Global Privacy Control.</p>
         </section>
 
         <section aria-labelledby="your-controls">
