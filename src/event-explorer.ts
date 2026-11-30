@@ -46,6 +46,7 @@ export function createEventExplorer(container: HTMLElement, client: TimelineClie
     callbacks.select(item);
     $('.event-content').innerHTML = `<div class="event-detail-heading">${badge(item)}<h3>${escape(item.name)}</h3><p>${time(item.time)}</p></div>
       ${item.partial ? '<p class="event-warning">Partial message</p>' : ''}
+      ${item.previewTruncated ? '<p class="event-warning">Preview shortened. Full content is saved locally.</p>' : ''}
       ${item.text ? `<section class="event-payload"><pre>${escape(item.text)}</pre></section>` : ''}
       ${item.input ? `<section class="event-payload"><h4>Input</h4><pre>${escape(item.input)}</pre></section>` : ''}
       ${item.output ? `<section class="event-payload"><h4>Result</h4><pre>${escape(item.output)}</pre></section>` : ''}

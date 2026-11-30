@@ -1,13 +1,11 @@
 import { setImmediate as yieldToIO } from 'node:timers/promises';
 import type { ImportStatus, SourceStatus } from '@sessiongraph/core/types';
-import type { ImportedMessage, SessionAdapter } from './adapters/types';
+import type { SessionAdapter } from './adapters/types';
 import { SessionGraphStore } from './store';
-import { boundEventPayloads } from './events';
 import { withSourcePaths } from './source-paths';
-import { MAX_SESSION_RECORDS, MAX_SESSION_CHARACTERS, MAX_SESSION_PAGES, SESSION_LIMIT_NOTE } from './history-limits';
 import { LibraryError } from './library-query';
 import { storageFailure } from './local-errors';
-import { IMPORT_METADATA_VERSION, mergeUsage } from './usage';
+import { IMPORT_METADATA_VERSION } from './usage';
 
 export class Importer {
   status: ImportStatus = { running: false, discovered: 0, imported: 0, unchanged: 0, failed: 0, errors: [], warnings: [] };
@@ -75,57 +73,33 @@ export class Importer {
           // metadata and locator until replacement commits with their history.
           if (!saved) this.store.upsert(candidate);
           try {
-            const messages = new Map<string, ImportedMessage>();
+            this.store.beginHistory();
             const cursors = new Set<string>();
-            let cursor: string | undefined, partial = false, characters = 0, pages = 0, note: string | undefined;
+            let cursor: string | undefined, partial = false, count = 0, conversation = false, note: string | undefined;
             do {
               const page = await adapter.read(candidate, cursor);
               partial ||= Boolean(page.partial); note = page.note || note;
-              let limited = false;
-              for (const message of page.messages) {
-                if (!message.id) continue;
-                const previous = messages.get(message.id);
-                if (previous) {
-                  if (message.usage) previous.usage = previous.usage ? mergeUsage(previous.usage, message.usage) : message.usage;
-                  if (message.metadata) previous.metadata = { ...previous.metadata, ...message.metadata };
-                  continue;
-                }
-                if (messages.size >= MAX_SESSION_RECORDS || characters >= MAX_SESSION_CHARACTERS) { limited = true; break; }
-                let remaining = MAX_SESSION_CHARACTERS - characters;
-                message.fragments = message.fragments.flatMap((fragment) => {
-                  const text = fragment.text.slice(0, remaining);
-                  if (text.length < fragment.text.length) { message.partial = true; limited = true; }
-                  remaining -= text.length;
-                  return text ? [{ ...fragment, text }] : [];
-                });
-                characters += boundEventPayloads(message, remaining);
-                partial ||= Boolean(message.partial);
-                characters += message.fragments.reduce((n, f) => n + f.text.length, 0);
-                messages.set(message.id, message);
-              }
-              cursor = page.cursor; pages++;
+              partial ||= page.messages.some(message => Boolean(message.partial));
+              conversation ||= page.messages.some(message => Boolean(message.id) && message.role !== 'system');
+              count = this.store.stageHistory(page.messages, count);
+              cursor = page.cursor;
               if (cursor && cursors.has(cursor)) throw new Error('Source returned a repeated history cursor.');
               if (cursor) cursors.add(cursor);
-              if (limited || cursor && (pages >= MAX_SESSION_PAGES || messages.size >= MAX_SESSION_RECORDS || characters >= MAX_SESSION_CHARACTERS)) {
-                partial = true; note = [note, SESSION_LIMIT_NOTE].filter(Boolean).join(' '); break;
-              }
               await yieldToIO();
             } while (cursor);
             // Time-ordered messages when timestamps exist; otherwise preserve
             // adapter order. OpenCode lists newest first and needs reversal.
-            const values = [...messages.values()];
-            if (adapter.id === 'opencode') values.reverse();
             // A lifecycle-only export can describe an initially failed turn,
             // but must never erase a previously imported conversation.
-            if (saved?.activity?.userMessages && values.every(message => message.role === 'system')) throw new Error('No readable conversation.');
-            this.store.replace(candidate, values, partial, note);
+            if (saved?.activity?.userMessages && !conversation) throw new Error('No readable conversation.');
+            this.store.finishHistory(candidate, partial, note, adapter.id === 'opencode');
             this.status.imported++;
           } catch (error) {
             this.status.failed++;
             const detail = storageFailure(error)?.message ?? (error instanceof Error ? error.message : 'Session import failed.');
             if (this.status.errors.length < 30) this.report('errors', `${adapter.name}: ${detail}`);
             this.store.failed(candidate.session.id, detail);
-          }
+          } finally { this.store.discardHistory(); }
           await yieldToIO();
         }
         const failed = this.status.failed - failedBefore;

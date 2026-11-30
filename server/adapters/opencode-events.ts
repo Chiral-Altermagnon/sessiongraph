@@ -14,7 +14,7 @@ export function opencodeEvents(raw: any, message: ImportedMessage): TimelineEven
     return [eventFor(message, 'event', raw.type === 'compaction' ? 'compaction' : 'event', raw.description || raw.type, eventText(raw.summary ?? raw.text ?? raw.error ?? (raw.type === 'shell' ? raw.command : raw)), { ...fields, role: 'system', status, output: raw.type === 'shell' ? eventText(raw.output?.output) : undefined, partial: !known || Boolean(raw.output?.truncated) })];
   }
   const events: TimelineEvent[] = [];
-  for (const [i, part] of (Array.isArray(raw.content) ? raw.content.slice(0, 200) : []).entries()) {
+  for (const [i, part] of (Array.isArray(raw.content) ? raw.content : []).entries()) {
     const id = `${part.type}:${part.id || i}`, native = { nativeID: part.id, nativeType: String(part.type) };
     const time = messageTime(part.time?.created);
     const timing = time ? { time, timeSource: 'recorded' as const } : {};
@@ -25,11 +25,10 @@ export function opencodeEvents(raw: any, message: ImportedMessage): TimelineEven
       const status = state.status === 'error' ? 'failed' : state.status === 'streaming' ? 'pending' : ['running', 'completed'].includes(state.status) ? state.status : 'unknown';
       const common = { ...native, callID: part.callID || part.id, status, endTime, ...executionFields(state.input, state.metadata), partial: Boolean(state.metadata?.truncated) };
       events.push(eventFor(message, `${id}:call`, 'tool_call', part.name || 'Tool call', '', { ...common, ...timing, input: eventText(state.input) }));
-      if (['completed', 'error'].includes(state.status)) events.push(eventFor(message, `${id}:result`, 'tool_result', part.name || 'Tool result', '', { ...common, role: 'tool', ...(endTime ? { time: endTime, timeSource: 'recorded' as const } : {}), output: eventText(state.error ?? state.content, 64_000) }));
+      if (['completed', 'error'].includes(state.status)) events.push(eventFor(message, `${id}:result`, 'tool_result', part.name || 'Tool result', '', { ...common, role: 'tool', ...(endTime ? { time: endTime, timeSource: 'recorded' as const } : {}), output: eventText(state.error ?? state.content) }));
     } else events.push(eventFor(message, id, 'event', `${part.type || 'Unknown'} content`, 'Unsupported content.', { ...native, ...timing, partial: true }));
   }
   if (raw.error) events.push(eventFor(message, 'error', 'error', 'Assistant error', eventText(raw.error), { status: 'failed' }));
   if (!events.length) events.push(eventFor(message, 'empty', 'message', 'Assistant message', '', { ...fields, partial: true }));
-  if (raw.content?.length > 200) events[0].partial = true;
   return events;
 }

@@ -11,12 +11,14 @@ import type { TimelineEvent } from '@sessiongraph/core/timeline';
 import type { SessionPullRequest } from '@sessiongraph/core/types';
 import { executionFields } from '../commit-extraction';
 import { messageMetadata, messageUsage } from '../usage';
+import { iterate } from '../sqlite';
+import { HISTORY_RECORD_BYTES } from '../history-limits';
 
 type Row = Record<string, unknown>;
 const SOURCE = 't3-code';
 const PAGE = 100;
-// A page is at most 25.6 MB before normalized text/event limits apply.
-const MAX_ITEM_JSON = 256_000;
+// Per-record safety guard, not a text-retention quota.
+const MAX_ITEM_JSON = HISTORY_RECORD_BYTES;
 const providerSource: Record<string, string> = { codex: 'codex', claudeAgent: 'claude-code', opencode: 'opencode' };
 const openCodeEditTools = new Set(['patch', 'apply_patch', 'edit', 'write', 'multiedit']);
 
@@ -190,6 +192,7 @@ function discoverV1(db: DatabaseSync, path: string, databaseRevision: string) {
 }
 
 function v2Message(row: Row, directory: string): ImportedMessage {
+  if (Number(row.payloadBytes) > MAX_ITEM_JSON) throw new Error('T3 item exceeds the 64 MB source-record safety limit.');
   const parsed = parsedObject(row.payload_json), item = parsed || {}, type = string(row.type), id = string(row.turn_item_id);
   const role = type === 'user_message' ? 'user' : type === 'assistant_message' ? 'assistant' : type === 'reasoning' ? 'assistant' : 'tool';
   const message = blankMessage(`item:${id}`, time(item.startedAt || item.createdAt), role);
@@ -231,8 +234,8 @@ function v2Message(row: Row, directory: string): ImportedMessage {
     return message;
   }
   if (['command_execution', 'dynamic_tool', 'file_search', 'web_search'].includes(type)) {
-    const input = eventText(item.input ?? item.pattern ?? item.patterns, 32_000);
-    const output = eventText(item.output ?? item.results, 64_000);
+    const input = eventText(item.input ?? item.pattern ?? item.patterns);
+    const output = eventText(item.output ?? item.results);
     const kind = fields.status === 'completed' || fields.status === 'failed' ? 'tool_result' : 'tool_call';
     message.tools.push(name);
     if (input) addText(message, input, 'Tool');
@@ -253,24 +256,33 @@ function readV2(db: DatabaseSync, candidate: Candidate, cursor?: string) {
     ordinal = Number(cursor.slice(0, separator)); id = cursor.slice(separator + 1);
     if (separator < 1 || !Number.isSafeInteger(ordinal) || !id) throw new Error('Invalid T3 Code history cursor.');
   }
-  const rows = db.prepare(`SELECT turn_item_id, ordinal, type, status,
-    CASE WHEN length(payload_json)<=? THEN payload_json END AS payload_json
+  const rows: Row[] = [];
+  let bytes = 0;
+  for (const row of iterate(db, `SELECT turn_item_id, ordinal, type, status, length(CAST(payload_json AS BLOB)) AS payloadBytes,
+    CASE WHEN length(CAST(payload_json AS BLOB))<=? THEN payload_json END AS payload_json
     FROM orchestration_v2_projection_turn_items
     WHERE thread_id=? AND (ordinal>? OR (ordinal=? AND turn_item_id>?))
-    ORDER BY ordinal, turn_item_id LIMIT ?`).all(MAX_ITEM_JSON, candidate.locator.threadID, ordinal, ordinal, id, PAGE + 1);
-  const page = rows.slice(0, PAGE), last = page.at(-1);
+    ORDER BY ordinal, turn_item_id LIMIT ?`, MAX_ITEM_JSON, candidate.locator.threadID, ordinal, ordinal, id, PAGE + 1)) {
+    rows.push(row);
+    bytes += typeof row.payload_json === 'string' ? Buffer.byteLength(row.payload_json) : 0;
+    if (bytes >= 8_000_000) break;
+  }
+  // One extra row (or another page after the byte target) establishes continuation.
+  // A final empty page is harmless and avoids another unbounded payload read.
+  const page = rows.slice(0, PAGE), last = page.at(-1), more = rows.length > PAGE || bytes >= 8_000_000;
   return { messages: page.map((row) => v2Message(row, candidate.session.directory)),
-    cursor: rows.length > PAGE && last ? `${last.ordinal}:${last.turn_item_id}` : undefined,
+    cursor: more && last ? `${last.ordinal}:${last.turn_item_id}` : undefined,
     partial: candidate.locator.metadataPartial === '1' || page.some((row) => !parsedObject(row.payload_json)) };
 }
 
 function readV1(db: DatabaseSync, candidate: Candidate, cursor?: string) {
   const offset = cursor ? Number(cursor) : 0;
   if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid T3 Code history cursor.');
-  const rows = db.prepare(`SELECT message_id, role, created_at,
-    CASE WHEN length(text)<=? THEN text END AS text FROM projection_thread_messages
+  const rows = db.prepare(`SELECT message_id, role, created_at, length(CAST(text AS BLOB)) AS payloadBytes,
+    CASE WHEN length(CAST(text AS BLOB))<=? THEN text END AS text FROM projection_thread_messages
     WHERE thread_id=? ORDER BY created_at, message_id LIMIT ? OFFSET ?`).all(MAX_ITEM_JSON, candidate.locator.threadID, PAGE + 1, offset);
   const messages = rows.slice(0, PAGE).map((row) => {
+    if (Number(row.payloadBytes) > MAX_ITEM_JSON) throw new Error('T3 message exceeds the 64 MB source-record safety limit.');
     const role = row.role === 'user' ? 'user' : row.role === 'assistant' ? 'assistant' : 'system';
     const message = blankMessage(`message:${row.message_id}`, time(row.created_at), role);
     const body = string(row.text);

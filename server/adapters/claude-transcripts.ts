@@ -5,7 +5,7 @@ import type { SDKSessionInfo, SessionStore, SessionStoreEntry } from '@anthropic
 import { digest } from './common';
 
 export const claudeSessionID = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
-const MAX_BYTES = 128_000_000;
+const MAX_BYTES = 512_000_000;
 const sidecar = (path: string) => basename(path).startsWith('agent-') ? path.replace(/\.jsonl$/, '.meta.json') : undefined;
 async function state(path: string) {
   const s = await lstat(path);
@@ -22,7 +22,7 @@ export async function claudeRevision(path: string) {
 }
 async function bytes(path: string, max: number) {
   const before = await state(path);
-  if (before.size > max) throw new Error(`Claude transcript exceeds the ${max === MAX_BYTES ? '128 MB import' : 'metadata size'} limit.`);
+  if (before.size > max) throw new Error(`Claude transcript exceeds the ${max === MAX_BYTES ? '512 MB import safety' : 'metadata size'} limit.`);
   const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
   try {
     const opened = await file.stat();
@@ -64,7 +64,6 @@ export async function claudeTranscript(path: string, revision: string): Promise<
         times.set(row.uuid, Number.isFinite(time) && time > 0 ? time : 0);
       }
     } catch { partial = true; }
-    if (entries.length > 200_000) throw new Error('Claude transcript exceeds the 200,000-record import limit.');
   }
   const metadata = sidecar(path);
   if (metadata && await metadataState(path)) {

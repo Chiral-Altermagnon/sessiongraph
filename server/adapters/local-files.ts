@@ -5,6 +5,7 @@ import { blankSession, digest, identity, project } from './common';
 import type { Candidate, ImportedMessage, SessionAdapter } from './types';
 import type { Session } from '@sessiongraph/core/types';
 import { expandHistory } from './compressed';
+import { HISTORY_RECORD_BYTES, HISTORY_SNAPSHOT_BYTES } from '../history-limits';
 
 export type Raw = Record<string, any>;
 export const object = (value: unknown): Raw => value && typeof value === 'object' && !Array.isArray(value) ? value as Raw : {};
@@ -13,7 +14,7 @@ export const time = (value: unknown): number => {
   const n = typeof value === 'number' ? value : typeof value === 'string' ? (/^\d{13}$/.test(value) ? Number(value) : Date.parse(value)) : 0;
   return Number.isFinite(n) && n > 0 && n <= 8.64e15 ? n : 0;
 };
-const MAX_BYTES = 32_000_000, MAX_RECORDS = 50_000, MAX_FILES = 20_000;
+const MAX_BYTES = HISTORY_SNAPSHOT_BYTES, MAX_FILES = Number.MAX_SAFE_INTEGER;
 export interface LocalHistory {
   nativeID: string;
   messages: ImportedMessage[];
@@ -42,7 +43,7 @@ async function fileState(path: string) {
   try {
     const s = await lstat(path);
     if (!s.isFile()) throw new Error('History must be a regular file, not a symlink.');
-    if (s.size > MAX_BYTES) throw new Error('History exceeds the 32 MB per-file limit.');
+    if (s.size > MAX_BYTES) throw new Error('History exceeds the 512 MB per-file safety limit.');
     return { path, signature: digest([s.size, s.mtimeMs, s.ctimeMs, s.ino]), created: s.birthtimeMs || s.mtimeMs, updated: s.mtimeMs, size: s.size };
   } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { path, signature: 'missing', created: 0, updated: 0, size: 0 }; throw error; }
 }
@@ -54,13 +55,12 @@ export async function historyFiles(roots: string[], match: LocalSource['match'])
     try { if ((await lstat(root)).isDirectory()) queue.push({ root, path: root, depth: 0 }); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') warnings.push('A history directory could not be read.'); }
   }
-  let entriesSeen = 0, limited = false;
-  for (let i = 0; i < queue.length && files.length < MAX_FILES && entriesSeen < 100_000; i++) {
+  let limited = false;
+  for (let i = 0; i < queue.length && files.length < MAX_FILES; i++) {
     const { root, path, depth } = queue[i];
     let entries;
     try { entries = await readdir(path, { withFileTypes: true }); } catch { warnings.push('A history directory could not be read.'); continue; }
     for (const entry of entries) {
-      if (++entriesSeen > 100_000 || files.length >= MAX_FILES) { limited = true; break; }
       const file = join(path, entry.name);
       // Directory entries deliberately exclude symlinks, including history files.
       if (entry.isDirectory()) {
@@ -79,8 +79,7 @@ export function jsonLines(value: string) {
   const rows: Raw[] = []; let partial = false;
   for (const line of value.split('\n')) {
     if (!line.trim()) continue;
-    if (rows.length >= MAX_RECORDS) throw new Error('History exceeds the 50,000-record limit.');
-    if (line.length > 2_000_000) throw new Error('History contains a record larger than 2 MB.');
+    if (Buffer.byteLength(line) > HISTORY_RECORD_BYTES) throw new Error('History contains a record larger than the 64 MB safety limit.');
     try { const row = json(line); if (!row || typeof row !== 'object' || Array.isArray(row)) partial = true; else rows.push(row); }
     catch { partial = true; }
   }
@@ -99,7 +98,7 @@ export function localFileAdapter(source: LocalSource): SessionAdapter {
     if (revision(before) !== expected) throw new Error('Session changed during import; import again.');
     if (cached?.path === path && cached.revision === expected) return cached.history;
     if (before[0].signature === 'missing') throw new Error('History file is unavailable.');
-    if (before.reduce((n, s) => n + s.size, 0) > MAX_BYTES) throw new Error('Combined history exceeds the 32 MB snapshot limit.');
+    if (before.reduce((n, s) => n + s.size, 0) > MAX_BYTES) throw new Error('Combined history exceeds the 512 MB snapshot safety limit.');
     const files = new Map<string, string>();
     let expanded = 0;
     for (const s of before.filter(s => s.signature !== 'missing')) {
@@ -111,7 +110,7 @@ export function localFileAdapter(source: LocalSource): SessionAdapter {
         if (bytes !== s.size) throw new Error('History changed while reading; import again.');
         const data = expandHistory(buffer.subarray(0, bytes), MAX_BYTES);
         expanded += data.length;
-        if (expanded > MAX_BYTES) throw new Error('Expanded history exceeds the 32 MB snapshot limit.');
+        if (expanded > MAX_BYTES) throw new Error('Expanded history exceeds the 512 MB snapshot safety limit.');
         files.set(s.path, data.toString('utf8'));
       } finally { await handle.close(); }
     }
@@ -120,7 +119,6 @@ export function localFileAdapter(source: LocalSource): SessionAdapter {
     if (!history) return;
     if (source.capabilities.history && !history.messages.length) throw new Error('No readable conversation.');
     if (!history.nativeID || history.nativeID.length > 512) throw new Error('History has no supported native session identity.');
-    if (history.messages.length > MAX_RECORDS) throw new Error('History exceeds the 50,000-message limit.');
     cached = { path, revision: expected, history };
     return history;
   }

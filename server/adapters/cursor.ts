@@ -13,7 +13,6 @@ import { SqliteSnapshotFileError } from './sqlite-snapshot';
 import { readJSONL } from './jsonl';
 import type { Candidate, SessionAdapter } from './types';
 
-const LIMIT = 20_000;
 const validID = (id: string) => /^[a-z\d][\w-]{0,159}$/i.test(id);
 const cwd = (value: unknown): string => typeof value === 'string' && isAbsolute(value) && !/[\x00-\x1f\x7f]/.test(value) ? value : '';
 const slug = (path: string) => path.replace(/\\/g, '/').replace(/^([A-Z]):/i, (_, drive: string) => drive.toLowerCase()).replace(/^\/+|\/+$/g, '').replace(/[/:]+/g, '-');
@@ -45,7 +44,6 @@ async function entries(path: string, warnings: string[]) {
     if (!(await lstat(path)).isDirectory()) return result;
     for await (const entry of await opendir(path)) {
       if (!entry.isSymbolicLink()) result.push(entry);
-      if (result.length === LIMIT) { warnings.push('Cursor directory listing limited to 20,000 entries.'); break; }
     }
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') warnings.push('Cursor: Could not list a history directory.'); }
   return result.sort((a, b) => a.name.localeCompare(b.name));
@@ -109,9 +107,9 @@ export function createCursorAdapter(options: { home?: string; userData?: string 
       const match = (key: string, encode: (value: string) => string) => {
         const matches = paths.filter((path) => encode(path) === key); return matches.length === 1 ? matches[0] : '';
       };
-      let unreadable = 0, unreadableStores = 0, legacy = 0, scanned = 0;
+      let unreadable = 0, unreadableStores = 0, legacy = 0;
       const add = async (path: string, id: string, kind: string, directory: string, parent = '', workspaceHash = '') => {
-        if (!validID(id) || ++scanned > LIMIT) return;
+        if (!validID(id)) return;
         try {
           const stats = await fileStats(path); if (!stats) return;
           const native = parent ? `${parent}/agent/${id}` : id;
@@ -178,24 +176,22 @@ export function createCursorAdapter(options: { home?: string; userData?: string 
       };
       const projects = join(root(), 'projects');
       for (const dir of await entries(projects, warnings)) {
-        if (!dir.isDirectory() || scanned >= LIMIT) continue;
+        if (!dir.isDirectory()) continue;
         const transcripts = join(projects, dir.name, 'agent-transcripts'), directory = match(dir.name, slug);
         for (const entry of await entries(transcripts, warnings)) {
-          if (scanned >= LIMIT) break;
           if (entry.isFile() && entry.name.endsWith('.jsonl')) await add(join(transcripts, entry.name), entry.name.slice(0, -6), 'transcript', directory);
           else if (entry.isFile() && entry.name.endsWith('.txt')) legacy++;
           else if (entry.isDirectory() && validID(entry.name)) {
             await add(join(transcripts, entry.name, `${entry.name}.jsonl`), entry.name, 'transcript', directory);
             for (const child of await entries(join(transcripts, entry.name, 'subagents'), warnings)) {
               if (child.isFile() && child.name.endsWith('.jsonl')) await add(join(transcripts, entry.name, 'subagents', child.name), child.name.slice(0, -6), 'transcript', directory, entry.name);
-              if (scanned >= LIMIT) break;
             }
           }
         }
       }
       const chats = join(root(), 'chats');
       for (const bucket of await entries(chats, warnings)) {
-        if (!bucket.isDirectory() || scanned >= LIMIT) continue;
+        if (!bucket.isDirectory()) continue;
         const folder = join(chats, bucket.name), directory = match(bucket.name, hashCwd);
         // Some versions use chats/<compact-uuid>/store.db directly.
         if (/^[a-f\d]{32}$/i.test(bucket.name) && await fileStats(join(folder, 'store.db'))) {
@@ -204,15 +200,12 @@ export function createCursorAdapter(options: { home?: string; userData?: string 
         }
         for (const entry of await entries(folder, warnings)) {
           if (entry.isDirectory()) await add(join(folder, entry.name, 'store.db'), entry.name, 'cli', directory, '', bucket.name);
-          if (scanned >= LIMIT) break;
         }
       }
       const acp = join(root(), 'acp-sessions');
       for (const entry of await entries(acp, warnings)) {
         if (entry.isDirectory()) await add(join(acp, entry.name, 'store.db'), entry.name, 'acp', '');
-        if (scanned >= LIMIT) break;
       }
-      if (scanned >= LIMIT) warnings.push('Cursor discovery limited to 20,000 history files.');
       if (unreadable) warnings.push(`Cursor: Skipped ${unreadable} unreadable or changing histories.`);
       if (unreadableStores) errors.push(`Cursor: Skipped ${unreadableStores} unreadable or changing ${unreadableStores === 1 ? 'session store' : 'session stores'}.`);
       if (legacy) warnings.push(`Cursor: Skipped ${legacy} plain-text transcripts.`);

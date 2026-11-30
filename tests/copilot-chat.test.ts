@@ -146,7 +146,7 @@ test('Copilot Chat preserves saved imports when authoritative logs are corrupt, 
       assert.equal(store.getSession('copilot-chat:session')!.title, 'Current log');
       assert.deepEqual(store.content('copilot-chat:session'), before);
     }
-    await truncate(path, 32_000_001); importer.start(); await importer.settled();
+    await truncate(path, 512_000_001); importer.start(); await importer.settled();
     assert.equal(importer.status.imported, 0); assert.equal(store.getSession('copilot-chat:session')!.title, 'Current log');
     await writeFile(path, lines([{ kind: 0, v: { ...current, customTitle: 'Recovered' } }]));
     importer.start(); await importer.settled(); assert.equal(store.getSession('copilot-chat:session')!.title, 'Recovered');

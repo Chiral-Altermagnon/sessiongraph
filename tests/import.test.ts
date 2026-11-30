@@ -129,7 +129,7 @@ test('refresh retries previously capped snapshots and accepts a session past the
     async read(_candidate, cursor) {
       reads++;
       const page = Number(cursor || 0) + 1;
-      return { messages: [{ ...blankMessage(String(page), page, 'user'), events: [] }], cursor: page < 2001 ? String(page) : undefined };
+      return { messages: [{ ...blankMessage(String(page), page, 'user'), events: [] }], cursor: page < 3001 ? String(page) : undefined };
     },
   };
   try {
@@ -139,18 +139,18 @@ test('refresh retries previously capped snapshots and accepts a session past the
     store.commitsCurrent = () => true;
     const importer = new Importer(store, [adapter]);
     importer.sync(['test']); await importer.settled();
-    assert.equal(reads, 2001);
+    assert.equal(reads, 3001);
     assert.equal(importer.status.imported, 1);
     assert.equal(store.getSession(candidate.session.id)?.coverage?.history, 'complete');
-    assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM messages').get()?.count, 2001);
+    assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM messages').get()?.count, 3001);
     importer.sync(['test']); await importer.settled();
-    assert.equal(reads, 2001);
+    assert.equal(reads, 3001);
     assert.equal(importer.status.unchanged, 1);
     store.db.prepare('UPDATE timeline_coverage SET note=? WHERE session_id=?')
       .run('Event history limited to 200,000 items / 32 MB per session.', candidate.session.id);
     importer.sync(['test']); await importer.settled();
     assert.equal(importer.status.imported, 1);
-    assert.equal(reads, 4002);
+    assert.equal(reads, 6002);
   } finally { store.close(); }
 });
 
@@ -210,13 +210,14 @@ test('Codex desktop scaffolding is excluded from human prompts and titles withou
   assert.equal(longContext.events![0].text, 'Actual prompt', 'context stripping happens before event payload limits');
 });
 
-test('JSONL skips an oversized record without returning a repeated cursor or losing the next line', async () => {
+test('JSONL preserves records above the old 2 MB cap across small byte pages', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sessiongraph-long-jsonl-')), path = join(dir, 'history.jsonl');
   try {
     await writeFile(path, JSON.stringify({ text: 'x'.repeat(2_500_000) }) + '\n' + JSON.stringify({ id: 'after' }) + '\n');
     let cursor: number | undefined, partial = false; const rows: unknown[] = [];
     do { const page = await readJSONL(path, cursor, 100_000, 10); assert.notEqual(page.cursor, cursor === undefined ? 0 : cursor); rows.push(...page.rows.map((r) => r.value)); partial ||= page.partial; cursor = page.cursor; } while (cursor !== undefined);
-    assert.equal(partial, true); assert.deepEqual(rows, [{ id: 'after' }]);
+    assert.equal(partial, false);
+    assert.deepEqual(rows, [{ text: 'x'.repeat(2_500_000) }, { id: 'after' }]);
   } finally { await rm(dir, { recursive: true }); }
 });
 

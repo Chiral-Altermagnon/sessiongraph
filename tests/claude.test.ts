@@ -124,8 +124,8 @@ test('Claude skips non-session files and sidechains, discloses malformed records
   const discovery = await claudeAdapter.discover(); assert.equal(discovery.sessions.length, 1);
   assert.equal((await claudeAdapter.read(discovery.sessions[0])).partial, true);
   const oversized = await put(root, `C--Code-app/${randomUUID()}.jsonl`, []);
-  await truncate(oversized, 128_000_001);
-  await assert.rejects(claudeTranscript(oversized, await claudeRevision(oversized)), /128 MB import limit/);
+  await truncate(oversized, 512_000_001);
+  await assert.rejects(claudeTranscript(oversized, await claudeRevision(oversized)), /512 MB import safety limit/);
   if (process.platform !== 'win32') {
     const link = join(root, 'projects', 'C--Code-app', `${randomUUID()}.jsonl`);
     await symlink(file, link); await assert.rejects(claudeRevision(link), /regular file/);

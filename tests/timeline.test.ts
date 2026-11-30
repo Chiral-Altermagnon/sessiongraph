@@ -67,7 +67,7 @@ test('v2 libraries gain activity from saved history without losing checkpoints o
       assert.equal(store.getSession(candidate.session.id)!.activity!.lastMessageAt, 800);
       assert.deepEqual(store.timeline(candidate.session.id).userMessages, [{ id: 'm1', time: 800 }]);
       assert.equal(store.db.prepare('SELECT data FROM search_cache').get()!.data, '{"saved":true}');
-      assert.equal(store.db.prepare('PRAGMA user_version').get()!.user_version, 9);
+      assert.equal(store.db.prepare('PRAGMA user_version').get()!.user_version, 10);
     } finally { store.close(); }
     const reopened = new SessionGraphStore(path);
     try { assert.equal(reopened.getSession(candidate.session.id)!.activity!.userMessages, 1); } finally { reopened.close(); }

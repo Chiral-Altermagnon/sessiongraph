@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionGraphStore } from '../server/store';
 import { EventReadError } from '../server/event-store';
-import { blockEvents, boundEventPayloads, eventFor, eventText, messageEvent } from '../server/events';
+import { blockEvents, eventFor, eventText, messageEvent } from '../server/events';
 import { blankMessage, blankSession } from '../server/adapters/common';
 import { opencodeEvents } from '../server/adapters/opencode-events';
 import { codexRecord } from '../server/adapters/codex';
@@ -81,8 +81,7 @@ test('native blocks preserve tool correlation, status, reasoning, unfamiliar eve
   const events = blockEvents(msg, [{ type: 'text', text: 'hello' }, { type: 'tool_use', id: 't1', name: 'read', input: { path: '/a' } }, { type: 'tool_result', tool_use_id: 't1', content: 'oops', is_error: true }, { type: 'thinking', thinking: 'recorded summary' }, { type: 'new-native-kind', data: 'opaque' }]);
   assert.deepEqual(events.map((e) => e.kind), ['message', 'tool_call', 'tool_result', 'reasoning', 'event']);
   assert.equal(events[1].callID, events[2].callID); assert.equal(events[2].status, 'failed'); assert.equal(events[4].nativeType, 'new-native-kind');
-  const long = blockEvents(msg, [{ type: 'text', text: 'x'.repeat(100_000) }]); assert.equal(long[0].partial, true); assert.ok(long[0].text.length <= 64_000);
-  msg.events = events; assert.ok(boundEventPayloads(msg, 30) <= 30); assert.equal(msg.partial, true);
+  const long = blockEvents(msg, [{ type: 'text', text: 'x'.repeat(100_000) }]); assert.equal(Boolean(long[0].partial), false); assert.equal(long[0].text.length, 100_000);
   assert.match(eventText({ data: Array.from({ length: 150 }, () => 'v'), api_key: 'hidden' }), /omitted/);
 });
 

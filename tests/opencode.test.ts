@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { opencodeAdapter, openCodeDatabases } from '../server/adapters/opencode';
-import { closeSqliteSnapshots } from '../server/adapters/sqlite-snapshot';
+import { closeSqliteSnapshots, withLargeSqliteSnapshot } from '../server/adapters/sqlite-snapshot';
 import { withSourcePaths } from '../server/source-paths';
 import { SessionGraphStore } from '../server/store';
 import { Importer } from '../server/importer';
@@ -54,6 +54,32 @@ async function importAll(adapter: SessionAdapter) {
   importer.start(['opencode']); await importer.settled();
   return { store, importer };
 }
+
+test('OpenCode imports a sparse database beyond 8 GB using a private macOS clone', { skip: process.platform !== 'darwin' }, async () => fixture(async (_root, path, db, adapter) => {
+  schema(db, 2); session(db, 2);
+  message(db, 2, 'large-store', { type: 'user', text: 'Full history from a large source' });
+  db.close();
+  await truncate(path, 8_000_003_072);
+  const before = await stat(path);
+  const { store, importer } = await importAll(adapter);
+  try {
+    assert.equal(importer.status.failed, 0); assert.equal(importer.status.imported, 1);
+    assert.equal(store.messages('opencode:ses_test').messages[0].fragments[0].text, 'Full history from a large source');
+    const after = await stat(path);
+    assert.deepEqual([after.size, after.mtimeMs, after.ctimeMs], [before.size, before.mtimeMs, before.ctimeMs]);
+  } finally { store.close(); }
+}));
+
+test('large snapshots remain valid when the live source changes during discovery on the verified copy', async () => fixture(async (_root, path, db) => {
+  schema(db, 2); session(db, 2);
+  const revision = await withLargeSqliteSnapshot(path, (copy, revision) => {
+    db.exec("UPDATE session_v2 SET title='Changed while reading'");
+    assert.equal(copy.prepare('SELECT title FROM session_v2').get()!.title, 'Offline history');
+    return revision;
+  });
+  assert.equal(await withLargeSqliteSnapshot(path, copy => copy.prepare('SELECT title FROM session_v2').get()!.title, revision), 'Offline history');
+  assert.equal(await withLargeSqliteSnapshot(path, copy => copy.prepare('SELECT title FROM session_v2').get()!.title), 'Changed while reading');
+}));
 
 test('OpenCode V1 imports SQLite history through private snapshots without network access', async () => fixture(async (_root, path, db, adapter) => {
   schema(db, 1); session(db, 1, 'ses_parent'); session(db, 1, 'ses_test', { parent: 'ses_parent' });
@@ -183,7 +209,7 @@ test('OpenCode fails safely on corrupt or oversized history and retains previous
     importer.start(['opencode']); await importer.settled();
     assert.equal(importer.status.failed, 1);
     assert.equal(store.messages('opencode:ses_test').messages[0].fragments[0].text, 'Keep this saved history');
-    db.prepare('UPDATE part SET data=?, time_updated=?').run(json({ type: 'text', text: 'x'.repeat(4_000_001) }), at + 200);
+    db.prepare('UPDATE part SET data=zeroblob(64000001), time_updated=?').run(at + 200);
     importer.start(['opencode']); await importer.settled();
     assert.equal(importer.status.failed, 1); assert.match(importer.status.errors.join(' '), /oversized/);
     assert.equal(store.messages('opencode:ses_test').messages[0].fragments[0].text, 'Keep this saved history');
