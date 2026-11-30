@@ -80,6 +80,11 @@ keyword-only. `similar` / `find_similar_sessions` returns cosine scores between 
 prompts and excludes recorded parents, children, forks, and provider links;
 similarity is not ancestry. The first query in a process loads the model (a few
 seconds); long-lived `mcp` and `serve` processes keep it warm for five minutes.
+
+Keyword search starts from the search checkpoints the app saves, so a cold search
+takes a few seconds even on large libraries; sessions without a checkpoint are read
+from saved messages. Long-lived `mcp` and `serve` processes keep the index and, when
+the library changes, re-index only the sessions whose content changed.
 `semantic status` reports whether it is enabled, the model is downloaded, and how
 many sessions are indexed.
 

@@ -29,6 +29,13 @@ export async function runAgentMcp(library: LibraryService, version: string) {
   const stop = () => { void server.close(); };
   process.stdin.once('end', stop);
   process.once('SIGTERM', stop); process.once('SIGINT', stop);
-  try { await server.connect(new StdioServerTransport()); await closed; }
+  try {
+    await server.connect(new StdioServerTransport());
+    // Warm after the handshake so the client connects immediately; agents usually reason
+    // for a few seconds before their first tool call, which hides the warm-up.
+    const warm = setTimeout(() => { try { library.warm(); } catch { /* Queries build on demand. */ } }, 25);
+    await closed;
+    clearTimeout(warm);
+  }
   finally { process.stdin.off('end', stop); process.off('SIGTERM', stop); process.off('SIGINT', stop); await server.close(); }
 }
