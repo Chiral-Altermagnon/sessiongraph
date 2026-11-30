@@ -1,8 +1,10 @@
 import { laneKey, makeGraph } from './layout.ts';
 import { isKnownSource } from './sources.ts';
 import { projectAliases } from './anonymous-projects.ts';
+import { publicModel, unavailableModelStatus, type PublicModelStatus } from './public-model.ts';
 import type { Graph, Session } from './types';
 
+export { publicModel } from './public-model.ts';
 export const PUBLIC_FIELDS = {
   tokens: 'Tokens', timestamps: 'Session times', messageCounts: 'Message counts',
   messageTimestamps: 'Message times', model: 'Models', harness: 'Harness',
@@ -30,6 +32,8 @@ export interface PublicSession {
   messages?: { count: number | null; untimed: number | null; partial: boolean };
   messageTimes?: { values: number[]; limited: boolean };
   model?: string | null;
+  /** Optional for older snapshots; no raw unrecognized label is published. */
+  modelStatus?: PublicModelStatus;
   harness?: string | null;
 }
 /** The entire public wire format: settings determine the exact keys allowed. */
@@ -47,13 +51,6 @@ export const PUBLIC_GRAPH_MAX_SESSIONS = 10_000;
 export const PUBLIC_GRAPH_MAX_BYTES = 2_000_000;
 export const PUBLIC_GRAPH_MAX_MESSAGE_TIMES = 100_000;
 export const PUBLIC_GRAPH_DISCLOSURE = 'Visible on your profile and in Explore. Names, messages, code, paths, and costs stay private.';
-
-// Only recognized public model identifiers; private deployment aliases and URLs stay local.
-const modelPattern = /^(?:gpt-[3-6](?:\.[0-9])?(?:-(?:turbo|mini|nano|pro|codex|astra|instant|thinking|chat|latest|preview|[0-9]{4,8}))*|o[1-4](?:-(?:mini|pro|preview|[0-9]{4,8}))*|claude-(?:(?:sonnet|opus|haiku)-[3-5](?:[.-][0-9])?|[3-5](?:-[0-9])?-(?:sonnet|opus|haiku))(?:-(?:latest|thinking|[0-9]{8}))*|gemini-[1-4](?:\.[0-9])?-(?:pro|flash)(?:-(?:lite|preview|exp|latest|[0-9]{2,4}))*|deepseek-(?:chat|reasoner|v[3-4](?:\.[0-9])?|r1)|grok-[2-5](?:\.[0-9])?(?:-(?:fast|code|reasoning|non-reasoning|[0-9]))*|kimi-k[1-3](?:\.[0-9])?(?:-thinking)?|minimax-m[1-3](?:\.[0-9])?)$/i;
-export const publicModel = (value: string): string | null => {
-  const name = value.split('/').at(-1) || '';
-  return name.length <= 100 && modelPattern.test(name) ? name.toLowerCase() : null;
-};
 
 /** Construct, never redact/spread. Message stats must already contain no content. */
 export function publishableGraph(sessions: readonly Session[], settings: PublishingSettings, messages: ReadonlyMap<string, PublicMessageStats> = new Map()): PublicGraph {
@@ -76,7 +73,10 @@ export function publishableGraph(sessions: readonly Session[], settings: Publish
     const stats = messages.get(session.id);
     if (fields.messageCounts) result.messages = { count: stats?.count ?? null, untimed: stats?.untimed ?? null, partial: stats?.partial ?? true };
     if (fields.messageTimestamps) result.messageTimes = { values: [], limited: stats?.timesLimited ?? true };
-    if (fields.model) result.model = publicModel(session.model);
+    if (fields.model) {
+      result.model = publicModel(session.model);
+      if (result.model === null) result.modelStatus = unavailableModelStatus(session.model);
+    }
     if (fields.harness) result.harness = isKnownSource(session.source) ? session.source! : null;
     return result;
   }) };
@@ -116,7 +116,10 @@ export function validatePublicGraph(value: unknown): PublicGraph {
   let times = 0;
   for (let index = 0; index < value.sessions.length; index++) {
     const s: unknown = value.sessions[index];
-    if (!exact(s, keys) || s.id !== index || !integer(s.group, value.sessions.length - 1)) return fail();
+    if (!object(s)) return fail();
+    const hasModelStatus = Object.hasOwn(s, 'modelStatus');
+    if (!exact(s, hasModelStatus ? [...keys, 'modelStatus'] : keys) || s.id !== index || !integer(s.group, value.sessions.length - 1)) return fail();
+    if (hasModelStatus && (!settings.model || s.model !== null || !['not-recorded', 'not-recognized'].includes(s.modelStatus as string))) return fail();
     for (const key of ['parent', 'fork']) if (s[key] !== null && (!integer(s[key], value.sessions.length - 1) || s[key] === index)) return fail();
     if (settings.timestamps && (!exact(s.timestamps, ['created', 'lastMessageAt']) || !time(s.timestamps.created) || (s.timestamps.lastMessageAt !== null && !time(s.timestamps.lastMessageAt)))) return fail();
     if (settings.tokens && !nullableCount(s.tokens)) return fail();

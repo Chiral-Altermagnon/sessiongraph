@@ -5,6 +5,7 @@ import { TimelineScene } from './scene';
 import { observeSelects } from './controls';
 import { DEFAULT_PREFERENCES } from './preferences';
 import { newestPublicSessionFirst, publicGraphLayout, publicSessionRecency, validatePublicGraph, type PublicGraph } from './public-graph';
+import { publicModelLabel } from './public-model';
 import { playbackControls } from './playback-controls';
 import { PLAYBACK_DURATION, PLAYBACK_ORBIT_DURATION, PLAYBACK_END_HOLD, playbackDate, playbackSessions, timelineBuckets } from './playback';
 import { playbackTokens, validTokenCount } from './playback-tokens';
@@ -107,7 +108,7 @@ export function createPublicViewer(host: HTMLElement, input: PublicGraph, option
     $('[data-session-heading]').textContent = `Session ${session.id + 1}`;
     if (session.harness) { const badge = document.createElement('div'); badge.className = 'public-source-badge'; badge.append(sourceIconElement(session.harness, options.sourceIconBase), sourceName(session.harness)); body.append(badge); }
     const rows: [IconName, string, string][] = [['folder', 'Project', projects.get(session.group) || 'Unknown']];
-    if ('model' in session) rows.push(['cpu', 'Model', session.model ?? 'unknown']);
+    if ('model' in session) rows.push(['cpu', 'Model', publicModelLabel(session)]);
     if ('harness' in session && !session.harness) rows.push(['bot', 'Agent', 'unknown']);
     if ('tokens' in session) rows.push(['coins', 'Tokens incl. cache', number(session.tokens)]);
     if (session.timestamps) rows.push(['calendar', 'Created', date(session.timestamps.created)], ['clock', 'Last message', date(session.timestamps.lastMessageAt)]);

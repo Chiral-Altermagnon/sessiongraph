@@ -4,7 +4,8 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomBytes, createHash } from 'node:crypto';
-import { DEFAULT_PUBLISHING, PUBLIC_FIELDS, PUBLIC_GRAPH_MAX_BYTES, PUBLIC_GRAPH_MAX_MESSAGE_TIMES, newestPublicSessionFirst, publishableGraph, publishingSettings, validatePublicGraph, publicGraphLayout } from '@sessiongraph/core/public-graph';
+import { DEFAULT_PUBLISHING, PUBLIC_FIELDS, PUBLIC_GRAPH_MAX_BYTES, PUBLIC_GRAPH_MAX_MESSAGE_TIMES, newestPublicSessionFirst, publishableGraph, publishingSettings, validatePublicGraph, publicGraphLayout, publicModel } from '@sessiongraph/core/public-graph';
+import { publicModelLabel } from '@sessiongraph/core/public-model';
 import { PublishingClient, preparePublicGraph } from '../server/publishing';
 import { SessionGraphStore } from '../server/store';
 import { blankSession, blankMessage } from '../server/adapters/common';
@@ -114,6 +115,60 @@ test('public validator rejects hidden fields, arbitrary model/harness strings, c
     (g: any) => { g.sessions[0].messageTimes.values = Array(2001).fill(1700000000000); },
   ]) { const invalid = structuredClone(valid); mutate(invalid); assert.throws(() => validatePublicGraph(invalid)); }
   assert.equal(publishableGraph([{ ...secretSession(), model: 'customer-private-deployment', source: 'private' }], DEFAULT_PUBLISHING).sessions[0].model, null);
+});
+
+test('public models retain recognized harness spellings and variants without allowing arbitrary suffixes', () => {
+  const names = [
+    'gpt-6.1-sol', 'gpt-6.1-sol-fast', 'gpt-6.1-sol-ultrafast', 'gpt-6.2-astra-ultrafast',
+    'gpt-6.2-sol', 'gpt-6-luna', 'gpt-5.5-fast', 'gpt-5.6-terra', 'gpt-5.6-terra-fast',
+    'gpt-5.6-sol', 'gpt-5.6-luna', 'gpt-5.4-mini-fast', 'gpt-5.1-codex-max', 'gpt-5.3-codex-spark',
+    'claude-3.5-sonnet', 'claude-4.5-sonnet-thinking', 'claude-4.5-opus-high-thinking',
+    'claude-4.6-sonnet-medium-thinking', 'claude-opus-4-7-thinking-high', 'claude-fable-5-1',
+    'deepseek-v4-flash', 'deepseek-v4-pro', 'deepseek-v4.1-flash', 'composer-1.5', 'composer-2-fast',
+    'grok-code', 'grok-code-fast-1', 'kimi-k2.5-free', 'qwen3.5-plus', 'qwen3.6-plus-free',
+    'muse-spark-1.3-contributor-free', 'big-pickle', 'space-bunny-free', 'opus', 'sonic',
+    'gpt-daybreak-blue', 'gpt-daybreak-blue-latest', 'codex-auto-review',
+    'gpt-6-astra', 'claude-opus-5-5', 'claude-4-sonnet', 'gemini-2.5-pro-preview-06-05',
+  ];
+  for (const name of names) {
+    assert.equal(publicModel(name), name);
+    assert.equal(publicModel(`provider/${name.toUpperCase()}`), name);
+    const graph = publishableGraph([{ ...secretSession(), model: name }], DEFAULT_PUBLISHING);
+    assert.equal(graph.sessions[0].model, name);
+    assert.equal('modelStatus' in graph.sessions[0], false);
+    assert.deepEqual(validatePublicGraph(JSON.parse(JSON.stringify(graph))), graph);
+  }
+  assert.equal(publicModel('gpt5.4-mini'), 'gpt-5.4-mini');
+  assert.equal(publicModel('opus-4.6'), 'claude-opus-4-6');
+  assert.equal(publicModel('grok-code-fast-1,claude-4.5-sonnet-thinking'), 'grok-code-fast-1,claude-4.5-sonnet-thinking');
+  assert.equal(publicModel('openai/gpt-6.1-sol, anthropic/claude-opus-5-5'), 'gpt-6.1-sol,claude-opus-5-5');
+  for (const name of ['', 'default', '<synthetic>', 'Unknown model', 'customer-private-deployment',
+    'gpt-6.1-sol-customer', 'claude-opus-5-5-acme', 'deepseek-v4-secret', 'composer-2-private',
+    'gpt-6.1-sol,customer-private-deployment', 'gpt-6.1-sol,', '__proto__', '<script>alert(1)</script>',
+    'gpt-6.1-sol\nprivate', 'gpt-6.1-sol'.repeat(100)]) assert.equal(publicModel(name), null, name);
+});
+
+test('unavailable public models distinguish missing records from withheld labels without exposing private text', () => {
+  for (const mask of Array.from({ length: 64 }, (_, index) => index)) {
+    const settings = publishingSettings(Object.fromEntries(Object.keys(PUBLIC_FIELDS).map((key, index) => [key, !!(mask & 1 << index)])));
+    const graph = publishableGraph(['Unknown model', 'default', '<synthetic>', 'customer-private-deployment'].map((model, index) => ({ ...secretSession(String(index)), model })), settings);
+    assert.equal(JSON.stringify(graph).includes('customer-private-deployment'), false);
+    assert.equal(JSON.stringify(graph).includes('<synthetic>'), false);
+    assert.deepEqual(validatePublicGraph(JSON.parse(JSON.stringify(graph))), graph);
+    if (!settings.model) { assert.ok(graph.sessions.every(s => !('modelStatus' in s))); continue; }
+    assert.deepEqual(graph.sessions.map(s => s.modelStatus), ['not-recorded', 'not-recorded', 'not-recorded', 'not-recognized']);
+    assert.equal(publicModelLabel(graph.sessions[0]), 'Not recorded');
+    assert.equal(publicModelLabel(graph.sessions[3]), 'Not shared (unrecognized model)');
+    const legacy = structuredClone(graph);
+    legacy.sessions.forEach(s => { delete s.modelStatus; });
+    assert.deepEqual(validatePublicGraph(legacy), legacy);
+    assert.equal(publicModelLabel(legacy.sessions[0]), 'Unavailable');
+    for (const change of [
+      (g: any) => { g.sessions[0].modelStatus = 'private deployment'; },
+      (g: any) => { g.sessions[0].model = 'gpt-6.1-sol'; },
+      (g: any) => { g.settings.model = false; },
+    ]) { const invalid = structuredClone(graph); change(invalid); assert.throws(() => validatePublicGraph(invalid)); }
+  }
 });
 
 test('overlapping account writes cannot republish after unpublish or restore a signed-out credential', async () => {

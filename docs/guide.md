@@ -198,6 +198,7 @@ Desktop update checks and downloads contact GitHub without session content; npm 
 - The timeline's calendar offers a styled range picker with presets, month/year navigation, typed ISO dates, and keyboard navigation. Date boundaries are inclusive in your local timezone. Select menus share keyboard/typeahead behavior and styling across filters, settings, search, and the launcher.
 - **Open session** lets you choose one of eight CLI destinations and a working directory. See cross-harness continuation below.
 - Unknown model/cost/token fields stay unknown. Session selection is encoded in a local permalink.
+- Public graphs share only recognized model identifiers and selection aliases, including supported harness variants. Missing model metadata is shown as **Not recorded**; an unrecognized label is **Not shared**, and its original text stays private. Older published snapshots show **Unavailable** when the reason was not recorded. Model-recognition updates require a fresh publication; the website cannot recover labels omitted from an older snapshot.
 
 ### Sound and appearance
 
