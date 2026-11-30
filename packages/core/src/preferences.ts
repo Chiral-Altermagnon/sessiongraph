@@ -24,14 +24,16 @@ export interface Preferences {
   constellations: 'selected' | 'all' | 'off';
   messageDots: boolean;
   playbackSpeed: number;
+  /** Which default set saved values were written against; enables one-time default migrations. */
+  defaultsRevision: number;
 }
 
 export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
   autoImport: false,
   muted: false, clickSounds: true, clickVolume: 35,
   motion: 'system', grouping: 'worktree', density: 'comfortable', panelOpacity: 90,
-  quality: 'balanced', bloom: 32, stars: true, labels: true, nodeScale: 100, focusDimming: true,
-  trails: 'all', trailOpacity: 34, trailFlow: false, trailSpeed: 25, relationships: true, constellations: 'selected', messageDots: true, playbackSpeed: 1,
+  quality: 'balanced', bloom: 18, stars: true, labels: true, nodeScale: 75, focusDimming: true,
+  trails: 'all', trailOpacity: 34, trailFlow: false, trailSpeed: 25, relationships: true, constellations: 'selected', messageDots: true, playbackSpeed: 1, defaultsRevision: 2,
 });
 export const PREFERENCES_KEY = 'sessiongraph.preferences';
 const choices = { motion: ['system', 'on', 'off'], grouping: ['repository', 'worktree', 'topic'], density: ['comfortable', 'compact'], quality: ['performance', 'balanced', 'high'], trails: ['all', 'selected', 'off'], constellations: ['selected', 'all', 'off'] };
@@ -49,6 +51,12 @@ export function normalizePreferences(value: unknown): Preferences {
       const [min, max] = ranges[key as keyof typeof ranges];
       if (typeof item === 'number' && Number.isFinite(item)) Object.assign(result, { [key]: Math.max(min, Math.min(max, item)) });
     } else if (typeof item === 'boolean') Object.assign(result, { [key]: item });
+  }
+  // Defaults revision 2 made orbs smaller and glow softer. Saved values equal to the
+  // previous defaults were never chosen deliberately, so they follow the new ones.
+  if (input.defaultsRevision !== 2) {
+    if (result.nodeScale === 100) result.nodeScale = DEFAULT_PREFERENCES.nodeScale;
+    if (result.bloom === 32) result.bloom = DEFAULT_PREFERENCES.bloom;
   }
   return result;
 }

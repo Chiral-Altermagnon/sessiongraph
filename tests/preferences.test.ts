@@ -14,7 +14,7 @@ test('preferences recover corrupt storage, reject invalid values, clamp renderin
   savePreferences({ setItem: (_key, value) => { autoImportSaved = value; } }, { ...old, autoImport: false });
   assert.equal(loadPreferences({ getItem: () => autoImportSaved }).autoImport, false);
   const values = normalizePreferences({ quality: 'ultra', muted: 'yes', bloom: Infinity, nodeScale: 5000, playbackSpeed: -1, motion: 'system', stars: false });
-  assert.equal(values.quality, 'balanced'); assert.equal(values.muted, false); assert.equal(values.bloom, 32);
+  assert.equal(values.quality, 'balanced'); assert.equal(values.muted, false); assert.equal(values.bloom, 18);
   assert.equal(values.nodeScale, 180); assert.equal(values.playbackSpeed, .25); assert.equal(values.stars, false);
   assert.equal(motionEnabled(values, true), false); assert.equal(motionEnabled({ ...values, motion: 'on' }, true), true);
   let saved = '';
@@ -47,4 +47,15 @@ test('retired view modes are ignored when loading and saving preferences', () =>
     assert.equal(savePreferences({ setItem: (_key, value) => { saved = value; } }, values), true);
     assert.deepEqual(JSON.parse(saved).values, expected);
   }
+});
+
+test('untouched old orb and glow defaults move to the softer defaults once; chosen values stay', () => {
+  const migrated = normalizePreferences({ nodeScale: 100, bloom: 32, quality: 'high' });
+  assert.equal(migrated.nodeScale, 75); assert.equal(migrated.bloom, 18); assert.equal(migrated.quality, 'high');
+  assert.equal(migrated.defaultsRevision, 2);
+  const chosen = normalizePreferences({ nodeScale: 140, bloom: 50 });
+  assert.equal(chosen.nodeScale, 140); assert.equal(chosen.bloom, 50);
+  // After migration, picking the old values on purpose sticks.
+  const deliberate = normalizePreferences({ nodeScale: 100, bloom: 32, defaultsRevision: 2 });
+  assert.equal(deliberate.nodeScale, 100); assert.equal(deliberate.bloom, 32);
 });
