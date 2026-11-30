@@ -16,6 +16,15 @@ export const semanticApi = {
 
 const duration = (seconds: number) => seconds < 90 ? 'about a minute' : seconds < 5400 ? `about ${Math.round(seconds / 60)} min` : `about ${Math.round(seconds / 3600)} h`;
 const megabytes = (bytes: number) => `${Math.round(bytes / 1e6).toLocaleString()} MB`;
+/** Compact line for the map's corner indicator; undefined when there is nothing in progress. */
+export function semanticProgress(status: SemanticStatus): { label: string; progress: number } | undefined {
+  if (!status.enabled || status.state === 'ready' || status.state === 'off') return undefined;
+  const count = `${status.indexed.toLocaleString()} / ${status.total.toLocaleString()}`;
+  if (status.state === 'downloading' && status.download) return { label: `Downloading search model · ${Math.round(100 * status.download.received / Math.max(1, status.download.total))}%`, progress: status.download.received / Math.max(1, status.download.total) };
+  if (status.state === 'error') return { label: 'Semantic index paused by an error', progress: status.indexed / Math.max(1, status.total) };
+  if (status.state === 'paused') return { label: `Semantic index paused · ${count}`, progress: status.indexed / Math.max(1, status.total) };
+  return { label: `Indexing meaning · ${count}${status.etaSeconds !== undefined ? ` · ${duration(status.etaSeconds).replace('about ', '~')}` : ''}`, progress: status.indexed / Math.max(1, status.total) };
+}
 /** One status sentence shared by Settings and the search panel. */
 export function describeSemantic(status: SemanticStatus): { text: string; progress?: number; short: string } {
   const sessions = `${status.indexed.toLocaleString()} / ${status.total.toLocaleString()} sessions`;

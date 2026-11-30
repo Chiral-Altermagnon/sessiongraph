@@ -59,7 +59,8 @@ export class SemanticService {
   }
   status(): SemanticStatus {
     const settings = this.settings(), downloaded = this.modelAvailable();
-    const counts = this.progress.total !== undefined ? { indexed: this.progress.indexed!, total: this.progress.total } : this.coverage();
+    const counts = this.progress.total !== undefined ? { indexed: this.progress.indexed!, total: this.progress.total }
+      : settings.enabled ? this.coverage() : { indexed: this.count(), total: Number(this.store.db.prepare('SELECT COUNT(*) AS n FROM sessions').get()!.n) };
     const topics = Number(this.store.db.prepare('SELECT COUNT(DISTINCT topic) AS n FROM semantic_topics').get()!.n);
     const state: SemanticStatus['state'] = !settings.enabled ? 'off' : this.progress.error ? 'error' : settings.paused ? 'paused'
       : this.progress.state ?? (downloaded && counts.indexed >= counts.total ? 'ready' : 'indexing');

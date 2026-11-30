@@ -428,6 +428,11 @@ html[data-motion='false'] *, html[data-motion='false'] *::before, html[data-moti
 .shortcut-hints span { display: flex; align-items: center; gap: 8px; }
 .shortcut-hints kbd { min-width: 22px; padding: 2px 4px; border: 1px solid #a3bdb523; border-radius: var(--radius-4); color: #a3b5ae; background: #0b141b66; font: 9px var(--mono); text-align: center; }
 #app:has(.desktop-update:not([hidden])) .shortcut-hints { bottom: 66px; }
+.index-progress { display: grid; gap: 6px; width: max-content; max-width: 260px; margin-bottom: 6px; padding: 0; text-align: left; color: #9fb7ad; font-size: 10px; pointer-events: auto; }
+.index-progress:hover { color: #d2ebdf; }
+.index-progress[hidden] { display: none; }
+.index-progress-bar { display: block; width: 100%; min-width: 150px; height: 2px; overflow: hidden; border-radius: 2px; background: #a3bdb51f; }
+.index-progress-bar i { display: block; height: 100%; background: #b0e9d6; transition: width .6s ease; }
 @media (min-width: 760px) and (max-width: 1000px) { .shortcut-hints { bottom: 165px; } #app:has(.desktop-update:not([hidden])) .shortcut-hints { bottom: 165px; } }
 
 @keyframes panel-in { from { opacity: 0; } to { opacity: 1; } }

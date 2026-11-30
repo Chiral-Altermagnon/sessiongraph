@@ -1,5 +1,5 @@
 import { icon, type IconName } from '@sessiongraph/core/icons';
-import { semanticApi } from './semantic';
+import { semanticApi, semanticProgress } from './semantic';
 import type { SemanticStatus } from './search/types';
 import { graphButton, graphHelp, sessionInfo, shortcutHints, soundButton } from '@sessiongraph/core/graph-ui';
 import type { TimelineScene } from '@sessiongraph/core/scene';
@@ -335,6 +335,7 @@ async function fetchJSON<T>(url: string, signal?: AbortSignal, fallback = 'Could
 let semanticEnabled = false, topicReloadAt = 0;
 /** Topics arrive with the library payload; reload it when indexing first produces them or semantic search turns off. */
 function semanticChanged(status: SemanticStatus) {
+  renderIndexProgress(status);
   const changed = semanticEnabled !== status.enabled;
   semanticEnabled = status.enabled;
   const loaded = Boolean(data?.sessions.some((s) => s.topic));
@@ -344,7 +345,33 @@ function semanticChanged(status: SemanticStatus) {
   const selected = selectedID && sessionsByID.get(selectedID);
   if (changed && selected) void loadSimilar(selected);
 }
-void semanticApi.status().then(semanticChanged, () => {});
+// Minimal corner indicator while the semantic index downloads or builds; opens Settings → Search.
+const indexProgress = document.createElement('button');
+indexProgress.className = 'index-progress'; indexProgress.type = 'button'; indexProgress.hidden = true;
+indexProgress.innerHTML = '<span class="index-progress-label"></span><span class="index-progress-bar" aria-hidden="true"><i></i></span>';
+indexProgress.addEventListener('click', () => settings.open('search'));
+$('.shortcut-hints').prepend(indexProgress);
+function renderIndexProgress(status: SemanticStatus) {
+  const progress = semanticProgress(status);
+  indexProgress.hidden = !progress;
+  if (!progress) return;
+  indexProgress.querySelector('.index-progress-label')!.textContent = progress.label;
+  indexProgress.querySelector<HTMLElement>('.index-progress-bar i')!.style.width = `${Math.round(progress.progress * 1000) / 10}%`;
+  indexProgress.title = 'Semantic search index. Open Settings → Search to pause or manage it.';
+}
+let semanticPoll = 0;
+async function pollSemantic() {
+  window.clearTimeout(semanticPoll);
+  let busy = false, enabled = false;
+  try {
+    const status = await semanticApi.status();
+    semanticChanged(status);
+    busy = ['downloading', 'indexing'].includes(status.state); enabled = status.enabled;
+  } catch { /* The local backend may be restarting; try again later. */ }
+  semanticPoll = window.setTimeout(() => void pollSemantic(), document.hidden ? 60_000 : busy ? 3_000 : enabled ? 20_000 : 60_000);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) void pollSemantic(); });
+void pollSemantic();
 async function load(background = false) {
   const refresh = $<HTMLButtonElement>('#refresh');
   refresh.disabled = true;
