@@ -5,7 +5,7 @@ import type { SessionGraphStore } from '../store';
 import type { SemanticHit, SemanticStatus } from '../../src/search/types';
 import { MODEL, MODEL_BYTES, MODEL_KEY, documentText, downloadModel, modelDirectory, modelReady, queryText } from './model';
 import { chunkPrompts, semanticVersion, sessionPrompts } from './text';
-import { centroid, dot, fromBlob, toBlob, topicCount } from './vectors';
+import { centroid, dot, fromBlob, nearestTopic, toBlob, topicCount } from './vectors';
 import { WorkerEngine, type SemanticEngine } from './engine';
 
 // Batches of 8 keep throughput while bounding how long a query waits behind indexing.
@@ -13,7 +13,7 @@ import { WorkerEngine, type SemanticEngine } from './engine';
 const LINK_THRESHOLD = 0.75, LINKS_PER_SESSION = 8;
 const TOPIC_DIMENSIONS = 256, WINDOW = 32, BATCH = 8, SIMILAR_MIN_SCORE = 0.55;
 interface Settings { enabled?: boolean; paused?: boolean }
-interface TopicState { model: string; centroids: string[]; labels: string[]; links?: boolean }
+interface TopicState { model: string; centroids: string[]; labels: string[]; links?: boolean; at?: number; pending?: number }
 interface Entry { chunks: Float32Array[]; texts: string[]; vector: Float32Array }
 interface Progress { state?: SemanticStatus['state']; indexed?: number; total?: number; download?: SemanticStatus['download']; etaSeconds?: number; error?: string }
 export interface SemanticOptions { engine?: () => SemanticEngine; fetch?: typeof fetch; interval?: number }
@@ -122,7 +122,10 @@ export class SemanticService {
           await downloadModel(this.directory!, (received, total) => { this.progress.download = { received, total }; }, controller.signal, this.options.fetch);
         }
         const changed = await this.index(controller.signal);
-        if (!controller.signal.aborted && (changed || this.topicsStale())) await this.recluster();
+        // New or refreshed sessions join topics and links incrementally; a full re-cluster
+        // runs only when topics are missing, a tenth of the library changed, or daily.
+        if (!controller.signal.aborted && (this.topicsStale() || changed.length && this.reclusterDue(changed.length))) await this.recluster();
+        else if (!controller.signal.aborted && changed.length) this.refresh(changed);
       } catch (error) {
         if (controller.signal.aborted) continue;
         this.progress = { state: 'error', error: error instanceof Error ? error.message : 'Semantic indexing failed.' };
@@ -141,7 +144,8 @@ export class SemanticService {
     const sessions = this.store.library([], false).sessions.sort((a, b) => sessionEnd(b) - sessionEnd(a));
     const versions = this.versions();
     const pending = sessions.filter((s) => versions.get(s.id) !== semanticVersion(s));
-    let indexed = sessions.length - pending.length, changed = false, next = 0;
+    let indexed = sessions.length - pending.length, next = 0;
+    const changed: string[] = [];
     const started = performance.now();
     this.progress = { state: pending.length ? 'indexing' : 'ready', indexed, total: sessions.length };
     while (next < pending.length && !signal.aborted) {
@@ -159,8 +163,8 @@ export class SemanticService {
         (await this.engineFor().embed(batch.map((job) => job.input))).forEach((vector, i) => vectors.set(`${batch[i].at}:${batch[i].chunk}`, vector));
       }
       if (signal.aborted) break;
-      this.write(window, vectors);
-      changed = true; indexed += window.length;
+      changed.push(...this.write(window, vectors));
+      indexed += window.length;
       const elapsed = (performance.now() - started) / 1000;
       this.progress = { state: 'indexing', indexed, total: sessions.length, etaSeconds: Math.round((pending.length - next) * elapsed / next) };
     }
@@ -169,7 +173,7 @@ export class SemanticService {
     return changed;
   }
   private write(window: { session: Session; chunks: string[]; prompts: number }[], vectors: Map<string, Float32Array>) {
-    const db = this.store.db;
+    const db = this.store.db, written: string[] = [];
     db.exec('BEGIN IMMEDIATE');
     try {
       const remove = db.prepare('DELETE FROM semantic_sessions WHERE session_id=?');
@@ -179,12 +183,14 @@ export class SemanticService {
         // A refresh or purge during inference wins; that session is redone next pass.
         const current = this.store.getSession(item.session.id);
         if (!current || semanticVersion(current) !== semanticVersion(item.session)) return;
+        written.push(item.session.id);
         remove.run(item.session.id);
         session.run(item.session.id, semanticVersion(item.session), MODEL_KEY, item.chunks.length, item.prompts);
         item.chunks.forEach((text, i) => chunk.run(item.session.id, i, text, toBlob(vectors.get(`${at}:${i}`)!)));
       });
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
+    return written;
   }
 
   private entries() {
@@ -247,6 +253,39 @@ export class SemanticService {
     return topics.size ? sessions.map((session) => topics.has(session.id) ? { ...session, topic: topics.get(session.id) } : session) : sessions;
   }
 
+  private reclusterDue(changed: number) {
+    const saved = this.store.setting<TopicState>('semanticTopics');
+    return !saved?.at || Date.now() - saved.at > 86_400_000 || (saved.pending ?? 0) + changed >= Math.max(50, this.count() * .1);
+  }
+  /** Cheap update for a few changed sessions: nearest saved topic and fresh similarity links. */
+  private refresh(ids: string[]) {
+    const saved = this.store.setting<TopicState>('semanticTopics'), entries = this.entries();
+    const sessions = new Map(this.store.library([], false).sessions.map((s) => [s.id, s]));
+    const centroids = saved?.model === MODEL_KEY ? saved.centroids.map(decode) : [];
+    const related = (a?: Session, b?: Session) => !!a && !!b && (a.parentID === b.id || b.parentID === a.id || a.forkID === b.id || b.forkID === a.id);
+    const db = this.store.db;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const topic = db.prepare('INSERT OR REPLACE INTO semantic_topics (session_id, topic, label) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM sessions WHERE id=?)');
+      const unlink = db.prepare('DELETE FROM semantic_links WHERE a=? OR b=?');
+      const link = db.prepare('INSERT OR REPLACE INTO semantic_links (a, b, score) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM sessions WHERE id=?) AND EXISTS (SELECT 1 FROM sessions WHERE id=?)');
+      for (const id of ids) {
+        const entry = entries.get(id);
+        unlink.run(id, id);
+        if (!entry || !sessions.has(id)) continue;
+        if (centroids.length) { const t = nearestTopic(centroid(entry.chunks, TOPIC_DIMENSIONS), centroids); topic.run(id, t, saved!.labels[t], id); }
+        const matches: [string, number][] = [];
+        for (const [other, candidate] of entries) {
+          if (other === id || !sessions.has(other) || related(sessions.get(id), sessions.get(other))) continue;
+          const score = dot(entry.vector, candidate.vector);
+          if (score >= LINK_THRESHOLD) matches.push([other, score]);
+        }
+        for (const [other, score] of matches.sort((a, b) => b[1] - a[1]).slice(0, LINKS_PER_SESSION)) { const [a, b] = [id, other].sort(); link.run(a, b, score, a, b); }
+      }
+      if (saved) this.store.setting('semanticTopics', { ...saved, pending: (saved.pending ?? 0) + ids.length });
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
   private topicsStale() {
     const saved = this.store.setting<TopicState>('semanticTopics');
     // Libraries indexed before constellations existed also need their strong pairs.
@@ -275,10 +314,10 @@ export class SemanticService {
     try {
       db.exec('DELETE FROM semantic_topics; DELETE FROM semantic_links');
       const link = db.prepare('INSERT OR IGNORE INTO semantic_links (a, b, score) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM sessions WHERE id=?) AND EXISTS (SELECT 1 FROM sessions WHERE id=?)');
-      for (const [i, j, score] of pairs) link.run(ids[i], ids[j], score, ids[i], ids[j]);
+      for (const [i, j, score] of pairs) { const [a, b] = [ids[i], ids[j]].sort(); link.run(a, b, score, a, b); }
       const insert = db.prepare('INSERT INTO semantic_topics (session_id, topic, label) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM sessions WHERE id=?)');
       ids.forEach((id, i) => { const topic = result.assignments[i]; if (k && topic >= 0) insert.run(id, topic, result.labels[topic], id); });
-      this.store.setting('semanticTopics', { model: MODEL_KEY, centroids: result.centroids.map(encode), labels: result.labels, links: true } satisfies TopicState);
+      this.store.setting('semanticTopics', { model: MODEL_KEY, centroids: result.centroids.map(encode), labels: result.labels, links: true, at: Date.now(), pending: 0 } satisfies TopicState);
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }

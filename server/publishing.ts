@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { databasePath } from './config';
 import type { SessionGraphStore } from './store';
 import type { Session } from '@sessiongraph/core/types';
+import { SemanticService } from './semantic/service';
 import { PUBLIC_GRAPH_MAX_MESSAGE_TIMES, PUBLIC_GRAPH_MAX_SESSIONS, publishableGraph, publishingSettings, type PublicGraph, type PublicMessageStats } from '@sessiongraph/core/public-graph';
 
 export class PublishingError extends Error { constructor(message: string, readonly status = 400) { super(message); } }
@@ -40,7 +41,8 @@ export function preparePublicGraph(store: SessionGraphStore, ids: unknown, input
       }
       return session;
     });
-    const result = publishableGraph(sessions, settings, stats);
+    // Similarity pairs exist only when the publisher enabled local semantic search.
+    const result = publishableGraph(sessions, settings, stats, new SemanticService(store).links());
     store.db.exec('COMMIT'); return result;
   } catch (error) { store.db.exec('ROLLBACK'); throw error; }
 }

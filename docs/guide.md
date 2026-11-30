@@ -199,6 +199,7 @@ Desktop update checks and downloads contact GitHub without session content; npm 
 - **Open session** lets you choose one of eight CLI destinations and a working directory. See cross-harness continuation below.
 - Unknown model/cost/token fields stay unknown. Session selection is encoded in a local permalink.
 - Public graphs share only recognized model identifiers and selection aliases, including supported harness variants. Missing model metadata is shown as **Not recorded**; an unrecognized label is **Not shared**, and its original text stays private. Older published snapshots show **Unavailable** when the reason was not recorded. Model-recognition updates require a fresh publication; the website cannot recover labels omitted from an older snapshot.
+- With semantic search on, **Similar sessions** (in **Shared details**, on by default) publishes anonymous similarity pairs between the selected sessions: two session numbers and a two-decimal score, at most 3,000 pairs. Public graphs render them as constellations. No prompts, titles, or vectors are shared; turn the field off to omit them.
 
 ### Sound and appearance
 

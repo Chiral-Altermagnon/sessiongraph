@@ -206,3 +206,21 @@ test('constellation pairs are strong, capped per session, and never duplicate re
   assert.equal(normalizePreferences({ constellations: 'all' }).constellations, 'all');
   assert.equal(normalizePreferences({ constellations: 'everywhere' }).constellations, 'selected');
 });
+
+test('sessions imported later join topics and links incrementally without a full re-cluster', async (t) => {
+  const store = new SessionGraphStore(':memory:');
+  t.after(() => store.close());
+  for (let i = 0; i < 8; i++) save(store, `card${i}`, `Billing ${i}`, [`Charge the saved card for customer ${i} and send the invoice`]);
+  for (let i = 0; i < 8; i++) save(store, `ci${i}`, `CI ${i}`, [`GitLab pipeline runner deploy number ${i}`]);
+  const semantic = await indexed(store);
+  const before = store.setting<{ at: number; pending: number }>('semanticTopics')!;
+  const late = save(store, 'late', 'Billing later', ['Charge the saved card and send the invoice again']);
+  semantic.configure({ enabled: true }); await semantic.idle();
+  const after = store.setting<{ at: number; pending: number }>('semanticTopics')!;
+  assert.equal(after.at, before.at, 'no full re-cluster for one new session');
+  assert.equal(after.pending, 1);
+  const topics = semantic.annotate(store.library([], false).sessions);
+  assert.equal(topics.find((s) => s.id === late)!.topic!.id, topics.find((s) => s.id === 'codex:card0')!.topic!.id);
+  assert.ok(semantic.links().some(([a, b]) => [a, b].includes(late)), 'the new session gets similarity links');
+  assert.ok(semantic.links().every(([a, b]) => a < b), 'pairs are stored once, in a canonical order');
+});

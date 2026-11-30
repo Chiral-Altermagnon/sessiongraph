@@ -32,8 +32,8 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
   autoImport: false,
   muted: false, clickSounds: true, clickVolume: 35,
   motion: 'system', grouping: 'worktree', density: 'comfortable', panelOpacity: 90,
-  quality: 'balanced', bloom: 18, stars: true, labels: true, nodeScale: 75, focusDimming: true,
-  trails: 'all', trailOpacity: 34, trailFlow: false, trailSpeed: 25, relationships: true, constellations: 'selected', messageDots: true, playbackSpeed: 1, defaultsRevision: 2,
+  quality: 'balanced', bloom: 10, stars: true, labels: true, nodeScale: 75, focusDimming: true,
+  trails: 'all', trailOpacity: 34, trailFlow: false, trailSpeed: 25, relationships: true, constellations: 'selected', messageDots: true, playbackSpeed: 1, defaultsRevision: 3,
 });
 export const PREFERENCES_KEY = 'sessiongraph.preferences';
 const choices = { motion: ['system', 'on', 'off'], grouping: ['repository', 'worktree', 'topic'], density: ['comfortable', 'compact'], quality: ['performance', 'balanced', 'high'], trails: ['all', 'selected', 'off'], constellations: ['selected', 'all', 'off'] };
@@ -52,12 +52,11 @@ export function normalizePreferences(value: unknown): Preferences {
       if (typeof item === 'number' && Number.isFinite(item)) Object.assign(result, { [key]: Math.max(min, Math.min(max, item)) });
     } else if (typeof item === 'boolean') Object.assign(result, { [key]: item });
   }
-  // Defaults revision 2 made orbs smaller and glow softer. Saved values equal to the
-  // previous defaults were never chosen deliberately, so they follow the new ones.
-  if (input.defaultsRevision !== 2) {
-    if (result.nodeScale === 100) result.nodeScale = DEFAULT_PREFERENCES.nodeScale;
-    if (result.bloom === 32) result.bloom = DEFAULT_PREFERENCES.bloom;
-  }
+  // Revisions 2 and 3 made orbs smaller and glow softer. Saved values equal to an
+  // earlier default were never chosen deliberately, so they follow the new ones.
+  const revision = typeof input.defaultsRevision === 'number' ? input.defaultsRevision : 1;
+  if (revision < 2 && result.nodeScale === 100) result.nodeScale = DEFAULT_PREFERENCES.nodeScale;
+  if ((revision < 2 && result.bloom === 32) || (revision === 2 && result.bloom === 18)) result.bloom = DEFAULT_PREFERENCES.bloom;
   return result;
 }
 

@@ -26,7 +26,7 @@ test('publishing defaults include every shareable field and use the Harness labe
 });
 
 test('all publishing field combinations omit disabled fields and sensitive metadata', () => {
-  for (let mask = 0; mask < 64; mask++) {
+  for (let mask = 0; mask < 1 << Object.keys(PUBLIC_FIELDS).length; mask++) {
     const settings = publishingSettings(Object.fromEntries(Object.keys(PUBLIC_FIELDS).map((key, index) => [key, !!(mask & 1 << index)])));
     const session = secretSession(), graph = publishableGraph([session], settings);
     const json = JSON.stringify(graph);
@@ -89,7 +89,7 @@ test('public session lists order by latest activity, or newest anonymous ID with
 });
 
 test('public thumbnails use only validated metadata and remain bounded for large graphs', () => {
-  for (let mask = 0; mask < 64; mask++) {
+  for (let mask = 0; mask < 1 << Object.keys(PUBLIC_FIELDS).length; mask++) {
     const settings = publishingSettings(Object.fromEntries(Object.keys(PUBLIC_FIELDS).map((key, index) => [key, !!(mask & 1 << index)])));
     const svg = publicGraphThumbnail(publishableGraph([secretSession()], settings));
     assert.match(svg, /^<svg/);
@@ -347,4 +347,24 @@ test('desktop login distinguishes pending approval from malformed or expired ser
     assert.deepEqual(await client.poll(), { username: 'alice' });
     assert.equal(responses.length, 0);
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('similarity links publish anonymous pairs among shared sessions only, and old snapshots stay valid', () => {
+  const sessions = ['a', 'b', 'c'].map((id, i) => ({ ...secretSession(id), created: 1700000000000 + i }));
+  const [a, b, c] = sessions.map(s => s.id);
+  const graph = publishableGraph(sessions.slice(0, 2), DEFAULT_PUBLISHING, new Map(), [[b, a, .8765], [a, c, .9], [a, b, .5], [a, a, .99]]);
+  assert.deepEqual(graph.links, [[0, 1, .88]], 'unshared sessions, duplicates and self-links are dropped; scores keep two decimals');
+  assert.ok(!JSON.stringify(graph).includes('native-'), 'no native IDs leave the machine');
+  const off = publishableGraph(sessions, { ...DEFAULT_PUBLISHING, similarity: false }, new Map(), [[a, b, .9]]);
+  assert.equal('links' in off, false);
+  // Snapshots published before similarity links have no similarity setting.
+  const { similarity: _, ...legacySettings } = off.settings;
+  const legacy = { version: 1, settings: legacySettings, sessions: off.sessions };
+  assert.equal(validatePublicGraph(legacy).links, undefined);
+  assert.throws(() => validatePublicGraph({ ...legacy, links: [[0, 1, .9]] }), /Invalid anonymous graph/, 'links require the similarity setting');
+  for (const links of [[[1, 0, .9]], [[0, 0, .9]], [[0, 5, .9]], [[0, 1, 1.5]], [[0, 1, .123]], [[0, 1, .9], [0, 1, .8]], [['0', 1, .9]]]) {
+    assert.throws(() => validatePublicGraph({ ...graph, links }), /Invalid anonymous graph/);
+  }
+  const layout = publicGraphLayout(graph);
+  assert.equal(layout.edges.length, 0, 'similarity never becomes a fork or child edge');
 });

@@ -10,6 +10,8 @@ GitHub sign-in alone does not publish anything. SessionGraph builds the preview 
 - **Optional:** token counts, session and message timestamps, message counts, recognized model names, and coding-tool names. Disabled fields are omitted.
 - **Never included:** conversation text, code, tool inputs or outputs, project or session names, file paths, native session IDs, credentials, or costs.
 
+If semantic search is on, a published snapshot can also include anonymous similarity scores between pairs of the selected sessions (the **Similar sessions** field). It contains no text or vectors and can be turned off before publishing.
+
 Anyone can view a published graph at `/@<github_username>` or find it in **Explore graphs**. Anonymous session labels do not anonymize your profile; timestamps and activity can reveal work patterns. The site stores the latest confirmed snapshot. **Unpublish** in the app or on the [account page](https://sessiongraph.ai/account) removes the hosted copy, not copies others already saved. Signing out does not unpublish.
 
 ## Local files and network access

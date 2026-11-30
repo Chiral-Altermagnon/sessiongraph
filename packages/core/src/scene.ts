@@ -342,7 +342,7 @@ export class TimelineScene {
         gl_PointSize = clamp(size * uGlowSize * uScale / max(.1,-mv.z), 2.0, 100.0); gl_Position = projectionMatrix * mv; }`,
       fragmentShader: `varying vec3 vColor; varying float vVisible; varying float vNodeEmphasis; uniform float uGlowIntensity;
         void main() { float d = length(gl_PointCoord - .5) * 2.0; if (d > 1.0) discard;
-         float a = pow(max(0., 1.0 - d), 3.1) * .34 * uGlowIntensity * vVisible * vNodeEmphasis; gl_FragColor = vec4(vColor * 1.15, a); }`,
+         float a = pow(max(0., 1.0 - d), 3.1) * .25 * uGlowIntensity * vVisible * vNodeEmphasis; gl_FragColor = vec4(vColor * 1.15, a); }`,
       vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     });
     const glows = new THREE.Points(glowGeometry, this.glowMaterial); glows.frustumCulled = false;
