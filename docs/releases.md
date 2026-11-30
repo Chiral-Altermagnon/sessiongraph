@@ -23,6 +23,13 @@ Each native build host tests npm aliases and desktop CLI setup before packaging.
 
 `tauri.release.conf.json` enables updater archives. `collect-release.mjs` signs macOS app archives, Windows installers, and Linux AppImage/DEB/RPM with the exact release version. `updater-manifest.mjs` rejects incomplete or stale signatures and maps both architecture and installed package format. URLs in the manifest are pinned to the release tag; installer filenames stay stable for README `/latest/download/` links. Runtime verification is enforced by the official Tauri updater with `requireSignedVersion`.
 
+The desktop app automatically downloads and verifies new releases without a
+download click. A verified package exposes one **Update** action that installs
+and restarts; neither installation nor restart runs in the background. Later
+checks can replace a staged package with a newer release, never an older one.
+Failed downloads retry verification, failed installs reuse the verified download,
+and failed restarts retry only the restart.
+
 ## Versions and retries
 
 Release jobs are serialized. A new commit receives the next patch after the newest stable `v*` tag, or a higher version from `package.json`. The build stamps the same version into npm, Cargo, and Tauri without making a bot commit.

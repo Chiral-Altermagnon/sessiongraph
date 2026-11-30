@@ -40,7 +40,7 @@ in npm's global executable directory.
 
 ### Desktop updates
 
-The desktop app checks GitHub Releases in the background. An unobtrusive **Update** pill appears in the lower-left corner when a newer version is available. Clicking it downloads and verifies the signed package; **Restart** installs it and relaunches the app. Failed downloads or installs can be retried. Offline checks stay quiet. Browser mode is updated by installing a newer launcher package.
+The desktop app checks GitHub Releases in the background and automatically downloads and verifies the latest signed update. The lower-left indicator shows download progress, then an **Update** button when the package is ready. Click **Update** once to install it and restart the app—there is no separate Restart step. Installation and restart never happen automatically. Checks continue while an update is staged so newer releases can replace it. Failed downloads, installs, or restarts can be retried; offline checks stay quiet. Browser mode is updated by installing a newer launcher package.
 
 To test installation before publishing:
 
