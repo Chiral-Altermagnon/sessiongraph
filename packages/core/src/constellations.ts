@@ -9,7 +9,7 @@ export type ConstellationKind = 'selected' | 'highlights' | 'all';
 
 /** Where a session's orb rests once its full lifetime is revealed. */
 const restingPoint = (node: GraphNode) => new THREE.Vector3(...spiralPosition(node, node.position[0]));
-const INTENSITY: Record<ConstellationKind, number> = { selected: .85, highlights: .6, all: .38 };
+const INTENSITY: Record<ConstellationKind, number> = { selected: .85, highlights: .5, all: .38 };
 /** 0 at 60% similarity, 1 at 92%: glow follows how similar two sessions are. */
 export const similarityGlow = (score: number) => Math.pow(THREE.MathUtils.smoothstep(score, .6, .92), 1.3);
 

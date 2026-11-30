@@ -10,6 +10,9 @@ import { monthTicks } from './month-ticks';
 import { cometTrails } from './comet-trails';
 import { ForkLinks } from './fork-links';
 import { Constellations } from './constellations';
+
+/** Similarity links shown on an idle graph in the default Highlights mode. */
+const HIGHLIGHTS = 32;
 import { orbArrivals } from './orb-arrivals';
 import { SceneParticles } from './scene-particles';
 import { graphFamily } from './particle-motion';
@@ -652,15 +655,15 @@ export class TimelineScene {
     });
     let links = candidates.slice(0, 600);
     if (mode === 'selected') {
-      // Idle highlights: a stable, diverse handful. Each session and each pair of lanes appears once;
-      // near-identical copies (usually repeated automation) are skipped.
-      const sessions = new Set<string>(), lanes = new Set<string>();
+      // Idle highlights: a stable, diverse set. Each session appears once, each pair of lanes at
+      // most twice; near-identical copies (usually repeated automation) are skipped.
+      const sessions = new Set<string>(), lanes = new Map<string, number>();
       links = [];
       for (const link of candidates) {
         const a = link.from.session.id, b = link.to.session.id, lanePair = [lane.get(a), lane.get(b)].sort().join('\0');
-        if (link.score > .97 || sessions.has(a) || sessions.has(b) || lanes.has(lanePair)) continue;
-        sessions.add(a); sessions.add(b); lanes.add(lanePair); links.push(link);
-        if (links.length === 8) break;
+        if (link.score > .97 || sessions.has(a) || sessions.has(b) || (lanes.get(lanePair) ?? 0) >= 2) continue;
+        sessions.add(a); sessions.add(b); lanes.set(lanePair, (lanes.get(lanePair) ?? 0) + 1); links.push(link);
+        if (links.length === HIGHLIGHTS) break;
       }
     }
     if (!links.length) return;
