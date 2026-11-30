@@ -287,14 +287,6 @@ dialog::backdrop { background: #02070c88; backdrop-filter: blur(8px); }
 dialog h2 { font-size: 22px; font-weight: 450; letter-spacing: -.5px; margin: 0 0 18px; }
 dialog p { font-size: 12px; line-height: 1.8; color: #92ad9e; margin: 18px 0; }
 .help-rows > div { display: flex; justify-content: space-between; align-items: center; padding: 9px 0; font-size: 12px; border-bottom: 1px solid var(--line); }
-.graph-legend { display: flex; flex-wrap: wrap; gap: 13px 18px; margin-top: 22px; font-size: 12px; color: #a5c2b0; }
-.graph-legend > span { display: flex; align-items: center; gap: 7px; }
-.legend-node { width: 5px; height: 5px; border-radius: var(--radius-round); background: var(--mint); }
-.legend-node.message { width: 3px; height: 3px; background: #dcfff0; }
-.legend-line { width: 14px; height: 1px; }
-.legend-line.fork { background: #edbc8d; }
-.legend-line.child { background: #bda6ef; }
-.legend-line.lane { background: #849d95; }
 html[data-density='compact'] .session-card { padding-block: 6px; }
 html[data-density='compact'] .session-title { -webkit-line-clamp: 1; }
 html[data-density='compact'] .list-date { padding-top: 12px; }

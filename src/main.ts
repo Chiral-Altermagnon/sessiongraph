@@ -134,8 +134,7 @@ $('#app').innerHTML = `
     </section>
   </div>
   ${graphHelp('help-dialog', ['search', 'fit', 'panels', 'clear'], `
-    <div class="graph-legend"><span><i class="legend-node"></i>Session orb</span><span><i class="legend-node message"></i>Message</span><span><i class="legend-line lane"></i>Session lifetime</span><span><i class="legend-line fork"></i>Fork</span><span><i class="legend-line child"></i>Child</span></div>
-    <p>Search also opens with ⌘/Ctrl K. Each trail follows a session to its latest saved message. Only fork and child links represent ancestry.</p>`)}
+    <p>Search also opens with ⌘/Ctrl K. Each trail follows a session to its latest saved message. Only fork and child links represent ancestry; dotted arcs connect similar sessions.</p>`)}
   <div id="toast" class="toast" role="status" hidden></div>
   ${shortcutHints(['search', 'fit', 'panels', 'clear'], 'shortcut-hints')}
 `;

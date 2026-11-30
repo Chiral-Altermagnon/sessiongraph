@@ -28,3 +28,13 @@
 .graph-help-rows svg { width: 14px; height: 14px; }
 .scene-labels .scene-label.month-label { padding: 3px 5px; background: transparent; letter-spacing: .085em; text-transform: uppercase; text-shadow: 0 1px 3px #080f12; }
 .scene-labels .scene-label.month-label.visible { opacity: .8; }
+/* Legend shared by the app and public graphs. */
+.graph-legend { display: flex; flex-wrap: wrap; gap: 13px 18px; margin-top: 22px; font-size: 12px; color: #a5c2b0; }
+.graph-legend > span { display: flex; align-items: center; gap: 7px; }
+.legend-node { width: 5px; height: 5px; border-radius: 50%; background: #b0e9d6; }
+.legend-node.message { width: 3px; height: 3px; background: #dcfff0; }
+.legend-line { width: 14px; height: 1px; }
+.legend-line.fork { background: #edbc8d; }
+.legend-line.child { background: #bda6ef; }
+.legend-line.lane { background: #849d95; }
+.legend-line.similar { height: 0; border-top: 2px dotted #5ee6a8; }
