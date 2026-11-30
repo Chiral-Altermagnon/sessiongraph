@@ -81,7 +81,7 @@ test('public API authentication, ownership, publication and organization lifecyc
     await t.test('gallery pagination and thumbnails expose only current public snapshots and honor disabled fields', async () => {
       assert.deepEqual(await (await request('graphs')).json(), { graphs: [], nextPage: null });
       const partial = publishableGraph([{ ...blankSession('opencode', 'secret-a'), tokens: 123 }, { ...blankSession('codex', 'secret-b'), tokens: null }], DEFAULT_PUBLISHING);
-      const hidden = publishableGraph([blankSession('opencode', 'private')], { tokens: false, timestamps: false, messageCounts: false, messageTimestamps: false, model: false, harness: false });
+      const hidden = publishableGraph([blankSession('opencode', 'private')], { tokens: false, timestamps: false, messageCounts: false, messageTimestamps: false, model: false, harness: false, similarity: false });
       await request('publication', 'PUT', { confirmed: true, graph: partial }, 'alice');
       await request('publication', 'PUT', { confirmed: true, graph: hidden }, 'bob');
       for (let i = 0; i < 11; i++) {
