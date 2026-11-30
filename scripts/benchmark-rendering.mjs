@@ -105,7 +105,8 @@ try {
     // visible rows until a boundary is crossed.
     await page.click('#search');
     await page.waitForSelector('.search-result');
-    await page.click('#search-conversations');
+    // Keyword indexing always runs; measure after it settles so it doesn't skew frames.
+    await page.waitForFunction(() => !document.querySelector('#search-index-state')?.textContent?.includes('indexing'), undefined, { timeout: 60_000 });
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 200)));
     const beforeSearch = await metrics();
     const search = await page.evaluate(async () => {

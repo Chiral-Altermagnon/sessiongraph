@@ -32,6 +32,6 @@ export function describeSemantic(status: SemanticStatus): { text: string; progre
   if (status.state === 'error') return { text: `Paused by an error: ${status.error || 'unknown error'}. Retrying shortly.`, short: 'Meaning · error' };
   if (status.state === 'downloading' && status.download) return { text: `Downloading model · ${megabytes(status.download.received)} of ${megabytes(status.download.total)}`, progress: status.download.received / Math.max(1, status.download.total), short: 'Meaning · downloading model' };
   if (status.state === 'paused') return { text: `Paused · ${sessions} indexed.`, progress: status.indexed / Math.max(1, status.total), short: 'Meaning · paused' };
-  if (status.state === 'indexing') return { text: `Indexing · ${sessions}${status.etaSeconds !== undefined ? ` · ${duration(status.etaSeconds)} left` : ''}. Search improves as it goes.`, progress: status.indexed / Math.max(1, status.total), short: `Meaning · ${sessions}` };
+  if (status.state === 'indexing') return { text: `Indexing · ${sessions}${status.etaSeconds !== undefined ? ` · ${duration(status.etaSeconds)} left` : ''}. Search improves as it goes.`, progress: status.indexed / Math.max(1, status.total), short: `Meaning · ${status.indexed.toLocaleString()} / ${status.total.toLocaleString()}` };
   return { text: `Ready · ${sessions} · ${status.topics.toLocaleString()} topics.`, short: 'Meaning · ready' };
 }

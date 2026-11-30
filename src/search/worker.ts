@@ -156,7 +156,7 @@ self.onmessage = (event: MessageEvent<SearchRequest>) => {
     } else if (message.type === 'scope') { index.setScope(message.ids); results(); }
     else if (message.type === 'query') { queriedAt = performance.now(); query = message; results(); scheduleSemantic(); }
     else if (message.type === 'clear-cache') {
-      enabled = false;
+      // Rebuild immediately from SQLite; history is untouched.
       if (data) void configure(data, true).catch(() => send({ type: 'error', message: 'Search index could not reset. Reload to retry.' }));
     } else {
       enabled = message.enabled;
