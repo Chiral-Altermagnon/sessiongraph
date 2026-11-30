@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtemp, mkdir, writeFile, readFile, rm, stat, truncate } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, stat, symlink, truncate } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { gzipSync, zstdCompressSync } from 'node:zlib';
@@ -10,9 +10,11 @@ import { closeSqliteSnapshots, sqliteRevision } from '../server/adapters/sqlite-
 import { rows, sqliteHistoryAdapter } from '../server/adapters/sqlite-histories';
 import { discoverComposers, readComposer } from '../server/adapters/cursor-composer';
 import { createCursorAdapter } from '../server/adapters/cursor';
-import { codexAdapter } from '../server/adapters/codex';
+import { codexAdapter, codexRecord } from '../server/adapters/codex';
+import { blankSession } from '../server/adapters/common';
 import { expandHistory } from '../server/adapters/compressed';
 import { protoFields } from '../server/adapters/harness-metadata';
+import { minimaxRoots } from '../server/adapters/minimax';
 import { sourceName } from '@sessiongraph/core/sources';
 import { Importer } from '../server/importer';
 import { SessionGraphStore } from '../server/store';
@@ -48,7 +50,7 @@ for (const id of ['prime-agent', 'omp', 'senpi', 'kimchi', 'gajae', 'openclaw'])
   assert.equal(candidate.session.parentID, undefined); assert.equal(candidate.session.tokens, null);
 }));
 
-for (const id of ['droid', 'cherry-studio', 'command-code', 'zcode', 'codebuddy', 'workbuddy', 'proma', 'aside']) test(`${id}: conversation envelopes use native record IDs, not shared API response IDs`, async () => fixture(id, async (root, adapter) => {
+for (const id of ['droid', 'cherry-studio', 'command-code', 'zcode', 'codebuddy', 'workbuddy', 'proma', 'aside', 'qoder']) test(`${id}: conversation envelopes use native record IDs, not shared API response IDs`, async () => fixture(id, async (root, adapter) => {
   await put(root, id === 'aside' ? 'account/sessions/session/messages.jsonl' : 'project/session.jsonl', lines(
     { sessionId: 'native', uuid: 'u', type: 'user', timestamp: iso, message: { content: 'Prompt' } },
     { sessionId: 'native', uuid: 'a1', type: 'assistant', message: { id: 'shared-api-response', content: 'First' } },
@@ -58,6 +60,26 @@ for (const id of ['droid', 'cherry-studio', 'command-code', 'zcode', 'codebuddy'
   assert.deepEqual(messages.map(m => m.id), ['u', 'a1', 'a2']); assert.equal(messages[2].time, 0);
 }));
 
+test('Codex uses a world_state model only until a turn reports one', () => {
+  const candidate = { session: blankSession('codex', 'native'), locator: {}, revision: '' };
+  codexRecord({ type: 'world_state', payload: { full: true, state: { model: 'gpt-world' } } }, 0, candidate);
+  assert.equal(candidate.session.model, 'gpt-world');
+  codexRecord({ type: 'turn_context', payload: { model: 'gpt-turn' } }, 1, candidate);
+  codexRecord({ type: 'world_state', payload: { full: true, state: { model: 'gpt-later' } } }, 2, candidate);
+  assert.equal(candidate.session.model, 'gpt-turn');
+});
+
+test('Claude-style sub-agent transcripts get their own identity and an explicit parent', async () => fixture('qoder', async (root, adapter) => {
+  await put(root, 'repo/sess-main.jsonl', lines({ sessionId: 'sess-main', uuid: 'u', type: 'user', cwd: '/fixture/repo', timestamp: iso, message: { role: 'user', content: 'Main prompt' } }));
+  await put(root, 'repo/sess-main/subagents/agent-abc123.jsonl', lines({ sessionId: 'sess-main', agentId: 'abc123', isSidechain: true, uuid: 's', type: 'user', timestamp: iso, message: { role: 'user', content: 'Sub-agent task' } }));
+  await put(root, 'repo/sess-main/subagents/journal.jsonl', lines({ sessionId: 'sess-main', type: 'assistant', message: { id: 'j', role: 'assistant', content: 'Journal' } }));
+  await put(root, 'repo/sess-main.checkpoints.jsonl', lines({ sessionId: 'sess-main', type: 'user', message: { role: 'user', content: 'Checkpoint' } }));
+  const found = await adapter.discover(), byID = new Map(found.sessions.map(c => [c.session.nativeID, c]));
+  assert.deepEqual([...byID.keys()].sort(), ['sess-main', 'sess-main/agent/abc123']);
+  assert.equal(byID.get('sess-main')!.session.title, 'Main prompt');
+  assert.equal(byID.get('sess-main/agent/abc123')!.session.parentID, byID.get('sess-main')!.session.id);
+}));
+
 test('Codebuff and Freebuff attribute shared storage by positive root-agent marker', async () => fixture('codebuff', async (root, adapter) => {
   const old = process.env.SESSIONGRAPH_FREEBUFF_HISTORY_DIR; process.env.SESSIONGRAPH_FREEBUFF_HISTORY_DIR = root;
   try {
@@ -65,6 +87,11 @@ test('Codebuff and Freebuff attribute shared storage by positive root-agent mark
     await put(root, 'projects/project/chats/free/chat-messages.json', JSON.stringify([{ id: 'u', role: 'user', content: 'Freebuff prompt', timestamp: iso, metadata: { runState: { sessionState: { mainAgentState: { agentType: 'base2-free' } } } } }]));
     assert.match((await only(adapter)).candidate.session.nativeID!, /ordinary$/);
     assert.match((await only(adapters.find(a => a.id === 'freebuff')!)).candidate.session.nativeID!, /free$/);
+    // Current Freebuff builds resolve `base3-free*` and `base3-fast-free-*` roots.
+    await put(root, 'projects/project/chats/free3/chat-messages.json', JSON.stringify([{ id: 'u', role: 'user', content: 'Freebuff prompt', timestamp: iso, metadata: { runState: { sessionState: { mainAgentState: { agentType: 'base3-fast-free-catalog' } } } } }]));
+    await put(root, 'projects/project/chats/paid/chat-messages.json', JSON.stringify([{ id: 'u', role: 'user', content: 'Codebuff prompt', timestamp: iso, metadata: { runState: { sessionState: { mainAgentState: { agentType: 'base3-fast-worker-1' } } } } }]));
+    assert.deepEqual((await adapters.find(a => a.id === 'freebuff')!.discover()).sessions.map(c => c.session.nativeID!.split('/').pop()).sort(), ['free', 'free3']);
+    assert.deepEqual((await adapter.discover()).sessions.map(c => c.session.nativeID!.split('/').pop()).sort(), ['ordinary', 'paid']);
   } finally { if (old === undefined) delete process.env.SESSIONGRAPH_FREEBUFF_HISTORY_DIR; else process.env.SESSIONGRAPH_FREEBUFF_HISTORY_DIR = old; }
 }));
 
@@ -385,5 +412,92 @@ test('Fx and Antigravity metadata never become conversation messages', async () 
     const db = new DatabaseSync(join(root, 'native.db')); db.exec('CREATE TABLE trajectory_metadata_blob(id TEXT, data BLOB)'); db.prepare('INSERT INTO trajectory_metadata_blob VALUES (?,?)').run('main', Buffer.from([18, timestamp.length, ...timestamp])); db.close();
     const { candidate, messages } = await only(adapter); assert.equal(candidate.session.nativeID, 'native'); assert.equal(candidate.session.created, at); assert.equal(messages.length, 0);
   });
+});
+
+test('MiniMax reads its native runtime store and ignores other JSONL logs', async () => fixture('minimax-code', async (root, adapter) => {
+  const id = 'mvs_0f1e2d3c', folder = `2025/03/04/12-30-00-000-session_${Buffer.from(id).toString('base64url')}`;
+  await put(root, `${folder}/manifest.json`, JSON.stringify({ schemaVersion: 1, sessionId: id, createdAtMs: at, updatedAtMs: at + 5000 }));
+  await put(root, `${folder}/messages.jsonl`, lines(
+    { message_id: 'c', turn_id: 't0', message: { role: 'compactionSummary', summary: 'Earlier work', tokensBefore: 9000, timestamp: at } },
+    { message_id: 'u', turn_id: 't1', message: { role: 'user', content: [{ type: 'text', text: '<system-reminder>context</system-reminder>\nFix the bug' }], genuineUserQueryText: 'Fix the bug', timestamp: at + 1000 } },
+    { message_id: 'a', turn_id: 't1', message: { role: 'assistant', model: 'MiniMax-M3', provider: 'minimax', api: 'anthropic-messages', content: [{ type: 'thinking', thinking: 'Look' }, { type: 'text', text: 'Reading it' }, { type: 'toolCall', id: 'call1', name: 'read', arguments: { path: 'a.ts' } }],
+      usage: { input: 12710, output: 24, cacheRead: 128, cacheWrite: 0, totalTokens: 12862, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, timestamp: at + 2000, responseId: 'r1', stopReason: 'toolUse' } },
+    { message_id: 'r', turn_id: 't1', message: { role: 'toolResult', toolCallId: 'call1', toolName: 'read', content: [{ type: 'text', text: 'file body' }], isError: false, timestamp: at / 1000 + 3 } }));
+  // Runtime logs beside the transcript are not separate sessions.
+  await put(root, `${folder}/ledger.jsonl`, lines({ kind: 'ledger' }));
+  await put(root, 'capture.jsonl', lines({ type: 'message', sessionId: id, message: { id: 'h', role: 'assistant', content: 'Third-party capture' } }));
+  const found = await adapter.discover();
+  assert.deepEqual(found.warnings, []);
+  const { candidate, messages } = await only(adapter);
+  assert.equal(candidate.session.nativeID, id); assert.equal(candidate.session.created, at); assert.equal(candidate.session.model, 'MiniMax-M3');
+  assert.equal(candidate.session.title, 'Fix the bug'); assert.match(candidate.locator.path!, /messages\.jsonl$/);
+  assert.deepEqual(messages.map(m => m.role), ['system', 'user', 'assistant', 'tool']);
+  assert.equal(messages[0].events![0].kind, 'compaction');
+  assert.deepEqual(messages[2].tools, ['read']); assert.equal(messages[2].usage?.total, 12862);
+  assert.equal(messages[3].events![0].callID, 'call1'); assert.equal(messages[3].events![0].status, 'completed');
+  assert.equal(messages[3].time, at + 3000, 'second-resolution timestamps are normalized to milliseconds');
+}));
+
+test('MiniMax native sessions without a manifest use the folder identity', async () => fixture('minimax-code', async (root, adapter) => {
+  await put(root, `2025/03/04/12-30-00-000-session_${Buffer.from('mvs_folder').toString('base64url')}/messages.jsonl`, lines({ message_id: 'u', message: { role: 'user', content: 'Hello', timestamp: at } }));
+  const { candidate } = await only(adapter); assert.equal(candidate.session.nativeID, 'mvs_folder');
+}));
+
+test('MiniMax restores compacted history from snapshots and reads runtime labels and parents', async () => fixture('minimax-code', async (root, adapter) => {
+  const dir = (id: string) => `v2/sessions/2025/03/04/12-30-00-000-session_${Buffer.from(id).toString('base64url')}`;
+  const user = (id: string, content: string, t: number) => ({ message_id: id, turn_id: id, message: { role: 'user', content, timestamp: t } });
+  await put(root, `${dir('mvs_parent')}/manifest.json`, JSON.stringify({ sessionId: 'mvs_parent', createdAtMs: at }));
+  await put(root, `${dir('mvs_parent')}/snapshots/g10--b.jsonl`, lines(user('s', 'Summary 1', at + 2), user('m2', 'Second', at + 3)));
+  await put(root, `${dir('mvs_parent')}/snapshots/g2--a.jsonl`, lines(user('m1', 'First', at + 1)));
+  await put(root, `${dir('mvs_parent')}/messages.jsonl`, lines({ message_id: 'c', message: { role: 'compactionSummary', summary: 'Earlier', timestamp: at + 4 } }, user('m2', 'Second', at + 3), user('m3', 'Third', at + 5)));
+  await put(root, `${dir('mvs_child')}/manifest.json`, JSON.stringify({ sessionId: 'mvs_child', createdAtMs: at }));
+  await put(root, `${dir('mvs_child')}/messages.jsonl`, lines(user('k', 'Explore', at)));
+  await mkdir(join(root, 'v2/sqlite'), { recursive: true });
+  const db = new DatabaseSync(join(root, 'v2/sqlite/runtime-state.sqlite'));
+  db.exec('CREATE TABLE local_runtime_sessions(session_id TEXT, title TEXT, workspace_dir TEXT, project_workspace_dir TEXT, is_default_workspace INTEGER, parent_session_id TEXT)');
+  db.prepare('INSERT INTO local_runtime_sessions VALUES (?,?,?,?,?,?)').run('mvs_parent', 'Runtime title', '/tmp/w', '/fixture/project', 0, null);
+  db.prepare('INSERT INTO local_runtime_sessions VALUES (?,?,?,?,?,?)').run('mvs_child', '', '/fixture/default', '', 1, 'mvs_parent');
+  db.close();
+  const found = await adapter.discover(), byID = new Map(found.sessions.map(c => [c.session.nativeID, c]));
+  assert.equal(found.sessions.length, 2, JSON.stringify(found.warnings));
+  const parent = byID.get('mvs_parent')!, child = byID.get('mvs_child')!;
+  assert.equal(parent.session.title, 'Runtime title'); assert.equal(parent.session.directory, '/fixture/project');
+  assert.equal(child.session.directory, '', 'a default workspace is not a project'); assert.equal(child.session.title, 'Explore');
+  assert.equal(child.session.parentID, parent.session.id);
+  const page = await adapter.read(parent);
+  assert.deepEqual(page.messages.map(m => m.id), ['m1', 's', 'm2', 'c', 'm3'], 'snapshot generations are ordered numerically and messages count once');
+  assert.equal(page.note, undefined, 'no snapshot was omitted');
+}));
+
+test('OmO sub-agent runs are read only from task children and runtime transcripts', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'sessiongraph-omo-home-')), old = { HOME: process.env.HOME, SENPI_CODING_AGENT_DIR: process.env.SENPI_CODING_AGENT_DIR };
+  const pi = (id: string) => lines({ type: 'session', id, timestamp: iso, cwd: '/fixture' }, { type: 'message', id: 'u', message: { role: 'user', content: id } });
+  try {
+    process.env.HOME = home; delete process.env.SENPI_CODING_AGENT_DIR;
+    await put(home, '.omo/agent/projects/repo-1a2b/senpi-task/children/task.jsonl', pi('child-task'));
+    await put(home, '.omo/memory/agents/explorer/runtime/transcripts/run.jsonl', pi('memory-run'));
+    await put(home, '.omo/agent/projects/repo-1a2b/notes.jsonl', pi('decoy-project'));
+    await put(home, '.omo/memory/agents/explorer/facts.jsonl', pi('decoy-memory'));
+    const found = await adapters.find(a => a.id === 'senpi')!.discover();
+    assert.deepEqual(found.sessions.map(c => c.session.nativeID).sort(), ['child-task', 'memory-run']);
+  } finally {
+    for (const [k, v] of Object.entries(old)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('MiniMax reads default, legacy, and profile data directories once each', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'sessiongraph-minimax-home-')), old = { HOME: process.env.HOME, MINIMAX_DATA_DIR: process.env.MINIMAX_DATA_DIR, MAVIS_DATA_DIR: process.env.MAVIS_DATA_DIR };
+  try {
+    for (const d of ['.minimax', '.minimax-work', '.mavis-old']) await mkdir(join(home, d, 'v2/sessions'), { recursive: true });
+    await symlink(join(home, '.minimax'), join(home, '.mavis'));
+    process.env.HOME = home; delete process.env.MINIMAX_DATA_DIR; delete process.env.MAVIS_DATA_DIR;
+    assert.deepEqual(minimaxRoots().map(r => r.slice(home.length + 1)), ['.minimax/v2/sessions', '.mavis-old/v2/sessions', '.minimax-work/v2/sessions']);
+    process.env.MAVIS_DATA_DIR = '/custom/store';
+    assert.deepEqual(minimaxRoots(), ['/custom/store/v2/sessions']);
+  } finally {
+    for (const [k, v] of Object.entries(old)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    await rm(home, { recursive: true, force: true });
+  }
 });
 

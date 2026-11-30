@@ -23,7 +23,7 @@ export function piHistory(value: string): LocalHistory {
   successfulEdits(messages, ['write', 'edit']);
   const lastModel = [...rows].reverse().find(r => r.type === 'model_change' || r.message?.model);
   return { nativeID: header.id, messages, partial,
-    session: { directory: text(header.cwd), created: time(header.timestamp), title: text([...rows].reverse().find(r => r.type === 'session_info')?.name), model: text(lastModel?.modelId || lastModel?.message?.model) || 'Unknown model', provider: text(lastModel?.provider || lastModel?.message?.provider) },
+    session: { directory: text(header.cwd), created: time(header.timestamp), title: text([...rows].reverse().find(r => r.type === 'session_info' && text(r.name).trim())?.name).trim(), model: text(lastModel?.modelId || lastModel?.message?.model) || 'Unknown model', provider: text(lastModel?.provider || lastModel?.message?.provider) },
     note: 'Includes all saved branches in this transcript.' };
 }
 

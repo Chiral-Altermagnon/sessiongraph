@@ -92,7 +92,8 @@ test('Pi keeps entry-level branching distinct from session ancestry and retains 
     { type: 'message', id: 'a1', parentId: 'u1', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'Plan' }, { type: 'toolCall', id: 'call1', name: 'write', arguments: { path: '/synthetic/pi.ts', content: 'ok' } }] } },
     { type: 'message', id: 't1', parentId: 'a1', message: { role: 'toolResult', toolCallId: 'call1', toolName: 'write', isError: false, content: [{ type: 'text', text: 'Saved' }] } },
     { type: 'branch_summary', id: 'branch', parentId: 'u1', fromId: 't1', summary: 'Alternate path' },
-    { type: 'session_info', id: 'name', name: 'Pi title' },
+    { type: 'session_info', id: 'name', name: ' Pi title ' },
+    { type: 'session_info', id: 'blank', name: '   ' },
   ]), true);
   const { candidate, messages } = await only(piAdapter);
   assert.equal(candidate.session.title, 'Pi title'); assert.equal(candidate.session.parentID, undefined); assert.equal(candidate.session.forkID, undefined);

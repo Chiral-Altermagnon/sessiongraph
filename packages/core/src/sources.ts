@@ -1,6 +1,6 @@
 import type { SourceStatus } from './types';
 
-// Retired sources (antigravity, minimax-code) keep labels for saved history and published graphs.
+// Retired sources (antigravity) keep labels for saved history and published graphs.
 const sources: Record<string, { name: string; icon: string }> = {
   opencode: { name: 'OpenCode', icon: 'opencode' },
   'claude-code': { name: 'Claude Code', icon: 'claude' },
@@ -44,6 +44,7 @@ const sources: Record<string, { name: string; icon: string }> = {
   augment: { name: 'Augment Code', icon: 'augment' },
   fx: { name: 'Fx', icon: 'fx' },
   'minimax-code': { name: 'MiniMax Code', icon: 'minimax' },
+  qoder: { name: 'Qoder', icon: 'generic' },
   opencodereview: { name: 'OpenCodeReview', icon: 'opencode' },
   goose: { name: 'Goose', icon: 'goose' },
   zed: { name: 'Zed Agent', icon: 'zed' },

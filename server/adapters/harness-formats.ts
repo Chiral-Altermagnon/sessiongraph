@@ -81,7 +81,8 @@ export function jcodeHistory(path: string, files: Map<string, string>): LocalHis
 export function codebuffHistory(path: string, files: Map<string, string>, free: boolean): LocalHistory | undefined {
   const records = json(files.get(path)!);
   if (!Array.isArray(records)) throw new Error('Unsupported Codebuff chat.');
-  const isFree = records.some(m => text(m.metadata?.runState?.sessionState?.mainAgentState?.agentType).startsWith('base2-free'));
+  // Freebuff's root agents carry a `free` segment (`base2-free`, `base3-free-catalog`, `base3-fast-free-*`); Codebuff's never do.
+  const isFree = records.some(m => text(m.metadata?.runState?.sessionState?.mainAgentState?.agentType).split('-').includes('free'));
   if (isFree !== free) return;
   const messages = records.flatMap((r, i) => {
     const content = r.content ?? (Array.isArray(r.blocks) ? r.blocks.filter((b: Raw) => typeof b.content === 'string').map((b: Raw) => ({ type: 'text', text: b.content })) : undefined);
