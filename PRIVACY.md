@@ -16,6 +16,18 @@ Anyone can view a published graph at `/@<github_username>` or find it in **Explo
 
 The SQLite library stores imported sessions, search data, and preferences on your device. See the [storage guide](docs/guide.md#local-storage-and-privacy) for paths and overrides. Handoff files and optional desktop login credentials also stay on your device. SessionGraph does not encrypt these files; use OS permissions and disk encryption as needed.
 
+Removing or deselecting a source stops imports but keeps previously saved history,
+including access through MCP. To delete that imported copy, use
+`ssg sources purge codex --dry-run` to preview, then
+`ssg sources purge codex --yes` to confirm. Purge disables the source, deletes its
+saved database records and search checkpoints, and attempts to remove its
+recognizable generated handoffs. Check cleanup warnings. Native harness files,
+other libraries, separately imported T3 history, backups, exports, previously
+published graphs, and text already copied by clients are unaffected. Re-enabling
+imports can restore the sessions. This is logical deletion, not guaranteed secure
+erasure of SQLite free pages, WAL files, disk snapshots, or backups. See
+[deletion details](docs/cli.md#delete-imported-history).
+
 Claude Code discovery searches accessible folders across the computer by default,
 including other users' readable history locations and mounted drives. The search
 reads directory names and filesystem metadata; conversations are read only when

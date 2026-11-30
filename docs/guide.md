@@ -88,6 +88,7 @@ Onboarding closes automatically after a successful import and library refresh. I
 - Failed or interrupted updates retain the previous saved history. Re-import retries unfinished sessions. Import status reports counts, failures, and coverage limitations.
 - Forks and children remain distinct even if their text overlaps. Different harnesses' sessions are not merged based on matching titles, timestamps, or similar text.
 - Deselecting a source stops future imports; saved sessions remain browsable offline. Missing source files are not treated as a request to erase SessionGraph's local copy.
+- To explicitly delete a source's imported history instead, preview with `ssg sources purge codex --dry-run`, then confirm with `ssg sources purge codex --yes`. Purge disables that source and removes its local saved history and recognizable generated handoffs, not native Codex files. See [deletion scope, limits, and the app API](cli.md#delete-imported-history).
 - Imported data contains normalized conversation text, structured tool calls/results, recorded reasoning or summaries, lifecycle events, and file evidence. This is not a byte-for-byte backup: binary content, encrypted reasoning, and shortened payloads are disclosed. Unfamiliar event types retain their native type in a generic event envelope where available.
 
 ### Source coverage

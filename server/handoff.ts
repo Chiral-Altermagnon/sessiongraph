@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, writeFile, rename, rm } from 'node:fs/promises';
+import { renameSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SessionGraphStore } from './store';
 import { messageTime } from './activity';
-import { invalid } from './library-query';
+import { invalid, LibraryError } from './library-query';
 
 type Snapshot = ReturnType<SessionGraphStore['handoff']>;
 export function handoffDocument(snapshot: Snapshot) {
@@ -47,7 +48,8 @@ export function handoffDocument(snapshot: Snapshot) {
   return { text, messages: chunks.length, totalMessages, partial, note };
 }
 
-export async function saveHandoff(snapshot: Snapshot, directory: string) {
+export async function saveHandoff(snapshot: Snapshot, directory: string, store?: SessionGraphStore) {
+  const epoch = store?.setting<number>('indexEpoch') || 0;
   const { text, ...coverage } = handoffDocument(snapshot);
   const digest = createHash('sha256').update(text).digest('hex');
   const root = join(directory, 'handoffs');
@@ -55,7 +57,14 @@ export async function saveHandoff(snapshot: Snapshot, directory: string) {
   const path = join(root, `${digest}.md`), temporary = join(root, `.${randomUUID()}.tmp`);
   try {
     await writeFile(temporary, text, { mode: 0o600, flag: 'wx' });
-    await rename(temporary, path);
+    if (store) {
+      store.db.exec('BEGIN IMMEDIATE');
+      try {
+        if (!store.getSession(snapshot.session.id) || epoch !== (store.setting<number>('indexEpoch') || 0)) throw new LibraryError('STALE_CURSOR', 'Saved history changed. Reload the session before preparing a handoff.');
+        renameSync(temporary, path);
+        store.db.exec('COMMIT');
+      } catch (error) { store.db.exec('ROLLBACK'); throw error; }
+    } else await rename(temporary, path);
   } finally { await rm(temporary, { force: true }); }
   return { path, ...coverage };
 }

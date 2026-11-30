@@ -123,6 +123,7 @@ do not prove personal initiation. Sync after updating to pick up native provenan
 | `sources` | List session sources and their status |
 | `sources setup [source...]` | Configure sources |
 | `sources remove [source...]` | Disable sources; keep saved history |
+| `sources purge [source...]` | Disable sources and delete their imported history |
 | `sync [source...]` | Refresh sessions from configured sources |
 | `sessions` | List sessions, newest activity first |
 | `search <query>` | Search titles, messages, files, and tools |
@@ -173,6 +174,8 @@ sessiongraph sources setup codex --default-path
 sessiongraph sources setup --auto-import off
 sessiongraph sources remove codex
 sessiongraph sources remove --all
+sessiongraph sources purge codex --dry-run
+sessiongraph sources purge codex --yes
 ```
 
 - `sources setup` enables sources. Run `sync` to import them.
@@ -184,9 +187,92 @@ sessiongraph sources remove --all
   `warnings`. Source IDs select an enabled subset without changing the selection.
 - `sources remove` disables imports and clears custom paths. Saved sessions,
   messages, and search history remain available. Re-enable a source to import again.
+- `sources purge` explicitly deletes a source's imported copy. See
+  [deleting imported history](#delete-imported-history) before using it.
 - `--auto-import` controls automatic refresh while the app is running.
 - Source changes and imports share the app's import lock. Retry `IMPORT_BUSY` after
   the other import finishes. Failed imports preserve saved history.
+
+### Delete imported history
+
+Removing a source is not deleting its saved conversations or revoking MCP access
+to them. To delete imported Codex history from the current SessionGraph library:
+
+```sh
+ssg sources purge codex --dry-run       # Preview only
+ssg sources purge codex                # Preview, then ask for confirmation
+ssg sources purge codex --yes           # Confirm without prompting
+ssg sources purge codex claude-code --yes
+ssg sources purge --all --dry-run
+ssg sources purge --all --yes           # All sources, including retired sources
+```
+
+Choose source IDs or `--all`, never both. Empty selections are rejected. JSON and
+noninteractive execution require `--yes` unless using `--dry-run`. Do not combine
+`--dry-run` with `--yes`. Use `--data-dir` to target a different library.
+
+Purge disables the chosen sources, clears their custom paths and import-status
+records, and deletes their sessions, messages, timeline events and coverage,
+recorded commit evidence, pull-request links, and saved search checkpoints.
+Unreferenced project metadata owned by those sources is removed too. These
+database changes commit atomically under the import lock. A running import
+returns `IMPORT_BUSY`; retry when it finishes. Other sources, general preferences,
+and the global auto-import setting are preserved.
+
+Deletion matches each session's stored native source, not the source filter's
+linked-provider display behavior. Purging Codex does not also delete a separately
+imported T3 thread, even when that thread links to a Codex session.
+
+Generated Markdown handoffs for the chosen sources are identified from their
+headers in this library's `handoffs/` directory, including older revisions and
+recognizable interrupted temporary files. File cleanup happens after the database
+commit. Scans inspect at most 20,000 directory entries and 64 KB per candidate
+header; symlinks and unidentifiable files are not
+followed or deleted. Check `warnings` for skipped files or failed cleanup. A retry
+can clean remaining recognizable handoffs even if no sessions remain. Filesystem
+cleanup cannot roll back the committed database deletion.
+
+`--json` returns `{ dryRun, sources, deleted, warnings }` inside the normal
+versioned envelope. `deleted` contains `sessions`, `messages`, `events`, `commits`,
+`pullRequests`, `searchCheckpoints`, `projects`, and `handoffFiles` counts. During a
+dry run these are proposed counts; confirmed execution recounts the current data.
+Warnings return exit code 1 while retaining the result for inspection. A cancelled
+interactive command changes nothing and exits 0.
+
+Purge affects only this library and its recognized generated handoffs:
+
+- Native Codex files and other harness histories are never changed. Explicitly
+  setting the source up and syncing again can import the same sessions again.
+- Other libraries, backups, exported files, and text already retrieved or copied
+  by an MCP client are not erased. Reload open app windows to discard stale views.
+- An already published graph is a separate snapshot; use **Unpublish** to remove
+  its hosted copy.
+- This is logical deletion, not guaranteed forensic erasure. SQLite free pages,
+  WAL files, disk snapshots, and backups may retain recoverable bytes.
+
+#### App API
+
+The desktop/browser app API supports `POST /api/sessiongraph/sources/purge` with
+the app's existing authentication, same-origin protections, and
+`X-SessionGraph-Action: purge` header. Its JSON body is one of:
+
+```json
+{ "sources": ["codex"], "dryRun": true }
+```
+
+```json
+{ "sources": ["codex"], "confirmed": true }
+```
+
+Use `{ "all": true, "confirmed": true }` for all sources. Explicit confirmation is
+required for execution; a dry run and confirmation cannot be combined. The
+response is the same result object as CLI `data`. Cleanup warnings are returned
+in a successful HTTP 200 response because database deletion has already committed;
+clients must inspect `warnings`. Invalid requests return 400, an import conflict
+returns 409, and methods other than POST return 405.
+
+This is not an endpoint on `ssg serve`: `/v1`, `ssg api`, and MCP remain read-only.
+There is no purge button in the app yet; use the CLI for interactive deletion.
 
 ### Custom paths
 

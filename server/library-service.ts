@@ -1,5 +1,5 @@
 import type { Project, Session } from '@sessiongraph/core/types';
-import { basename, isAbsolute } from 'node:path';
+import { basename, dirname, isAbsolute } from 'node:path';
 import { annotateGitCheckouts } from './git-checkouts';
 import { makeGraph, sessionEnd } from '@sessiongraph/core/layout';
 import { SessionGraphStore } from './store';
@@ -11,6 +11,7 @@ import { SessionSearchIndex, parseQuery } from '../src/search/engine';
 import { MAX_CHARACTERS, SESSION_CHARACTERS } from '../src/search/persistence';
 import { sampleContent } from '../src/search/sampling';
 import { MAX_SESSION_RECORDS } from './history-limits';
+import { findPurgeHandoffs, removePurgeHandoffs } from './purge-handoffs';
 
 const utc = (ms: number) => ms > 0 && ms <= 8.64e15 ? new Date(ms).toISOString() : null;
 
@@ -92,6 +93,30 @@ export class LibraryService {
       for (const id of removed) delete paths[id];
       this.store.setting('sourcePaths', paths);
     });
+  }
+  purgeSources(ids: string[], options: { all?: boolean; dryRun?: boolean; confirmed?: boolean } = {}) {
+    if (!!options.all === !!ids.length) invalid('Choose source IDs or --all.');
+    if (options.dryRun && options.confirmed) invalid('Choose a dry run or a confirmed purge, not both.');
+    if (!options.dryRun && options.confirmed !== true) invalid('Purging saved history requires confirmation. Use --dry-run to preview, or --yes to delete.');
+    if (this.importer.status.running || !this.store.acquireImport()) throw new LibraryError('IMPORT_BUSY', 'Another import is running. Try again when it finishes.');
+    try {
+      this.store.db.exec('BEGIN IMMEDIATE');
+      let result: { sources: string[]; deleted: ReturnType<SessionGraphStore['purgeSources']>; handoffs: ReturnType<typeof findPurgeHandoffs> };
+      try {
+        // The write transaction also serializes final handoff renames, so a
+        // concurrent launch cannot recreate a file after this scan and deletion.
+        const handoffs = this.store.path === ':memory:' ? { paths: [], sources: [], warnings: [] } : findPurgeHandoffs(dirname(this.store.path), ids, options.all);
+        const known = [...new Set([...this.importer.adapters.map(adapter => adapter.id), ...this.store.savedSources(), ...handoffs.sources])];
+        for (const id of ids) if (!known.includes(id)) invalid(`Unknown source "${id}". Run sessiongraph sources list.`);
+        const sources = [...new Set(options.all ? known : ids)];
+        result = { sources, handoffs, deleted: this.store.purgeSources(sources, options.dryRun === true) };
+        this.store.db.exec('COMMIT');
+      } catch (error) { this.store.db.exec('ROLLBACK'); throw error; }
+      const cleanup = options.dryRun ? { removed: result.handoffs.paths.length, warnings: [] } : removePurgeHandoffs(result.handoffs.paths);
+      if (!options.dryRun) this.searchCache = undefined;
+      return { dryRun: options.dryRun === true, sources: result.sources, deleted: { ...result.deleted, handoffFiles: cleanup.removed },
+        warnings: [...result.handoffs.warnings, ...cleanup.warnings] };
+    } finally { this.store.releaseImport(); }
   }
   async importSessions(ids?: string[]) {
     const selected = this.store.selected(), sources = ids?.length ? ids : selected;

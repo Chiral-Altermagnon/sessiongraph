@@ -45,7 +45,7 @@ export async function prepareLaunch(store: SessionGraphStore, session: Session, 
   }
   const mode = args ? 'resume' : 'handoff';
   if (mode === 'handoff' && store.path === ':memory:') invalid('Save this library before creating a context handoff.');
-  const context = mode === 'handoff' ? await saveHandoff(store.handoff(session.id), dirname(store.path)).catch(error => {
+  const context = mode === 'handoff' ? await saveHandoff(store.handoff(session.id), dirname(store.path), store).catch(error => {
     throw storageFailure(error, true) ?? new LibraryError('HANDOFF_FAILED', 'Could not save the session handoff.');
   }) : undefined;
   if (context) {

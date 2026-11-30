@@ -12,6 +12,7 @@ interface CLIOptions {
   stdout?: (text: string) => void;
   stderr?: (text: string) => void;
   openLibrary?: (path: string) => LibraryService | Promise<LibraryService>;
+  confirm?: (message: string) => Promise<boolean>;
   now?: number;
 }
 /** Escape recorded terminal control sequences in human output, preserving JSON data. */
@@ -30,6 +31,12 @@ function human(command: string, data: any): string {
     `Imported ${data.imported}; unchanged ${data.unchanged}; failed ${data.failed}; discovered ${data.discovered}.`,
     ...data.errors.map(cell), ...(data.warnings || []).map((warning: string) => `Warning: ${cell(warning)}`),
   ].join('\n');
+  if (command === 'sources purge') return [
+    `${data.dryRun ? 'Would purge' : 'Purged'} sources: ${data.sources.map(cell).join(', ') || '(none)'}`,
+    `${data.deleted.sessions} sessions; ${data.deleted.messages} messages; ${data.deleted.events} events; ${data.deleted.commits} commits; ${data.deleted.pullRequests} pull-request links; ${data.deleted.searchCheckpoints} search checkpoints; ${data.deleted.projects} projects; ${data.deleted.handoffFiles} handoff files.`,
+    data.dryRun ? 'Preview only. No history, settings, or files changed.' : 'Imports disabled and custom paths cleared for these sources. Native source files unchanged.',
+    ...data.warnings.map((warning: string) => `Warning: ${cell(warning)}`),
+  ].join('\n');
   if (command === 'stats') {
     const metric = (v: any) => `${v.knownTotal ?? 'unknown'} (${v.unknownSessions} unknown)`;
     return `${data.totals.sessions} sessions\n${table([data.groupBy.toUpperCase(), 'SESSIONS', 'TOKENS', 'COST'], data.groups.items.map((g: any) => [g.key, g.sessions, metric(g.tokens), metric(g.cost)]))}${continuation(data.groups)}\n${data.note}`;
@@ -40,7 +47,7 @@ function human(command: string, data: any): string {
   return JSON.stringify(data, null, 2).replace(/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, cell);
 }
 
-/** Noninteractive command runner shared by the npm entry point and fixture tests. */
+/** Command runner shared by the npm entry point and fixture tests. */
 export async function runCli(argv: string[], io: CLIOptions = {}): Promise<number> {
   const stdout = io.stdout || (text => { process.stdout.write(text); }), stderr = io.stderr || (text => { process.stderr.write(text); });
   let command = 'cli', json = argv.includes('--json'), library: LibraryService | undefined;
@@ -61,6 +68,11 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
       const target = args.length ? resolveCommand(args.join(' ')) : undefined;
       if (args.length && !target) invalid('Unknown documentation topic. Use sessiongraph commands.');
       const markdown = markdownDocs(target); emit({ markdown }, markdown); return 0;
+    }
+    if (command === 'sources purge') {
+      if (options['dry-run'] && options.yes) invalid('Choose --dry-run or --yes, not both.');
+      if (!!options.all === !!args.length) invalid('Choose source IDs or --all.');
+      if (!options['dry-run'] && !options.yes && (json || !io.confirm && !process.stdin.isTTY)) invalid('Purging saved history requires --yes in noninteractive mode. Use --dry-run to preview.');
     }
     const text = (name: string) => options[name] as string | undefined;
     const version = io.version || 'development';
@@ -114,6 +126,22 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
       case 'sources list': data = await library.discoverSources(); break;
       case 'sources setup': data = await library.setupSources(args, { detected: options.detected === true, path: text('path'), defaultPath: options['default-path'] === true, autoImport: options['auto-import'] === undefined ? undefined : options['auto-import'] === 'on' }); break;
       case 'sources remove': data = library.removeSources(args, options.all === true); break;
+      case 'sources purge': {
+        if (!options['dry-run'] && !options.yes) {
+          const preview = library.purgeSources(args, { all: options.all === true, dryRun: true });
+          stderr(human(command, preview) + '\n');
+          const prompt = `Permanently purge this saved history from ${cell(library.store.path)}? [y/N] `;
+          const confirmed = io.confirm ? await io.confirm(prompt) : await (async () => {
+            const { createInterface } = await import('node:readline/promises');
+            const input = createInterface({ input: process.stdin, output: process.stderr });
+            try { return /^y(?:es)?$/i.test((await input.question(prompt)).trim()); }
+            finally { input.close(); }
+          })();
+          if (!confirmed) { emit({ ...preview, cancelled: true }, 'Purge cancelled. No history deleted.'); return 0; }
+        }
+        data = library.purgeSources(args, { all: options.all === true, dryRun: options['dry-run'] === true, confirmed: !options['dry-run'] });
+        break;
+      }
       case 'sources sync':
         if (!json) stderr('Syncing local sources…\n');
         data = await library.importSessions(args); break;
@@ -136,7 +164,8 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
       if (result.nextCursor) result.nextCursor = Buffer.from(JSON.stringify({ version: 1, at: now, cursor: result.nextCursor })).toString('base64url');
     }
     emit(data);
-    return command === 'sources sync' && (data as { failed: number }).failed > 0 || command === 'doctor' && !(data as { ok: boolean }).ok ? 1 : 0;
+    return command === 'sources sync' && (data as { failed: number }).failed > 0 || command === 'doctor' && !(data as { ok: boolean }).ok
+      || command === 'sources purge' && (data as { warnings: string[] }).warnings.length > 0 ? 1 : 0;
   } catch (error) {
     const failure = storageFailure(error) ?? (error instanceof EventReadError ? new LibraryError(error.status === 409 ? 'STALE_CURSOR' : error.status === 404 ? 'NOT_FOUND' : 'INVALID_ARGUMENT', error.message, error.status === 400 ? 2 : 1)
       : new LibraryError('OPERATION_FAILED', 'Local operation failed.'));

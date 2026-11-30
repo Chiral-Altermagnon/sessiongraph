@@ -90,6 +90,15 @@ export async function sessionGraphMiddleware(req: IncomingMessage, res: ServerRe
       const result = await service.discoverSources([value.source]);
       return json(200, { saved: true, source: result.sources[0] });
     }
+    if (url.pathname === '/api/sessiongraph/sources/purge') {
+      if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return json(405, { error: 'Method not allowed.' }); }
+      const value = await body(req);
+      if (!value || typeof value !== 'object' || Array.isArray(value)
+        || Object.keys(value).some(key => !['sources', 'all', 'dryRun', 'confirmed'].includes(key))
+        || value.sources !== undefined && (!Array.isArray(value.sources) || value.sources.some((source: unknown) => typeof source !== 'string'))
+        || ['all', 'dryRun', 'confirmed'].some(key => value[key] !== undefined && typeof value[key] !== 'boolean')) return json(400, { error: 'Choose source IDs or all, and a dry run or confirmed purge.' });
+      return json(200, new LibraryService(store, importer).purgeSources(value.sources || [], { all: value.all, dryRun: value.dryRun, confirmed: value.confirmed }));
+    }
     if (url.pathname === '/api/sessiongraph/import') {
       if (req.method === 'GET') return json(200, importer.status);
       if (req.method === 'POST') {

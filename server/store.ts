@@ -134,6 +134,38 @@ export class SessionGraphStore {
   }
   selected() { return this.setting<string[]>('selected') || []; }
   autoImportEnabled() { return this.setting<boolean>('autoImport') === true; }
+  savedSources() {
+    return [...new Set([...this.selected(), ...Object.keys(this.setting<Record<string, string>>('sourcePaths') || {}),
+      ...this.db.prepare('SELECT source FROM sessions UNION SELECT source FROM projects UNION SELECT id AS source FROM sources').all().map(row => String(row.source))])];
+  }
+  /** Called under the import lock and a caller-owned IMMEDIATE transaction.
+   * Match native source ownership, never linked-provider display filters. */
+  purgeSources(sources: string[], dryRun: boolean) {
+    const ids = JSON.stringify(sources), selected = 'SELECT value FROM json_each(?)';
+    const sessions = `SELECT id FROM sessions WHERE source IN (${selected})`;
+    const count = (table: string, column: string) => Number(this.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column} IN (${sessions})`).get(ids)!.n);
+    const orphanProjects = `source IN (${selected}) AND NOT EXISTS (
+      SELECT 1 FROM sessions WHERE json_extract(metadata,'$.projectID')=projects.id AND source NOT IN (${selected}))`;
+    const deleted = {
+      sessions: Number(this.db.prepare(`SELECT COUNT(*) AS n FROM sessions WHERE source IN (${selected})`).get(ids)!.n),
+      messages: count('messages', 'session_id'), events: count('timeline_items', 'session_id'),
+      commits: count('session_commits', 'session_id'), pullRequests: count('session_pull_requests', 'session_id'),
+      searchCheckpoints: count('search_cache', 'id'),
+      projects: Number(this.db.prepare(`SELECT COUNT(*) AS n FROM projects WHERE ${orphanProjects}`).get(ids, ids)!.n),
+    };
+    if (!dryRun) {
+      this.setting('selected', this.selected().filter(source => !sources.includes(source)));
+      this.setting('sourcePaths', Object.fromEntries(Object.entries(this.setting<Record<string, string>>('sourcePaths') || {}).filter(([source]) => !sources.includes(source))));
+      // Foreign keys cascade to messages, events, coverage, commits, PRs and search.
+      this.db.prepare(`DELETE FROM sessions WHERE source IN (${selected})`).run(ids);
+      this.db.prepare(`DELETE FROM projects WHERE ${orphanProjects}`).run(ids, ids);
+      this.db.prepare(`DELETE FROM sources WHERE id IN (${selected})`).run(ids);
+      // Reject checkpoints from a pre-purge page, even if an identical native
+      // session is explicitly re-enabled and imported again.
+      this.setting('indexEpoch', (this.setting<number>('indexEpoch') || 0) + 1);
+    }
+    return deleted;
+  }
   acquireImport() {
     this.db.exec('BEGIN IMMEDIATE');
     try {
