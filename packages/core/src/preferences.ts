@@ -1,4 +1,4 @@
-export type GraphGrouping = 'repository' | 'worktree';
+export type GraphGrouping = 'repository' | 'worktree' | 'topic';
 
 export interface Preferences {
   autoImport: boolean;
@@ -32,7 +32,7 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
   trails: 'all', trailOpacity: 34, trailFlow: false, trailSpeed: 25, relationships: true, messageDots: true, playbackSpeed: 1,
 });
 export const PREFERENCES_KEY = 'sessiongraph.preferences';
-const choices = { motion: ['system', 'on', 'off'], grouping: ['repository', 'worktree'], density: ['comfortable', 'compact'], quality: ['performance', 'balanced', 'high'], trails: ['all', 'selected', 'off'] };
+const choices = { motion: ['system', 'on', 'off'], grouping: ['repository', 'worktree', 'topic'], density: ['comfortable', 'compact'], quality: ['performance', 'balanced', 'high'], trails: ['all', 'selected', 'off'] };
 const ranges = { clickVolume: [0, 100], panelOpacity: [55, 100], bloom: [0, 75], nodeScale: [60, 180], trailOpacity: [0, 100], trailSpeed: [10, 100], playbackSpeed: [.25, 3] };
 
 export function normalizePreferences(value: unknown): Preferences {

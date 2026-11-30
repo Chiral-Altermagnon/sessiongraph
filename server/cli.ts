@@ -22,6 +22,14 @@ function human(command: string, data: any): string {
   const continuation = (value: { nextCursor?: string | null }) => value.nextCursor ? `\nNext page: --cursor ${value.nextCursor}` : '';
   if (command === 'sessions') return `${table(['ID', 'SOURCE', 'TITLE', 'DIRECTORY'], data.items.map((s: any) => [s.id, s.source, s.title, s.directory]))}\n${data.total} sessions.${continuation(data)}`;
   if (command === 'search') return `${table(['ID', 'MATCH', 'TITLE', 'EXCERPT'], data.hits.map((h: any) => [h.id, h.source, h.session.title, h.excerpt]))}\n${data.total} matches.${continuation(data)}${data.coverage.limited ? `\nPartial search coverage (${data.coverage.complete}/${data.coverage.sessions} sessions complete). ${data.note}` : ''}`;
+  if (command === 'similar') return data.available ? `${table(['ID', 'SCORE', 'TITLE', 'DIRECTORY'], data.items.map((s: any) => [s.id, s.score.toFixed(3), s.title, s.directory]))}\n${data.total} similar sessions.${continuation(data)}\n${data.note}` : data.note;
+  if (command === 'semantic status') return [
+    `Semantic search: ${data.enabled ? data.state : 'off'}${data.paused ? ' (paused)' : ''}`,
+    `Model: ${data.model.name} · ${data.model.downloaded ? 'downloaded' : `not downloaded (${Math.round(data.model.bytes / 1e6)} MB)`} · ${data.model.license}`,
+    `Indexed: ${data.indexed.toLocaleString()} / ${data.total.toLocaleString()} sessions · ${data.topics} topics`,
+    ...(data.error ? [`Error: ${cell(data.error)}`] : []),
+    ...(!data.enabled ? ['Enable it in SessionGraph Settings → Search. Indexing runs in the app on this computer.'] : []),
+  ].join('\n');
   if (command === 'sources list') return `${table(['SOURCE', 'SELECTED', 'AVAILABLE', 'SESSIONS', 'PATH'], data.sources.map((s: any) => [s.id, s.selected ? 'yes' : 'no', s.available ? 'yes' : 'no', s.sessions, s.path || '(automatic)']))}\nAuto-import: ${data.autoImport ? 'on' : 'off'}.`;
   if (command === 'sources setup' || command === 'sources remove') {
     const status = `Sources: ${data.selected.join(', ') || '(none)'}\nAuto-import: ${data.autoImport ? 'on' : 'off'}`;
@@ -33,7 +41,7 @@ function human(command: string, data: any): string {
   ].join('\n');
   if (command === 'sources purge') return [
     `${data.dryRun ? 'Would purge' : 'Purged'} sources: ${data.sources.map(cell).join(', ') || '(none)'}`,
-    `${data.deleted.sessions} sessions; ${data.deleted.messages} messages; ${data.deleted.events} events; ${data.deleted.commits} commits; ${data.deleted.pullRequests} pull-request links; ${data.deleted.searchCheckpoints} search checkpoints; ${data.deleted.projects} projects; ${data.deleted.handoffFiles} handoff files.`,
+    `${data.deleted.sessions} sessions; ${data.deleted.messages} messages; ${data.deleted.events} events; ${data.deleted.commits} commits; ${data.deleted.pullRequests} pull-request links; ${data.deleted.searchCheckpoints} search checkpoints; ${data.deleted.semanticSessions ?? 0} semantic indexes; ${data.deleted.projects} projects; ${data.deleted.handoffFiles} handoff files.`,
     data.dryRun ? 'Preview only. No history, settings, or files changed.' : 'Imports disabled and custom paths cleared for these sources. Native source files unchanged.',
     ...data.warnings.map((warning: string) => `Warning: ${cell(warning)}`),
   ].join('\n');
@@ -146,7 +154,9 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
         if (!json) stderr('Syncing local sources…\n');
         data = await library.importSessions(args); break;
       case 'sessions': data = library.listSessions(filters, paging); break;
-      case 'search': data = library.searchSessions(args[0], filters, paging); break;
+      case 'search': data = await library.searchSessions(args[0], filters, { ...paging, mode: text('mode') as 'hybrid' | 'keyword' | undefined }); break;
+      case 'similar': data = library.similarSessions(args[0], paging); break;
+      case 'semantic status': data = library.semanticStatus(); break;
       case 'show': data = library.getSession(args[0]); break;
       case 'messages': data = library.getMessages(args[0], paging); break;
       case 'timeline': data = library.getTimeline(args[0]); break;
@@ -172,5 +182,5 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
     if (json) stdout(JSON.stringify({ schemaVersion: 1, command, error: { code: failure.code, message: failure.message } }) + '\n');
     else stderr(`sessiongraph: ${cell(failure.message)}\n`);
     return failure.exitCode;
-  } finally { library?.store.close(); }
+  } finally { library?.close(); }
 }

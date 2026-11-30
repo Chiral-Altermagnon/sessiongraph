@@ -15,20 +15,24 @@ import { MAX_SESSION_RECORDS } from './history-limits';
 import { annotateGitCheckouts } from './git-checkouts';
 import { storageFailure } from './local-errors';
 import { LibraryService } from './library-service';
+import { SemanticService } from './semantic/service';
 
 let publishingClient: PublishingClient | undefined;
 
 const generation = Symbol('sessiongraph-backend');
-const runtime = globalThis as typeof globalThis & { sessionGraphRuntime?: { store: SessionGraphStore; importer: Importer; generation?: symbol } };
+const runtime = globalThis as typeof globalThis & { sessionGraphRuntime?: { store: SessionGraphStore; importer: Importer; semantic?: SemanticService; generation?: symbol } };
 export function library() {
   if (runtime.sessionGraphRuntime?.importer.status.running && runtime.sessionGraphRuntime.generation !== generation) {
     // HMR can fix an adapter while a long import is in progress. Keep the job
     // and connection, but replace the methods it calls for subsequent pages.
     for (const live of runtime.sessionGraphRuntime.importer.adapters) { const updated = adapters.find((adapter) => adapter.id === live.id); if (updated) Object.assign(live, withSourcePaths(updated, () => runtime.sessionGraphRuntime!.store.setting<Record<string, string>>('sourcePaths') || {})); }
   }
-  if (runtime.sessionGraphRuntime && runtime.sessionGraphRuntime.generation !== generation && !runtime.sessionGraphRuntime.importer.status.running) { runtime.sessionGraphRuntime.store.close(); runtime.sessionGraphRuntime = undefined; }
+  if (runtime.sessionGraphRuntime && runtime.sessionGraphRuntime.generation !== generation && !runtime.sessionGraphRuntime.importer.status.running) { runtime.sessionGraphRuntime.semantic?.close(); runtime.sessionGraphRuntime.store.close(); runtime.sessionGraphRuntime = undefined; }
   if (!runtime.sessionGraphRuntime) { const store = new SessionGraphStore(); runtime.sessionGraphRuntime = { store, importer: new Importer(store, adapters), generation }; }
-  return runtime.sessionGraphRuntime;
+  // The app backend owns opt-in semantic indexing; it never runs during import itself.
+  const current = runtime.sessionGraphRuntime;
+  if (!current.semantic) { current.semantic = new SemanticService(current.store); current.semantic.start(); }
+  return current as Required<typeof current>;
 }
 async function body(req: IncomingMessage): Promise<any> {
   let size = 0; const chunks: Buffer[] = [];
@@ -49,7 +53,7 @@ export async function sessionGraphMiddleware(req: IncomingMessage, res: ServerRe
   }
   if (req.method !== 'GET' && typeof req.headers['x-sessiongraph-action'] !== 'string') return json(403, { error: 'Use the SessionGraph application.' });
   try {
-    const { store, importer } = library();
+    const { store, importer, semantic } = library();
     if (url.pathname.startsWith('/api/sessiongraph/publishing')) {
       const publishing = publishingClient ??= new PublishingClient();
       const action = url.pathname.slice('/api/sessiongraph/publishing'.length);
@@ -115,15 +119,35 @@ export async function sessionGraphMiddleware(req: IncomingMessage, res: ServerRe
       if (req.method === 'POST') { const value = await body(req); return value.record && store.saveCheckpoint(value.record, value.epoch) ? json(200, { saved: true }) : json(409, { error: 'Index snapshot is stale.' }); }
       if (req.method === 'DELETE') { store.clearIndex(); return json(200, { cleared: true }); }
     }
+    if (url.pathname === '/api/sessiongraph/semantic') {
+      if (req.method === 'GET') return json(200, semantic.status());
+      if (req.method === 'POST') {
+        const value = await body(req);
+        if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some((key) => !['enabled', 'paused'].includes(key)) || !Object.keys(value).length
+          || Object.values(value).some((item) => typeof item !== 'boolean')) return json(400, { error: 'Choose enabled or paused.' });
+        return json(200, semantic.configure(value));
+      }
+      if (req.method === 'DELETE') return json(200, await semantic.clear());
+      return json(405, { error: 'Method not allowed.' });
+    }
+    if (url.pathname === '/api/sessiongraph/semantic/warm' && req.method === 'POST') { semantic.warm(); return json(202, { warming: semantic.ready() }); }
+    if (url.pathname === '/api/sessiongraph/semantic/search' && req.method === 'GET') {
+      const text = url.searchParams.get('q') || '';
+      if (!text.trim() || text.length > 300) return json(400, { error: 'Search query must contain 1–300 characters.' });
+      if (!semantic.ready()) return json(200, { available: false, hits: [] });
+      return json(200, { available: true, hits: await semantic.search(text) });
+    }
     if (url.pathname === '/api/sessiongraph' && req.method === 'GET') {
       const sources = adapters.map((a) => ({ id: a.id, name: a.name, description: a.description, capabilities: a.capabilities, selected: store.selected().includes(a.id), available: false, ...store.sourceInfo(a.id) }));
       const data = store.library(sources, importer.status.running);
       // First-run boot only needs the app-owned library. Do not probe saved
       // working directories before onboarding, even for CLI-populated stores.
       if (!data.onboarding) data.sessions = await annotateGitCheckouts(data.sessions);
+      data.sessions = semantic.annotate(data.sessions);
+      semantic.start();
       return json(200, data);
     }
-    const match = /^\/api\/sessiongraph\/session\/([^/]+)(?:\/(content|timeline|commits|events|event-markers|connection|prepare-launch|open-terminal))?$/.exec(url.pathname);
+    const match = /^\/api\/sessiongraph\/session\/([^/]+)(?:\/(content|timeline|commits|events|event-markers|similar|connection|prepare-launch|open-terminal))?$/.exec(url.pathname);
     if (match) {
       const id = decodeURIComponent(match[1]);
       const session = store.getSession(id);
@@ -142,6 +166,7 @@ export async function sessionGraphMiddleware(req: IncomingMessage, res: ServerRe
       if (match[2] === 'timeline') return json(200, store.timeline(id));
       if (match[2] === 'commits') return json(200, store.commits(id, { cursor: url.searchParams.get('cursor') || undefined, limit: url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : undefined }));
       if (match[2] === 'event-markers') return json(200, store.eventMarkers(id));
+      if (match[2] === 'similar') return json(200, { available: semantic.enabled, items: semantic.similar(id, new Set([session.parentID, session.forkID, ...(session.linkedSessionIDs || [])].filter((value): value is string => Boolean(value)))) });
       if (match[2] === 'events') return json(200, store.events(id, Object.fromEntries(['cursor', 'item', 'filter', 'revision'].flatMap((key) => url.searchParams.has(key) ? [[key, url.searchParams.get(key)!]] : []))));
       if (match[2] === 'connection') return json(200, await getLaunchConnection(session));
       const cursor = url.searchParams.get('cursor') || undefined;

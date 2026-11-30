@@ -1,4 +1,6 @@
 import { icon, type IconName } from '@sessiongraph/core/icons';
+import { semanticApi } from './semantic';
+import type { SemanticStatus } from './search/types';
 import { graphButton, graphHelp, sessionInfo, shortcutHints, soundButton } from '@sessiongraph/core/graph-ui';
 import type { TimelineScene } from '@sessiongraph/core/scene';
 import { directoryLabel, makeGraph, sessionEnd } from '@sessiongraph/core/layout';
@@ -194,7 +196,7 @@ function openEvents(item?: string) {
   const session = data?.sessions.find((s) => s.id === selectedID);
   if (session) { eventHover.clear(); stopPlayback(); setPanel('inspector', true); eventExplorer.open(session, item, item ? selectedTimeline?.revision : undefined, selectedTimeline?.items.find(marker => marker.id === item)?.kind === 'commit' ? 'tools' : 'messages'); }
 }
-const settings = createSettings({ publishing: openPublishing, change: changePreferences, getArchived: () => includeArchived, changeArchived: (value) => { includeArchived = value; updateFilters(); }, visibility: modalVisibility, previewSound: () => { void audio.play('select'); }, getSources: () => imports.sources(), importSources: (ids) => imports.select(ids) });
+const settings = createSettings({ publishing: openPublishing, change: changePreferences, getArchived: () => includeArchived, changeArchived: (value) => { includeArchived = value; updateFilters(); }, visibility: modalVisibility, previewSound: () => { void audio.play('select'); }, getSources: () => imports.sources(), importSources: (ids) => imports.select(ids), semanticChanged });
 const audio = new InteractionAudio(preferences, settings.audioStatus);
 function applyPreferences() {
   scene?.applyPreferences(preferences); audio.configure(preferences);
@@ -330,6 +332,19 @@ async function fetchJSON<T>(url: string, signal?: AbortSignal, fallback = 'Could
   return requestLocal<T>(url, fallback, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
 }
 
+let semanticEnabled = false, topicReloadAt = 0;
+/** Topics arrive with the library payload; reload it when indexing first produces them or semantic search turns off. */
+function semanticChanged(status: SemanticStatus) {
+  const changed = semanticEnabled !== status.enabled;
+  semanticEnabled = status.enabled;
+  const loaded = Boolean(data?.sessions.some((s) => s.topic));
+  if (data && !data.onboarding && (status.enabled && status.topics > 0 && !loaded || !status.enabled && loaded) && performance.now() - topicReloadAt > 30_000) {
+    topicReloadAt = performance.now(); void load(true);
+  }
+  const selected = selectedID && sessionsByID.get(selectedID);
+  if (changed && selected) void loadSimilar(selected);
+}
+void semanticApi.status().then(semanticChanged, () => {});
 async function load(background = false) {
   const refresh = $<HTMLButtonElement>('#refresh');
   refresh.disabled = true;
@@ -436,7 +451,9 @@ function updateFilters(fit = false, preserve = false) {
   sortedSessions = [...filtered].sort((a, b) => sessionEnd(b) - sessionEnd(a));
   filteredIDs = new Set(filtered.map((s) => s.id));
   sessionSearch.setScope(filtered.map((s) => s.id));
-  graph = makeGraph(filtered, data.projects, preserve ? graph : undefined, graphGrouping);
+  // Topic grouping needs semantic topics; until they exist, keep the worktree map.
+  const grouping = graphGrouping === 'topic' && !filtered.some((s) => s.topic) ? 'worktree' : graphGrouping;
+  graph = makeGraph(filtered, data.projects, preserve ? graph : undefined, grouping);
   nodeColors = new Map(graph.nodes.map((n) => [n.session.id, n.color]));
   scene?.setCutoff(playback);
   scene?.setGraph(graph, fit, preserve);
@@ -617,6 +634,29 @@ function renderConnections(container: HTMLElement, session: Session, initiallyEx
   });
 }
 
+let similarController: AbortController | undefined;
+/** Similar prompts, kept separate from recorded connections: similarity is never ancestry. */
+async function loadSimilar(session: Session) {
+  similarController?.abort();
+  const container = document.querySelector<HTMLElement>('#session-similar');
+  if (!container || !semanticEnabled) { if (container) container.hidden = true; return; }
+  const controller = similarController = new AbortController();
+  try {
+    const response = await fetch(`/api/sessiongraph/session/${encodeURIComponent(session.id)}/similar`, { signal: controller.signal });
+    if (!response.ok) throw new Error('Similar sessions unavailable');
+    const value = await response.json() as { available: boolean; items: { id: string; score: number }[] };
+    if (controller.signal.aborted || selectedID !== session.id) return;
+    const recorded = new Set([session.parentID, session.forkID, ...data!.sessions.filter((s) => s.parentID === session.id || s.forkID === session.id).map((s) => s.id)]);
+    const items = value.items.filter((item) => !recorded.has(item.id) && sessionsByID.has(item.id)).slice(0, 5);
+    container.hidden = !value.available || !items.length;
+    container.innerHTML = `<div class="section-label">Similar sessions<span title="Similarity of saved prompts. Not a recorded relationship.">by meaning</span></div>${items.map((item) => {
+      const similar = sessionsByID.get(item.id)!;
+      return `<button class="relation" data-related="${escape(item.id)}">${icon('sparkles')}<span><small>${escape(sourceName(similar.source))} · ${Math.round(item.score * 100)}% similar</small><strong>${escape(similar.title)}</strong></span>${icon('arrow-up-right')}</button>`;
+    }).join('')}`;
+    refreshIcons();
+  } catch { if (!controller.signal.aborted) container.hidden = true; }
+}
+
 function renderInspector(session: Session, reveal = true) {
   const project = data!.projects.find((p) => p.id === session.projectID);
   const kind = session.forkID ? 'Fork' : session.parentID ? 'Child session' : 'Session';
@@ -641,6 +681,7 @@ function renderInspector(session: Session, reveal = true) {
       ${session.linkedSessionIDs?.length ? `<section class="detail-section"><div class="section-label">Linked provider history</div>${session.linkedSessionIDs.map(id => `<button class="relation" data-history="${escape(id)}">${sourceIcon(id.split(':')[0])}<span>${escape(sourceName(id.split(':')[0]))}</span>${icon('arrow-up-right')}</button>`).join('')}</section>` : ''}
       <div id="file-detail"><section class="detail-section"><div class="section-label">Changed files</div><div class="detail-loading">${icon('loader-circle', 'spinning')}Loading changes…</div></section></div>
       <section id="session-connections" class="detail-section"></section>
+      <section id="session-similar" class="detail-section" hidden></section>
       <div id="session-tools"></div>
     </div>
   `;
@@ -649,6 +690,7 @@ function renderInspector(session: Session, reveal = true) {
   $('#close-inspector').addEventListener('click', () => { setPanel('inspector', false); $('#toggle-inspector').focus(); });
   $('#focus-session').addEventListener('click', () => { stopPlayback(); scene?.focus(session.id); });
   renderConnections($('#session-connections'), session, connectionsExpanded);
+  void loadSimilar(session);
   renderTimeline();
   disposeCommitHistory?.();
   disposeCommitHistory = showCommitHistory($('#commit-detail'), session.id, (id, revision) => {

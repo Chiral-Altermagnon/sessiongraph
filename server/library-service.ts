@@ -7,7 +7,8 @@ import { Importer } from './importer';
 import type { SessionAdapter } from './adapters/types';
 import { sourcePathHint } from './source-paths';
 import { filterSessions, fingerprint, invalid, LibraryError, localPath, nextCursor, page, pageLimit, pageOffset, relationshipOf, type PageOptions, type SessionFilters } from './library-query';
-import { SessionSearchIndex, parseQuery } from '../src/search/engine';
+import { SessionSearchIndex, parseQuery, semanticEligible } from '../src/search/engine';
+import { SemanticService, type SemanticOptions } from './semantic/service';
 import { MAX_CHARACTERS, SESSION_CHARACTERS } from '../src/search/persistence';
 import { sampleContent } from '../src/search/sampling';
 import { MAX_SESSION_RECORDS } from './history-limits';
@@ -18,7 +19,11 @@ const utc = (ms: number) => ms > 0 && ms <= 8.64e15 ? new Date(ms).toISOString()
 export class LibraryService {
   private searchCache?: { key: string; index: SessionSearchIndex; complete: number; characters: number };
   readonly importer: Importer;
-  constructor(readonly store: SessionGraphStore, adapters: SessionAdapter[] | Importer) { this.importer = adapters instanceof Importer ? adapters : new Importer(store, adapters); }
+  private semanticService?: SemanticService;
+  constructor(readonly store: SessionGraphStore, adapters: SessionAdapter[] | Importer, private semanticOptions: SemanticOptions = {}) { this.importer = adapters instanceof Importer ? adapters : new Importer(store, adapters); }
+  /** Reads saved vectors only. The app backend owns indexing. */
+  get semantic() { return this.semanticService ??= new SemanticService(this.store, this.semanticOptions); }
+  close() { this.semanticService?.close(); this.store.close(); }
   private validateSources(ids: string[]) {
     for (const id of ids) if (!this.importer.adapters.some(a => a.id === id)) invalid(`Unknown source "${id}". Run sessiongraph sources list.`);
   }
@@ -174,9 +179,12 @@ export class LibraryService {
       return { sessionID: id, ...page(items, fingerprint(['relationships', id, items]), options) };
     });
   }
-  searchSessions(query: string, filters: SessionFilters = {}, options: PageOptions = {}) {
+  async searchSessions(query: string, filters: SessionFilters = {}, options: PageOptions & { mode?: 'hybrid' | 'keyword' } = {}) {
     if (!query.trim() || query.length > 300) invalid('Search query must contain 1–300 characters.');
     const plan = parseQuery(query); if (plan.error) invalid(plan.error);
+    if (options.mode !== undefined && !['hybrid', 'keyword'].includes(options.mode)) invalid('Search mode must be hybrid or keyword.');
+    // Embed the query before opening the read snapshot; inference runs in a worker.
+    const semantic = options.mode !== 'keyword' && semanticEligible(plan) && this.semantic.ready() ? await this.semantic.search(plan.query) : undefined;
     return this.snapshot(() => {
       const { sessions, projects } = this.sessions(filters);
       // Keep one bounded index for follow-up searches/pages. Both local writes and
@@ -201,14 +209,28 @@ export class LibraryService {
         this.searchCache = { key: indexKey, index, complete, characters };
       }
       const { index, complete, characters } = this.searchCache;
-      const key = this.key('search', sessions, [query, filters, projects]), offset = pageOffset(options.cursor, key), limit = pageLimit(options.limit);
-      const result = index.search(query, false, limit, offset), byID = new Map(sessions.map(s => [s.id, s]));
-      return { query, hits: result.hits.map(hit => ({ ...hit, session: byID.get(hit.id)! })), total: result.total,
+      const key = this.key('search', sessions, [query, filters, projects, Boolean(semantic)]), offset = pageOffset(options.cursor, key), limit = pageLimit(options.limit);
+      const result = index.search(query, false, limit, offset, semantic), byID = new Map(sessions.map(s => [s.id, s]));
+      return { query, mode: semantic ? 'hybrid' : 'keyword', hits: result.hits.map(hit => ({ ...hit, session: byID.get(hit.id)! })), total: result.total,
         nextCursor: offset + limit < result.total ? nextCursor(key, offset + limit) : null,
         coverage: { sessions: sessions.length, complete, partial: sessions.length - complete, characters, limited: complete < sessions.length },
-        note: 'Search samples saved content. Narrow filters for more coverage; use messages/events for details.' };
+        note: `Search samples saved content. Narrow filters for more coverage; use messages/events for details.${semantic ? ' "Similar meaning" hits match saved prompts by meaning, not by keyword.' : this.semantic.enabled ? '' : ' Semantic search is off; enable it in SessionGraph Settings → Search for meaning-based results.'}` };
     });
   }
+  /** Sessions whose saved prompts are similar in meaning. Recorded relationships are listed separately. */
+  similarSessions(id: string, options: PageOptions = {}) {
+    return this.snapshot(() => {
+      const session = this.getSession(id), sessions = this.sessions({}).sessions, byID = new Map(sessions.map(s => [s.id, s]));
+      const related = new Set([session.parentID, session.forkID, ...(session.linkedSessionIDs || []), ...sessions.filter(s => s.parentID === id || s.forkID === id).map(s => s.id)].filter((value): value is string => Boolean(value)));
+      const items = this.semantic.similar(id, related, 50).flatMap(hit => {
+        const s = byID.get(hit.id);
+        return s ? [{ id: s.id, score: Math.round(hit.score * 1000) / 1000, title: s.title, source: s.source, directory: s.directory, lastActivity: utc(sessionEnd(s)) }] : [];
+      });
+      return { sessionID: id, available: this.semantic.enabled, ...page(items, fingerprint(['similar', id, items]), options),
+        note: this.semantic.enabled ? 'Similarity of saved prompts. Not a recorded parent, child, fork, or provider link.' : 'Semantic search is off. Enable it in SessionGraph Settings → Search.' };
+    });
+  }
+  semanticStatus() { return this.semantic.status(); }
   getStats(filters: SessionFilters = {}, groupBy = 'source', options: PageOptions = {}) {
     return this.snapshot(() => this.summarize(this.sessions(filters), filters, groupBy, options));
   }

@@ -40,6 +40,6 @@ Setup copies CLI files to a per-user application-data directory and adds it to
 your shell profiles or Windows user PATH, preserving existing entries.
 See [CLI installation](docs/cli.md#install).
 
-Desktop updates contact GitHub, and npm installs contact the npm registry. Those requests do not include session history. The hosted service handles optional GitHub sign-in, publishing, and organization features. Organizations do not share your local history. If you explicitly continue a conversation in another coding tool, that tool may send the handoff context to its model provider under its own settings.
+Desktop updates contact GitHub, and npm installs contact the npm registry. Those requests do not include session history. Semantic search is off by default; enabling it downloads a pinned embedding model from Hugging Face once, without session content, and then embeds your saved prompts on this computer. Deleting semantic data removes the model and vectors and keeps your history. The hosted service handles optional GitHub sign-in, publishing, and organization features. Organizations do not share your local history. If you explicitly continue a conversation in another coding tool, that tool may send the handoff context to its model provider under its own settings.
 
 To check local behavior, disconnect from the internet and browse or search an already imported library. You can also inspect the [source adapters](server/adapters/), [local API](server/standalone.ts), and [public graph format](packages/core/src/public-graph.ts).

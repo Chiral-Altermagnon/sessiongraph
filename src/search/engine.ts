@@ -1,15 +1,15 @@
 import MiniSearch from 'minisearch';
 import type { Project, Session } from '@sessiongraph/core/types';
-import type { Fragment, SearchHit } from './types';
+import type { Fragment, SearchHit, SemanticHit } from './types';
 import { contentVersion } from './persistence';
 
 export const normalize = (text: string) => text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
 export const words = (text: string) => normalize(text).match(/[\p{L}\p{N}]+/gu) || [];
 const phrase = (text: string) => words(text).join(' ');
 
-interface Plan { text: string; terms: string[]; phrases: string[]; filters: [string, string][]; fields?: string[]; error?: string }
+interface Plan { text: string; query: string; terms: string[]; phrases: string[]; filters: [string, string][]; fields?: string[]; error?: string }
 export function parseQuery(input: string): Plan {
-  const plan: Plan = { text: '', terms: [], phrases: [], filters: [] };
+  const plan: Plan = { text: '', query: '', terms: [], phrases: [], filters: [] };
   const parts: string[] = [];
   for (const token of input.slice(0, 300).match(/(?:[^\s"]+|"[^"]*")+/g) || []) {
     const filter = /^(source|project|dir|model|is|after|before|in):(.+)$/i.exec(token);
@@ -29,10 +29,19 @@ export function parseQuery(input: string): Plan {
     parts.push(value);
   }
   plan.text = parts.join(' ');
+  plan.query = plan.text.trim();
   plan.terms = words(plan.text).slice(0, 12);
   plan.text = plan.terms.join(' ');
   return plan;
 }
+
+/** EmbeddingGemma query→prompt cosine: below MIN is unrelated; at STRONG and above a match counts fully. */
+export const SEMANTIC_MIN_SCORE = 0.25;
+const SEMANTIC_STRONG_SCORE = 0.45;
+const semanticWeight = (score: number) => Math.max(0, Math.min(1, (score - SEMANTIC_MIN_SCORE) / (SEMANTIC_STRONG_SCORE - SEMANTIC_MIN_SCORE)));
+const SEMANTIC_RESULTS = 60, FUSION = 60;
+/** Quoted phrases, field scopes and session IDs ask for exact text, so they skip meaning-based results. */
+export const semanticEligible = (plan: Plan) => !plan.error && plan.terms.length > 0 && !plan.phrases.length && !plan.fields && !/^[\w-]+:[\w-]{8,}$/.test(plan.query);
 
 export function excerpt(text: string, terms: string[], length = 220): string {
   const value = normalize(text);
@@ -43,6 +52,7 @@ export function excerpt(text: string, terms: string[], length = 220): string {
 
 interface Document { id: string; title: string; project: string; directory: string; model: string; sessionID: string; files: string; body: string; tools: string }
 interface Entry { session: Session; doc: Document; fragments: Fragment[] }
+interface Ranked { match: { id: unknown; score: number; terms: string[]; match: Record<string, string[]> }; entry: Entry; tier: number }
 export class SessionSearchIndex {
   private index = new MiniSearch<Document>({
     fields: ['title', 'project', 'directory', 'model', 'sessionID', 'files', 'body', 'tools'],
@@ -88,8 +98,9 @@ export class SessionSearchIndex {
     entry.doc = doc;
     this.cache.clear();
   }
-  search(input: string, viewOnly = false, limit = 80, offset = 0): { hits: SearchHit[]; total: number; error?: string } {
-    const key = `${input}\0${viewOnly}\0${limit}\0${offset}`;
+  /** Keyword ranking, optionally fused with meaning-based hits (Reciprocal Rank Fusion). */
+  search(input: string, viewOnly = false, limit = 80, offset = 0, semantic?: SemanticHit[]): { hits: SearchHit[]; total: number; error?: string } {
+    const key = `${input}\0${viewOnly}\0${limit}\0${offset}\0${semantic ? `${semantic.length}:${semantic[0]?.id ?? ''}:${semantic.at(-1)?.id ?? ''}` : '-'}`;
     const cached = this.cache.get(key);
     if (cached) return cached;
     const plan = parseQuery(input);
@@ -122,28 +133,44 @@ export class SessionSearchIndex {
       fuzzy: (term) => term.length < 4 ? false : term.length > 7 ? 2 : 1,
       filter: (result) => accepts(this.entries.get(String(result.id))!),
     }) : [...this.entries.values()].filter(accepts).map((entry) => ({ id: entry.session.id, score: 0, terms: [] as string[], match: {} as Record<string, string[]> }));
-    const ranked = matches.map((match) => {
+    const ranked: Ranked[] = matches.map((match) => {
       const entry = this.entries.get(String(match.id))!;
       const title = phrase(entry.doc.title);
       const fields = new Set(Object.values(match.match).flat());
       const tier = !plan.text ? 0 : title.includes(plan.text) && (!plan.fields || plan.fields.includes('title')) ? 5 : fields.has('title') ? 4 : fields.has('sessionID') ? 4 : fields.has('files') ? 3 : fields.has('body') ? 2 : 1;
       return { match, entry, tier };
     }).sort((a, b) => b.tier - a.tier || b.match.score - a.match.score || b.entry.session.updated - a.entry.session.updated || a.entry.session.id.localeCompare(b.entry.session.id));
-    const hits = ranked.slice(offset, offset + Math.min(250, Math.max(1, limit))).map(({ match, entry, tier }) => {
-      const terms = match.terms.length ? match.terms : plan.terms;
-      const candidates = entry.fragments.filter((f) => !plan.fields || plan.fields.includes(f.kind === 'File' ? 'files' : f.kind === 'Tool' ? 'tools' : 'body'));
-      let best: Fragment | undefined, bestCount = 0;
-      for (const fragment of candidates) {
-        const text = normalize(fragment.text);
-        const count = terms.reduce((n, term) => n + Number(text.includes(term)), 0);
-        if (count > bestCount) { best = fragment; bestCount = count; }
-        if (count === terms.length && count > 0) break;
-      }
-      const fields = new Set(Object.values(match.match).flat());
-      const source = tier >= 4 ? (fields.has('sessionID') && !fields.has('title') ? 'Session ID' : 'Title') : best ? best.kind === 'File' ? 'File' : best.kind === 'Tool' ? 'Tool' : 'Message' : plan.text ? 'Metadata' : 'Recent';
-      return { id: entry.session.id, score: match.score, source, excerpt: best ? excerpt(best.text, terms) : '', terms };
+    const page = <T>(items: T[]) => items.slice(offset, offset + Math.min(250, Math.max(1, limit)));
+    const meaning = semantic && semanticEligible(plan) ? semantic.filter((hit) => hit.score > SEMANTIC_MIN_SCORE && this.entries.has(hit.id) && accepts(this.entries.get(hit.id)!)).slice(0, SEMANTIC_RESULTS) : [];
+    if (!meaning.length) return this.remember(key, { hits: page(ranked).map((item) => this.keywordHit(item, plan)), total: ranked.length });
+    // Score-weighted Reciprocal Rank Fusion: exact titles stay first; weak meaning matches trail keyword hits.
+    const fused = new Map<string, { score: number; exact: boolean; keyword?: Ranked; semantic?: SemanticHit }>();
+    ranked.forEach((item, i) => fused.set(item.entry.session.id, { score: 1 / (FUSION + i + 1), exact: item.tier === 5, keyword: item }));
+    meaning.forEach((hit, i) => {
+      const value = fused.get(hit.id) ?? { score: 0, exact: false };
+      fused.set(hit.id, { ...value, score: value.score + semanticWeight(hit.score) / (FUSION + i + 1), semantic: hit });
     });
-    const result = { hits, total: ranked.length };
+    const order = [...fused].sort(([a, x], [b, y]) => Number(y.exact) - Number(x.exact) || y.score - x.score || a.localeCompare(b));
+    const hits = page(order).map(([id, value]): SearchHit => value.keyword
+      ? { ...this.keywordHit(value.keyword, plan), score: value.score }
+      : { id, score: value.score, source: 'Similar meaning', excerpt: value.semantic!.excerpt, terms: [] });
+    return this.remember(key, { hits, total: fused.size });
+  }
+  private keywordHit({ match, entry, tier }: Ranked, plan: Plan): SearchHit {
+    const terms = match.terms.length ? match.terms : plan.terms;
+    const candidates = entry.fragments.filter((f) => !plan.fields || plan.fields.includes(f.kind === 'File' ? 'files' : f.kind === 'Tool' ? 'tools' : 'body'));
+    let best: Fragment | undefined, bestCount = 0;
+    for (const fragment of candidates) {
+      const text = normalize(fragment.text);
+      const count = terms.reduce((n, term) => n + Number(text.includes(term)), 0);
+      if (count > bestCount) { best = fragment; bestCount = count; }
+      if (count === terms.length && count > 0) break;
+    }
+    const fields = new Set(Object.values(match.match).flat());
+    const source = tier >= 4 ? (fields.has('sessionID') && !fields.has('title') ? 'Session ID' : 'Title') : best ? best.kind === 'File' ? 'File' : best.kind === 'Tool' ? 'Tool' : 'Message' : plan.text ? 'Metadata' : 'Recent';
+    return { id: entry.session.id, score: match.score, source, excerpt: best ? excerpt(best.text, terms) : '', terms };
+  }
+  private remember(key: string, result: { hits: SearchHit[]; total: number }) {
     if (this.cache.size >= 30) this.cache.delete(this.cache.keys().next().value!);
     this.cache.set(key, result);
     return result;

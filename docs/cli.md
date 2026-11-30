@@ -66,7 +66,22 @@ Use the full `ssg` executable path if a GUI client cannot find it. The client
 launches the process as your OS user and owns the connection. Start with
 `search_sessions` or `list_sessions`, then pass a returned `id` to `list_messages`,
 `list_events`, `list_commits`, `list_files`, `get_timeline`, `list_relationships`,
-or `get_session`. `get_stats` returns aggregate usage.
+`find_similar_sessions`, or `get_session`. `get_stats` returns aggregate usage.
+
+### Semantic search
+
+Semantic search is opt-in and enabled in the app (**Settings → Search**); the app
+downloads the model and indexes saved prompts in the background. The CLI, MCP
+server, and REST API never download models or write vectors. Once vectors exist,
+`search` (and `search_sessions`) use `--mode hybrid` by default: keyword results are
+fused with sessions whose prompts match by meaning, labeled `"Similar meaning"`, and
+`data.mode` reports which mode ran. Quoted phrases, `in:` fields, and session IDs stay
+keyword-only. `similar` / `find_similar_sessions` returns cosine scores between saved
+prompts and excludes recorded parents, children, forks, and provider links;
+similarity is not ancestry. The first query in a process loads the model (a few
+seconds); long-lived `mcp` and `serve` processes keep it warm for five minutes.
+`semantic status` reports whether it is enabled, the model is downloaded, and how
+many sessions are indexed.
 
 ### Local REST API
 
@@ -134,6 +149,8 @@ do not prove personal initiation. Sync after updating to pick up native provenan
 | `files <session-id>` | Show verified file changes and tool counts |
 | `commits <session-id>` | Show recorded Git commit actions and evidence |
 | `relationships <session-id>` | Show recorded parents, children, forks, and provider links |
+| `similar <session-id>` | Find sessions with similar prompts (semantic search) |
+| `semantic status` | Show semantic search status and indexing progress |
 | `stats` | Summarize session counts and lifetime usage |
 | `graph` | Export a session graph |
 | `doctor` | Check library health and source availability |
@@ -145,6 +162,9 @@ Add `--json` for structured output.
 sessiongraph sessions --directory . --since 7d
 sessiongraph search '"OAuth callback" in:messages' --source codex
 sessiongraph search 'in:files invoice' --directory .
+sessiongraph search 'cobrar con tarjeta guardada'      # adds meaning-based hits when enabled
+sessiongraph search 'payment retries' --mode keyword    # exact terms only
+sessiongraph similar codex:SESSION_ID
 sessiongraph show codex:SESSION_ID
 sessiongraph messages codex:SESSION_ID --limit 20
 sessiongraph events codex:SESSION_ID --filter tools
@@ -234,7 +254,7 @@ cleanup cannot roll back the committed database deletion.
 
 `--json` returns `{ dryRun, sources, deleted, warnings }` inside the normal
 versioned envelope. `deleted` contains `sessions`, `messages`, `events`, `commits`,
-`pullRequests`, `searchCheckpoints`, `projects`, and `handoffFiles` counts. During a
+`pullRequests`, `searchCheckpoints`, `semanticSessions`, `projects`, and `handoffFiles` counts. During a
 dry run these are proposed counts; confirmed execution recounts the current data.
 Warnings return exit code 1 while retaining the result for inspection. A cancelled
 interactive command changes nothing and exits 0.

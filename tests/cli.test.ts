@@ -321,7 +321,7 @@ test('CLI configured Codex paths import the actual native format and can be rese
   await service.setupSources(['codex'], { path: home });
   assert.equal((await service.discoverSources()).sources[0].available, true);
   assert.equal((await service.importSessions()).imported, 1);
-  assert.equal(service.searchSessions('OAuth').hits[0].id, 'codex:native-fixture');
+  assert.equal((await service.searchSessions('OAuth')).hits[0].id, 'codex:native-fixture');
   assert.equal(service.getSession('codex:native-fixture').nativeResume, false);
   assert.throws(() => resumeArgs(service.getSession('codex:native-fixture')), /context handoff/);
   assert.equal(await readFile(file, 'utf8'), transcript);
@@ -344,7 +344,7 @@ test('custom Claude and Qwen homes use their own native IDs and transcript metad
   const result = await service.importSessions(['claude-code']); assert.equal(result.failed, 0, result.errors.join('; ')); assert.equal(result.imported, 1);
   assert.equal(service.getSession(`claude-code:${id}`).directory, dir);
   assert.equal(service.getSession(`claude-code:${id}`).nativeResume, false);
-  assert.equal(service.searchSessions('archived').total, 1);
+  assert.equal((await service.searchSessions('archived')).total, 1);
   // Qwen's registered ID is qwen-code, not the source filename's shorter name.
   await service.setupSources(['qwen-code'], { path: home });
   const sources = await service.discoverSources();
@@ -376,13 +376,13 @@ test('saved queries preserve explicit relationships, time semantics, unknown usa
   } finally { store.close(); }
 });
 
-test('list and ranked search pagination traverse more than 250 results and reject stale or mismatched cursors', () => {
+test('list and ranked search pagination traverse more than 250 results and reject stale or mismatched cursors', async () => {
   const store = new SessionGraphStore(':memory:'), service = new LibraryService(store, [adapter('codex')]);
   try {
     for (let n = 0; n < 265; n++) save(store, String(n).padStart(3, '0'), { title: `OAuth ${n}` }, ['Matching callback']);
     let cursor: string | undefined; const listed: string[] = [], found: string[] = [];
     do { const result = service.listSessions({}, { cursor, limit: 100 }); listed.push(...result.items.map(s => s.id)); cursor = result.nextCursor || undefined; } while (cursor);
-    do { const result = service.searchSessions('callback in:messages', {}, { cursor, limit: 100 }); found.push(...result.hits.map(s => s.id)); cursor = result.nextCursor || undefined; assert.equal(result.coverage.complete, 265); } while (cursor);
+    do { const result = await service.searchSessions('callback in:messages', {}, { cursor, limit: 100 }); found.push(...result.hits.map(s => s.id)); cursor = result.nextCursor || undefined; assert.equal(result.coverage.complete, 265); } while (cursor);
     assert.equal(new Set(listed).size, 265); assert.equal(new Set(found).size, 265);
     const next = service.listSessions({}, { limit: 1 }).nextCursor!;
     assert.throws(() => service.listSessions({ archived: 'only' }, { cursor: next }), { code: 'STALE_CURSOR' });

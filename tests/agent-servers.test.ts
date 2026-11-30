@@ -60,13 +60,13 @@ test('long-lived search reuses content until a second connection updates the lib
   seed(writer, 'one');
   const read = t.mock.method(reader, 'content');
   const service = new LibraryService(reader, []);
-  assert.equal(service.searchSessions('moonstone').total, 1);
+  assert.equal((await service.searchSessions('moonstone')).total, 1);
   const reads = read.mock.callCount();
   assert.ok(reads > 0);
-  assert.equal(service.searchSessions('Investigate').total, 1);
+  assert.equal((await service.searchSessions('Investigate')).total, 1);
   assert.equal(read.mock.callCount(), reads);
   seed(writer, 'two');
-  assert.equal(service.searchSessions('moonstone').total, 2);
+  assert.equal((await service.searchSessions('moonstone')).total, 2);
 });
 
 test('installed launcher serves authenticated REST and real MCP clients over the same saved database', { timeout: 45_000 }, async t => {

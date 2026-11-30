@@ -1,6 +1,6 @@
-import { SessionSearchIndex } from './engine';
+import { SessionSearchIndex, parseQuery, semanticEligible } from './engine';
 import type { Session } from '@sessiongraph/core/types';
-import type { ContentPage, SearchRequest, SearchResponse } from './types';
+import type { ContentPage, SearchRequest, SearchResponse, SemanticHit } from './types';
 import { sampleContent } from './sampling';
 import { contentVersion, MAX_CHARACTERS, SESSION_CHARACTERS } from './persistence';
 import { SQLiteSearchCache } from './sqlite-cache';
@@ -20,10 +20,30 @@ let queriedAt = 0;
 const controllers = new Set<AbortController>();
 const send = (message: SearchResponse) => postMessage(message);
 
+// Meaning-based hits come from the local backend once typing pauses; keyword results never wait.
+const semanticHits = new Map<string, SemanticHit[]>();
+let semanticTimer: ReturnType<typeof setTimeout> | undefined, semanticOffUntil = 0;
+function semanticFor(text: string) { const plan = parseQuery(text); return semanticEligible(plan) ? semanticHits.get(plan.query) : undefined; }
+function scheduleSemantic() {
+  clearTimeout(semanticTimer);
+  const plan = query && parseQuery(query.text);
+  if (!plan || !semanticEligible(plan) || semanticHits.has(plan.query) || performance.now() < semanticOffUntil) return;
+  semanticTimer = setTimeout(async () => {
+    try {
+      const response = await fetch(`/api/sessiongraph/semantic/search?q=${encodeURIComponent(plan.query)}`);
+      if (!response.ok) throw new Error('Semantic search unavailable');
+      const value = await response.json() as { available: boolean; hits: SemanticHit[] };
+      if (!value.available) { semanticOffUntil = performance.now() + 15_000; return; }
+      if (semanticHits.size >= 30) semanticHits.delete(semanticHits.keys().next().value!);
+      semanticHits.set(plan.query, value.hits);
+      if (query && parseQuery(query.text).query === plan.query) results();
+    } catch { semanticOffUntil = performance.now() + 15_000; }
+  }, 160);
+}
 function results() {
   if (!query) return;
   const started = performance.now();
-  const result = index.search(query.text, query.viewOnly, query.limit);
+  const result = index.search(query.text, query.viewOnly, query.limit, 0, semanticFor(query.text));
   priority = result.hits.slice(0, 12).map((hit) => hit.id);
   send({ type: 'results', request: query.request, ...result, elapsed: performance.now() - started });
 }
@@ -131,9 +151,10 @@ self.onmessage = (event: MessageEvent<SearchRequest>) => {
   try {
     const message = event.data;
     if (message.type === 'data') {
+      semanticHits.clear(); semanticOffUntil = 0;
       void configure(message).catch(() => send({ type: 'error', message: 'Search index could not load. Reload to retry.' }));
     } else if (message.type === 'scope') { index.setScope(message.ids); results(); }
-    else if (message.type === 'query') { queriedAt = performance.now(); query = message; results(); }
+    else if (message.type === 'query') { queriedAt = performance.now(); query = message; results(); scheduleSemantic(); }
     else if (message.type === 'clear-cache') {
       enabled = false;
       if (data) void configure(data, true).catch(() => send({ type: 'error', message: 'Search index could not reset. Reload to retry.' }));

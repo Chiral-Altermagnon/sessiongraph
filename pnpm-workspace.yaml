@@ -3,6 +3,7 @@ allowBuilds:
   '@prisma/engines': true
   prisma: true
   core-js: false
+  protobufjs: false
 packages:
   - 'packages/*'
 # These are release outputs; source builds never install their own native binaries.

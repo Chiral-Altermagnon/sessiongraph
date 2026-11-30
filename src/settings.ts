@@ -5,21 +5,23 @@ import type { SaveState } from './library-settings';
 import type { ImportStatus, SourceStatus } from '@sessiongraph/core/types';
 import { sortSources } from '@sessiongraph/core/sources';
 import { createSourceLocations } from './source-locations';
+import { describeSemantic, semanticApi } from './semantic';
+import type { SemanticStatus } from './search/types';
 
-type Section = 'interface' | 'sources' | 'audio' | 'graphics' | 'trails' | 'privacy';
-const tabs: [Section, string, IconName][] = [['interface', 'Interface', 'panels'], ['sources', 'Sources', 'database'], ['audio', 'Sound', 'volume-2'], ['graphics', 'Graphics', 'sparkles'], ['trails', 'Trails & playback', 'orbit'], ['privacy', 'Privacy', 'lock']];
+type Section = 'interface' | 'sources' | 'search' | 'audio' | 'graphics' | 'trails' | 'privacy';
+const tabs: [Section, string, IconName][] = [['interface', 'Interface', 'panels'], ['sources', 'Sources', 'database'], ['search', 'Search', 'search'], ['audio', 'Sound', 'volume-2'], ['graphics', 'Graphics', 'sparkles'], ['trails', 'Trails & playback', 'orbit'], ['privacy', 'Privacy', 'lock']];
 const toggle = (key: keyof Preferences, label: string, hint: string) => `<label class="setting-row"><span><strong>${label}</strong><small>${hint}</small></span><input type="checkbox" role="switch" data-pref="${key}" aria-label="${label}"/></label>`;
 const range = (key: keyof Preferences, label: string, hint: string, min: number, max: number, unit = '%', step = 1) => `<label class="setting-row setting-range"><span><strong>${label}</strong><small>${hint}</small></span><span class="setting-slider"><input type="range" data-pref="${key}" aria-label="${label}" min="${min}" max="${max}" step="${step}"/><output data-output="${key}" data-unit="${unit}"></output></span></label>`;
 const select = (key: keyof Preferences, label: string, hint: string, options: [string, string][]) => `<label class="setting-row"><span><strong>${label}</strong><small>${hint}</small></span><select data-pref="${key}" aria-label="${label}">${options.map(([value, title]) => `<option value="${value}">${title}</option>`).join('')}</select></label>`;
 
-export function createSettings(callbacks: { publishing: () => void; change: (patch: Partial<Preferences>) => void; getArchived: () => boolean; changeArchived: (value: boolean) => void; visibility: () => void; previewSound: () => void; getSources: () => Promise<SourceStatus[]>; importSources: (ids: string[]) => Promise<void> }) {
+export function createSettings(callbacks: { publishing: () => void; change: (patch: Partial<Preferences>) => void; getArchived: () => boolean; changeArchived: (value: boolean) => void; visibility: () => void; previewSound: () => void; getSources: () => Promise<SourceStatus[]>; importSources: (ids: string[]) => Promise<void>; semanticChanged: (status: SemanticStatus) => void }) {
   const dialog = document.createElement('dialog');
   dialog.className = 'settings-dialog'; dialog.setAttribute('aria-labelledby', 'settings-title');
   dialog.innerHTML = `<header class="settings-heading"><div><h2 id="settings-title">Settings</h2><p>Import, appearance, and playback preferences.</p></div><button class="icon-button settings-close" aria-label="Close settings">${icon('x')}</button></header>
     <div class="settings-layout"><nav class="settings-tabs" role="tablist" aria-label="Settings categories">${tabs.map(([id, name, glyph], i) => `<button role="tab" id="settings-tab-${id}" aria-controls="settings-${id}" aria-selected="${!i}" tabindex="${i ? -1 : 0}" data-tab="${id}">${icon(glyph)}${name}</button>`).join('')}</nav>
     <div class="settings-content">
       <section id="settings-interface" role="tabpanel" aria-labelledby="settings-tab-interface"><h3>Interface</h3><p class="settings-description">View preferences and filters are saved with your library.</p>
-        ${select('grouping', 'Cluster sessions by', 'Worktree keeps checkouts separate. Repository combines them. Both use the session directory when Git metadata is unavailable.', [['worktree', 'Worktree / Directory'], ['repository', 'Repository']])}
+        ${select('grouping', 'Cluster sessions by', 'Worktree keeps checkouts separate. Repository combines them. Both use the session directory when Git metadata is unavailable. Topic groups similar prompts and needs semantic search (Settings → Search).', [['worktree', 'Worktree / Directory'], ['repository', 'Repository'], ['topic', 'Topic (semantic)']])}
         ${select('motion', 'Motion', 'Camera transitions, reveals, and ambient movement.', [['system', 'Follow system'], ['on', 'On'], ['off', 'Off']])}
         ${select('density', 'Session list', 'Adjust spacing between sessions.', [['comfortable', 'Comfortable'], ['compact', 'Compact']])}
         <label class="setting-row"><span><strong>Show archived sessions</strong><small>Include archived history in the map and session list.</small></span><input class="settings-archived" type="checkbox" role="switch" aria-label="Show archived sessions"/></label>
@@ -30,6 +32,12 @@ export function createSettings(callbacks: { publishing: () => void; change: (pat
         <div class="settings-sources-list import-sources"></div>
         <div class="settings-import-progress" role="status"></div>
         <div class="settings-note"><span>Selections apply when you import. History locations save separately. Previously saved history is kept.</span><button class="secondary-button settings-import" disabled>Import selected sources</button></div>
+      </section>
+      <section id="settings-search" role="tabpanel" aria-labelledby="settings-tab-search" hidden><h3>Search</h3><p class="settings-description">Keyword search is always on. Semantic search also finds sessions by meaning, across languages, and enables Similar sessions and Topic grouping.</p>
+        <label class="setting-row"><span><strong>Semantic search</strong><small>Runs a local embedding model (EmbeddingGemma 300M, about 331 MB, Gemma Terms of Use) on your saved prompts and titles. The model downloads once from Hugging Face without session content. Indexing and search stay on this computer.</small></span><input class="settings-semantic" type="checkbox" role="switch" aria-label="Semantic search"/></label>
+        <progress class="settings-semantic-progress" max="1" value="0" hidden></progress>
+        <div class="settings-note"><span class="settings-semantic-status" role="status">Checking…</span><button class="secondary-button settings-semantic-pause" hidden>Pause</button><button class="text-button settings-semantic-delete" hidden>Delete semantic data</button></div>
+        <p class="settings-footnote">Indexing runs in the background while SessionGraph is open, newest sessions first, and resumes after restarts. Large libraries take a while on the first pass (roughly an hour for 5,000 sessions on a recent laptop); later updates take seconds. Deleting semantic data removes the model and vectors; imported history stays.</p>
       </section>
       <section id="settings-audio" role="tabpanel" aria-labelledby="settings-tab-audio" hidden><h3>Sound</h3><p class="settings-description">Interaction sounds are synthesized locally.</p>
         ${toggle('muted', 'Mute all sound', 'Silence everything. Your volume levels are kept.')}
@@ -59,6 +67,7 @@ export function createSettings(callbacks: { publishing: () => void; change: (pat
       <section id="settings-privacy" role="tabpanel" aria-labelledby="settings-tab-privacy" hidden><h3>Privacy</h3><p class="settings-description">Local storage and network access.</p>
         <div class="settings-note"><span><strong>Public profile</strong><br>Choose which usage fields to share. Nothing uploads until you review a preview and publish.</span><button class="secondary-button settings-publishing">Publishing settings</button></div>
         <div class="setting-row"><span><strong>Processed on this computer</strong><small>Importing, indexing, search, and visualization run locally. Imports read your selected sources without changing them or starting an AI agent.</small></span></div>
+        <div class="setting-row"><span><strong>Semantic search is opt-in</strong><small>When enabled, SessionGraph downloads its embedding model from Hugging Face once. That request contains no session content. Embedding and semantic search run locally.</small></span></div>
         <div class="setting-row"><span><strong>Update checks use the internet</strong><small>Desktop update checks and downloads contact GitHub without session content. npm installation contacts its registry. These services receive ordinary connection metadata, including your public IP address.</small></span></div>
         <div class="setting-row"><span><strong>Continuing a session is your choice</strong><small>Explicitly launching another harness lets it read the selected context. It may contact its model provider under its own privacy settings.</small></span></div>
         <div class="setting-row"><span><strong>Local storage is not encrypted by SessionGraph</strong><small>Saved conversations, search text, and handoff files rely on your device's access controls. Disk encryption and backup or sync settings affect confidentiality. Deselecting a source keeps previously imported history.</small></span></div>
@@ -101,11 +110,48 @@ export function createSettings(callbacks: { publishing: () => void; change: (pat
     try { await callbacks.importSources(ids); }
     catch (error) { sourcesRunning = false; sourceControls(); dialog.querySelector('.settings-import-progress')!.textContent = error instanceof Error ? error.message : 'Import unavailable.'; }
   }, options);
+  const semanticToggle = dialog.querySelector<HTMLInputElement>('.settings-semantic')!, semanticPause = dialog.querySelector<HTMLButtonElement>('.settings-semantic-pause')!;
+  const semanticDelete = dialog.querySelector<HTMLButtonElement>('.settings-semantic-delete')!, semanticProgress = dialog.querySelector<HTMLProgressElement>('.settings-semantic-progress')!;
+  let semanticTimer = 0, semanticStatus: SemanticStatus | undefined, deleteArmed = 0;
+  function renderSemantic(status?: SemanticStatus, error?: string) {
+    semanticStatus = status ?? semanticStatus;
+    const current = semanticStatus, described = current && describeSemantic(current);
+    dialog.querySelector('.settings-semantic-status')!.textContent = error || described?.text || 'Semantic search is unavailable.';
+    semanticToggle.checked = Boolean(current?.enabled);
+    semanticPause.hidden = !current?.enabled || current.state === 'ready';
+    semanticPause.textContent = current?.paused ? 'Resume' : 'Pause';
+    semanticDelete.hidden = !current || (!current.indexed && !current.model.downloaded);
+    semanticProgress.hidden = described?.progress === undefined;
+    semanticProgress.value = described?.progress ?? 0;
+  }
+  async function pollSemantic() {
+    window.clearTimeout(semanticTimer);
+    if (!dialog.open || active !== 'search') return;
+    try { const status = await semanticApi.status(); renderSemantic(status); callbacks.semanticChanged(status); }
+    catch (error) { renderSemantic(undefined, error instanceof Error ? error.message : undefined); }
+    const busy = semanticStatus && ['downloading', 'indexing'].includes(semanticStatus.state);
+    semanticTimer = window.setTimeout(() => void pollSemantic(), busy ? 1500 : 8000);
+  }
+  async function changeSemantic(action: () => Promise<SemanticStatus>) {
+    semanticToggle.disabled = semanticPause.disabled = semanticDelete.disabled = true;
+    try { const status = await action(); renderSemantic(status); callbacks.semanticChanged(status); }
+    catch (error) { renderSemantic(undefined, error instanceof Error ? error.message : 'Could not change semantic search.'); }
+    finally { semanticToggle.disabled = semanticPause.disabled = semanticDelete.disabled = false; void pollSemantic(); }
+  }
+  semanticToggle.addEventListener('change', () => void changeSemantic(() => semanticApi.configure({ enabled: semanticToggle.checked, paused: false })), options);
+  semanticPause.addEventListener('click', () => void changeSemantic(() => semanticApi.configure({ paused: !semanticStatus?.paused })), options);
+  semanticDelete.addEventListener('click', () => {
+    // Two clicks: the first arms deletion for a few seconds.
+    if (!deleteArmed) { semanticDelete.textContent = 'Click again to delete'; deleteArmed = window.setTimeout(() => { deleteArmed = 0; semanticDelete.textContent = 'Delete semantic data'; }, 4000); return; }
+    window.clearTimeout(deleteArmed); deleteArmed = 0; semanticDelete.textContent = 'Delete semantic data';
+    void changeSemantic(() => semanticApi.clear());
+  }, options);
   const close = () => dialog.close();
   dialog.querySelector('.settings-publishing')!.addEventListener('click', () => { dialog.close(); callbacks.publishing(); }, options);
   for (const selector of ['.settings-close', '.settings-done']) dialog.querySelector(selector)!.addEventListener('click', close, options);
   dialog.addEventListener('close', () => { callbacks.visibility(); focus?.focus({ preventScroll: true }); }, options);
   dialog.addEventListener('keydown', (event) => { event.stopPropagation(); }, options);
+  dialog.addEventListener('close', () => window.clearTimeout(semanticTimer), options);
   function activate(id: Section) {
     active = id;
     for (const [section] of tabs) {
@@ -115,6 +161,7 @@ export function createSettings(callbacks: { publishing: () => void; change: (pat
     }
     dialog.querySelector('.settings-content')!.scrollTop = 0;
     if (dialog.open && active === 'sources') void loadSources();
+    if (dialog.open && active === 'search') void pollSemantic();
   }
   for (const tab of dialog.querySelectorAll<HTMLButtonElement>('[data-tab]')) {
     tab.addEventListener('click', () => activate(tab.dataset.tab as Section), options);
@@ -143,6 +190,7 @@ export function createSettings(callbacks: { publishing: () => void; change: (pat
         dialog.showModal();
         callbacks.visibility();
         if (active === 'sources') void loadSources();
+        if (active === 'search') void pollSemantic();
       }
       dialog.querySelector<HTMLButtonElement>('[aria-selected="true"]')!.focus();
     },
@@ -166,6 +214,6 @@ export function createSettings(callbacks: { publishing: () => void; change: (pat
       refreshSelects(dialog);
     },
     audioStatus(text: string) { dialog.querySelector('.settings-audio-status')!.textContent = text; },
-    dispose() { events.abort(); locations.dispose(); dialog.remove(); },
+    dispose() { events.abort(); locations.dispose(); window.clearTimeout(semanticTimer); window.clearTimeout(deleteArmed); dialog.remove(); },
   };
 }
