@@ -28,10 +28,10 @@ export class WorkerEngine implements SemanticEngine {
   constructor(private directory: string, private idleMs = 300_000, private threads = Math.max(1, Math.min(16, cpus().length - 1))) {}
   private spawn() {
     const workerData = { directory: this.directory, threads: this.threads };
-    // Bundled builds ship semantic-worker.mjs beside the server; source runs load TypeScript through tsx.
+    // Bundled builds ship semantic-worker.mjs beside the server; source runs register tsx in the worker.
     const bundled = new URL('./semantic-worker.mjs', import.meta.url);
     const worker = existsSync(fileURLToPath(bundled)) ? new Worker(bundled, { workerData })
-      : new Worker(new URL('./worker.ts', import.meta.url), { workerData, execArgv: ['--import', 'tsx'] });
+      : new Worker(new URL('./worker-source.mjs', import.meta.url), { workerData });
     worker.on('message', (message: WorkerResponse) => {
       const request = this.pending.get(message.id);
       this.pending.delete(message.id);
