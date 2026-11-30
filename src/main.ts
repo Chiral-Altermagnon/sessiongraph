@@ -134,7 +134,7 @@ $('#app').innerHTML = `
     </section>
   </div>
   ${graphHelp('help-dialog', ['search', 'fit', 'panels', 'clear'], `
-    <div class="graph-legend"><span><i class="legend-node"></i>Session orb</span><span><i class="legend-node message"></i>Message</span><span><i class="legend-line lane"></i>Session lifetime</span><span><i class="legend-line fork"></i>Fork</span><span><i class="legend-line child"></i>Child</span><span id="file-legend" hidden><i class="legend-file"></i>File</span></div>
+    <div class="graph-legend"><span><i class="legend-node"></i>Session orb</span><span><i class="legend-node message"></i>Message</span><span><i class="legend-line lane"></i>Session lifetime</span><span><i class="legend-line fork"></i>Fork</span><span><i class="legend-line child"></i>Child</span></div>
     <p>Search also opens with ⌘/Ctrl K. Each trail follows a session to its latest saved message. Only fork and child links represent ancestry.</p>`)}
   <div id="toast" class="toast" role="status" hidden></div>
   ${shortcutHints(['search', 'fit', 'panels', 'clear'], 'shortcut-hints')}
@@ -322,7 +322,6 @@ async function initializeScene() { try {
   if (data) {
     scene.setGraph(graph, true);
     if (selectedID) { scene.select(selectedID); scene.focus(selectedID); const selected = sessionsByID.get(selectedID); if (selected) void loadSimilar(selected); }
-    if (selectedDetail) scene.setFiles(selectedDetail.files);
     if (selectedTimeline) scene.setEvents(selectedTimeline.items);
   }
 } catch (error) {
@@ -498,7 +497,6 @@ function updateFilters(fit = false, preserve = false) {
   if (preserve && focused) sessionList.getElement(sessionRows.get(focused)!)?.focus({ preventScroll: true });
   renderHistogram();
   if (selectedID && !filtered.some((s) => s.id === selectedID)) clearSelection();
-  else if (selectedID && selectedDetail) scene?.setFiles(selectedDetail.files);
   if (selectedID && selectedTimeline) scene?.setEvents(selectedTimeline.items);
   refreshIcons();
   const view = currentView(), fingerprint = JSON.stringify(view);
@@ -628,7 +626,6 @@ function animatePlayback(time: number) {
 function clearSelection() {
   const previous = selectedID;
   detailController?.abort(); timelineController?.abort();
-  $('#file-legend').hidden = true;
   detailRequest++;
   timelineRequest++;
   selectedID = null;
@@ -690,9 +687,9 @@ async function loadSimilar(session: Session) {
   } catch { if (!controller.signal.aborted) container.hidden = true; }
 }
 
-/** Library-wide strong similarity pairs for the "All strong links" constellation overlay. */
+/** Library-wide strong similarity pairs for idle highlights and the "All strong links" overlay. */
 async function loadStrongLinks() {
-  const key = semanticEnabled && preferences.constellations === 'all' && data ? `${data.loadedAt}` : '';
+  const key = semanticEnabled && preferences.constellations !== 'off' && data ? `${data.loadedAt}` : '';
   if (key === strongLinksKey) return;
   strongLinksKey = key;
   if (!key) { scene?.setStrongLinks([]); return; }
@@ -798,12 +795,11 @@ function renderDetail(detail: SessionDetail) {
   const toolsOpen = toolsRoot.querySelector('details')?.open ?? false;
   const expanded = root.querySelector<HTMLButtonElement>('#toggle-files')?.getAttribute('aria-expanded') === 'true';
   const fileRows = (items: SessionDetail['files']) => items.map((file) => `<li title="${escape(file.path)} · ${file.source}">${icon('file-code-2')}<div><strong>${escape(directoryLabel(file.path))}</strong>${file.path.includes('/') ? `<span>${escape(file.path.slice(0, file.path.lastIndexOf('/')))}</span>` : ''}</div><small>${file.steps}×</small></li>`).join('');
-  $('#file-legend').hidden = !files.length;
   root.innerHTML = `
     <section class="detail-section"><div class="section-label">Changed files<span>${count(files.length)}${detail.partial ? '+' : ''}</span></div>
     ${files.length ? `<ul class="file-list" id="changed-file-list">${fileRows(expanded ? files : files.slice(0, inspectorPreviewCount))}</ul>` : `<div class="no-files"><p>No file changes found.</p></div>`}
      ${files.length > inspectorPreviewCount ? `<button class="load-more" id="toggle-files" type="button" aria-controls="changed-file-list" aria-expanded="${expanded}">${expanded ? 'Show fewer files' : `Show all ${count(files.length)} files`}</button>` : ''}
-     ${detail.partial || !detail.snapshotSteps || files.length > 80 ? `<details class="file-coverage"><summary>File coverage</summary><p class="coverage-note">${[detail.partial ? 'Some changes may be missing.' : '', !detail.snapshotSteps ? 'Snapshots unavailable.' : '', files.length > 80 ? '80 files shown on the graph.' : ''].filter(Boolean).join(' ')}</p></details>` : ''}
+     ${detail.partial || !detail.snapshotSteps ? `<details class="file-coverage"><summary>File coverage</summary><p class="coverage-note">${[detail.partial ? 'Some changes may be missing.' : '', !detail.snapshotSteps ? 'Snapshots unavailable.' : ''].filter(Boolean).join(' ')}</p></details>` : ''}
      ${detail.nextCursor ? '<p class="coverage-note" id="history-loading" role="status">Loading full history…</p>' : ''}</section>
     ${detail.locations.length ? `<details class="more-details detail-section"><summary>Directory moves ${icon('chevron-down')}</summary>${detail.locations.map((l) => `<div class="location-entry"><span>${timestamp(l.time)}</span><code>${escape(l.directory)}</code></div>`).join('')}</details>` : ''}
   `;
@@ -817,7 +813,6 @@ function renderDetail(detail: SessionDetail) {
     if (!showAll) button.scrollIntoView({ block: 'nearest' });
     refreshIcons();
   });
-  scene?.setFiles(files);
   refreshIcons();
 }
 
@@ -868,7 +863,6 @@ function selectSession(id: string) {
   selectedID = id;
   selectedDetail = undefined;
   selectedTimeline = undefined;
-  $('#file-legend').hidden = true;
   history.replaceState(null, '', `?session=${encodeURIComponent(id)}`);
   scene?.select(id);
   renderInspector(session);

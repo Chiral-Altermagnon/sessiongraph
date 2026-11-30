@@ -18,7 +18,7 @@ import { focusArea } from './focus-area';
 import { spiralPosition, spiralTangent } from './spiral';
 import { createNodeMaterial, nodeColor, nodeEmphasisShader } from './node-appearance';
 import { DEFAULT_PREFERENCES, motionEnabled, type Preferences } from './preferences';
-import type { FileChange, Graph, GraphNode } from './types';
+import type { Graph, GraphNode } from './types';
 import { isConversationMessage, type TimelineItem, type TimelineSummary } from './timeline';
 import { ScreenGrid } from './screen-grid';
 import { eventIcon } from './event-icons';
@@ -53,7 +53,6 @@ export class TimelineScene {
   private cameraSettlesAt = 0;
   private graphGroup = new THREE.Group();
   private selectionGroup = new THREE.Group();
-  private filesGroup = new THREE.Group();
   private labels: Label[] = [];
   private labelLayer: HTMLDivElement;
   private graph: Graph = { nodes: [], edges: [], lanes: [], start: 0, end: 0 };
@@ -114,13 +113,13 @@ export class TimelineScene {
   private constellation?: Constellations;
   private constellationRequest?: { id: string; items: { id: string; score: number; title: string }[] };
   private constellationBorn = 0;
+  private constellationFrame = 0;
   private strongLinks?: Constellations;
   private strongPairs: [string, string, number][] = [];
   private headDirection = new THREE.Vector3();
   private revealAttribute?: THREE.BufferAttribute;
   private revealsActive = false;
   private graphBorn = 0;
-  private fileMesh?: THREE.InstancedMesh;
   private eventMarkers: { item: TimelineSummary; position: THREE.Vector3 }[] = [];
   private selectedEvent: string | null = null;
   private focusedEvent?: TimelineSummary;
@@ -128,10 +127,6 @@ export class TimelineScene {
   private eventIcons: { element: HTMLDivElement; marker: number; visible: boolean; transform: string }[] = [];
   private iconPoint = new THREE.Vector3();
   private markerUniforms = { uPixelRatio: { value: 1 }, uSelected: { value: -1 }, uHovered: { value: -1 } };
-  private fileOffsets: THREE.Vector3[] = [];
-  private fileOrigin = new THREE.Vector3();
-  private fileBorn = 0;
-  private fileUniforms = { uTime: { value: 0 }, uBorn: { value: 0 }, uMotion: { value: 1 }, uOrigin: { value: new THREE.Vector3() } };
   private lineUniforms = { uCutoff: { value: 160 }, uReveal: { value: 1 } };
   private preferences: Preferences = { ...DEFAULT_PREFERENCES };
   private trailUniforms = { uTrailTime: { value: 0 }, uTrailFlow: { value: 0 }, uTrailSpeed: { value: .5 }, uTrailOpacity: { value: 1 } };
@@ -184,7 +179,7 @@ export class TimelineScene {
       if (this.playing) callbacks.onPlaybackInterrupt();
     });
     this.camera.position.set(20, 70, 320);
-    this.scene.add(this.graphGroup, this.selectionGroup, this.filesGroup, this.particles.group);
+    this.scene.add(this.graphGroup, this.selectionGroup, this.particles.group);
     // Resolve geometry MSAA once, before the single-sample effects pipeline.
     // Three's SMAA operates in linear color, before the final output transform.
     const samples = Math.min(2, this.renderer.capabilities.maxSamples);
@@ -275,11 +270,8 @@ export class TimelineScene {
     this.dirty = true;
     clearGroup(this.graphGroup);
     clearGroup(this.selectionGroup);
-    clearGroup(this.filesGroup);
     this.eventMarkers = [];
     this.eventIcons = [];
-    this.fileMesh = undefined;
-    this.fileOffsets = [];
     this.labels = [];
     this.labelLayer.replaceChildren();
     this.graph = graph;
@@ -530,7 +522,7 @@ export class TimelineScene {
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
     if (times) geometry.setAttribute('timelineTime', new THREE.Float32BufferAttribute(times, 1));
     const material = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity, depthWrite: false, blending: THREE.AdditiveBlending, clippingPlanes: kind === 'grid' ? [this.clipPlane] : [] });
-    if (group !== this.filesGroup) material.onBeforeCompile = (shader) => {
+    material.onBeforeCompile = (shader) => {
       shader.uniforms.uTimelineCutoff = this.lineUniforms.uCutoff;
       shader.uniforms.uGraphReveal = this.lineUniforms.uReveal;
       shader.uniforms.uContextFocus = group === this.graphGroup ? this.focusUniforms.uFocus : { value: 0 };
@@ -595,14 +587,13 @@ export class TimelineScene {
     if (this.familyDepth) { (this.familyDepth.array as Float32Array).fill(-1); this.familyDepth.needsUpdate = true; }
     if (this.familyGlowDepth) this.familyGlowDepth.needsUpdate = true;
     this.focusUniforms.uSelected.value = id ? this.nodeIndices.get(id) ?? -1 : -1;
+    // Idle highlights step aside once a session is selected; its own matches take over.
+    if (this.strongLinks) this.strongLinks.group.visible = this.preferences.constellations === 'all' || !id;
     clearGroup(this.selectionGroup);
     this.selectedLinks = undefined;
     this.selectedComets = undefined;
-    clearGroup(this.filesGroup);
     this.eventMarkers = [];
     this.clearEventIcons();
-    this.fileMesh = undefined;
-    this.fileOffsets = [];
     this.constellation = undefined;
     this.labels = this.labels.filter((label) => { if (label.priority || label.constellation) label.element.remove(); return !label.priority && !label.constellation; });
     const node = id ? this.nodeByID.get(id) : undefined;
@@ -638,7 +629,7 @@ export class TimelineScene {
     const items = request.items.flatMap((item) => { const to = this.nodeByID.get(item.id); return to && to !== from ? [{ ...item, to }] : []; }).slice(0, 5);
     if (!items.length) return;
     this.constellation = new Constellations(items.map((item) => ({ from, to: item.to, score: item.score })),
-      { uCutoff: this.lineUniforms.uCutoff, uPixelRatio: this.markerUniforms.uPixelRatio, uContextFocus: { value: 0 } }, true);
+      { uCutoff: this.lineUniforms.uCutoff, uPixelRatio: this.markerUniforms.uPixelRatio, uContextFocus: { value: 0 } }, 'selected');
     this.selectionGroup.add(this.constellation.group);
     if (animate) this.constellationBorn = this.time;
     items.forEach((item, index) => {
@@ -651,15 +642,30 @@ export class TimelineScene {
   private buildStrongLinks() {
     if (this.strongLinks) { this.strongLinks.group.removeFromParent(); clearGroup(this.strongLinks.group); this.strongLinks = undefined; }
     this.dirty = true;
-    if (this.preferences.constellations !== 'all' || !this.graph.nodes.length) return;
-    // Cross-lane only: the overlay shows similar work in different places.
+    const mode = this.preferences.constellations;
+    if (mode === 'off' || !this.graph.nodes.length) return;
+    // Cross-lane only: these show similar work in different places. Pairs arrive strongest first.
     const lane = new Map(this.graph.lanes.flatMap((item) => item.nodes.map((node) => [node.session.id, item.key] as const)));
-    const links = this.strongPairs.flatMap(([a, b, score]) => {
+    const candidates = this.strongPairs.flatMap(([a, b, score]) => {
       const from = this.nodeByID.get(a), to = this.nodeByID.get(b);
       return from && to && lane.get(a) !== lane.get(b) ? [{ from, to, score }] : [];
-    }).slice(0, 600);
+    });
+    let links = candidates.slice(0, 600);
+    if (mode === 'selected') {
+      // Idle highlights: a stable, diverse handful. Each session and each pair of lanes appears once;
+      // near-identical copies (usually repeated automation) are skipped.
+      const sessions = new Set<string>(), lanes = new Set<string>();
+      links = [];
+      for (const link of candidates) {
+        const a = link.from.session.id, b = link.to.session.id, lanePair = [lane.get(a), lane.get(b)].sort().join('\0');
+        if (link.score > .97 || sessions.has(a) || sessions.has(b) || lanes.has(lanePair)) continue;
+        sessions.add(a); sessions.add(b); lanes.add(lanePair); links.push(link);
+        if (links.length === 8) break;
+      }
+    }
     if (!links.length) return;
-    this.strongLinks = new Constellations(links, { uCutoff: this.lineUniforms.uCutoff, uPixelRatio: this.markerUniforms.uPixelRatio, uContextFocus: this.focusUniforms.uFocus }, false);
+    this.strongLinks = new Constellations(links, { uCutoff: this.lineUniforms.uCutoff, uPixelRatio: this.markerUniforms.uPixelRatio, uContextFocus: this.focusUniforms.uFocus }, mode === 'all' ? 'all' : 'highlights');
+    this.strongLinks.group.visible = mode === 'all' || !this.selected;
     this.graphGroup.add(this.strongLinks.group);
   }
 
@@ -746,61 +752,6 @@ export class TimelineScene {
     if (!this.eventMarkers.some((marker) => marker.item.id === item.id)) this.setEvents(this.eventMarkers.map((marker) => marker.item));
     this.selectEvent(item.id);
     this.focusPoint(new THREE.Vector3(...spiralPosition(node, x)), 8);
-  }
-
-  setFiles(files: FileChange[]) {
-    this.dirty = true;
-    clearGroup(this.filesGroup);
-    this.fileMesh = undefined;
-    this.fileOffsets = [];
-    const node = this.selected ? this.nodeByID.get(this.selected) : undefined;
-    if (!node) return;
-    const positions: number[] = [], delays: number[] = [];
-    const shown = files.slice(0, 80);
-    if (!shown.length) return;
-    const geometry = new THREE.OctahedronGeometry(0.55);
-    const material = new THREE.MeshBasicMaterial({ color: '#edc899' });
-    const mesh = new THREE.InstancedMesh(geometry, material, shown.length);
-    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    mesh.frustumCulled = false;
-    this.fileMesh = mesh;
-    this.fileBorn = this.time;
-    this.fileOrigin.fromArray(node.position);
-    this.fileUniforms.uOrigin.value.copy(this.fileOrigin);
-    this.fileUniforms.uBorn.value = this.fileBorn;
-    const transform = new THREE.Object3D();
-    shown.forEach((file, index) => {
-      const angle = index * 2.399963;
-      const radius = 9 + Math.sqrt(index) * 2.5;
-      const point: [number, number, number] = [node.position[0] + Math.cos(angle) * radius, node.position[1] + Math.sin(angle) * radius, node.position[2] + 6 + hash(file.path) * 8];
-      this.fileOffsets.push(new THREE.Vector3(...point).sub(this.fileOrigin));
-      transform.position.fromArray(point);
-      transform.scale.setScalar(this.motion ? 0 : 1);
-      transform.updateMatrix();
-      mesh.setMatrixAt(index, transform.matrix);
-      const curve = this.edgeCurve(node.position, point).getPoints(24);
-      for (let i = 1; i < curve.length; i++) {
-        positions.push(...curve[i - 1].toArray(), ...curve[i].toArray());
-        delays.push(index * 0.018, index * 0.018);
-      }
-    });
-    mesh.instanceMatrix.needsUpdate = true;
-    this.filesGroup.add(mesh);
-    if (positions.length) {
-      const trails = new THREE.BufferGeometry();
-      trails.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-      trails.setAttribute('delay', new THREE.Float32BufferAttribute(delays, 1));
-      const trailMaterial = new THREE.ShaderMaterial({
-        uniforms: this.fileUniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-        vertexShader: `attribute float delay; uniform vec3 uOrigin; uniform float uTime; uniform float uBorn; uniform float uMotion; varying float vAlpha;
-          void main() { float t = uMotion > .5 ? clamp((uTime-uBorn-delay)/.85,0.0,1.0) : 1.0; float p = 1.0-pow(1.0-t,3.0);
-          vec3 offset = (position-uOrigin)*p; float a = uMotion > .5 ? sin(uTime*.22)*.035 : 0.0;
-          offset.xy = mat2(cos(a),sin(a),-sin(a),cos(a))*offset.xy;
-          vAlpha = smoothstep(0.0,.3,t)*.34; gl_Position = projectionMatrix*modelViewMatrix*vec4(uOrigin+offset,1.0); }`,
-        fragmentShader: 'varying float vAlpha; void main(){gl_FragColor=vec4(.78,.57,.32,vAlpha);}',
-      });
-      this.filesGroup.add(new THREE.LineSegments(trails, trailMaterial));
-    }
   }
 
   focus(id: string) {
@@ -927,8 +878,6 @@ export class TimelineScene {
       renderedFrames: this.renderer.info.render.frame,
       revealingNodes: this.revealsActive,
       revealedNodes: this.nodeReveal.filter((value) => value > 0.95).length,
-      fileSatellites: this.fileOffsets.length,
-      fileRevealProgress: this.motion ? Math.min(1, (this.time - this.fileBorn) / (0.85 + this.fileOffsets.length * 0.018)) : 1,
       motion: this.motion,
       suspended: this.suspended,
       particles: this.particles.diagnostics(),
@@ -952,12 +901,7 @@ export class TimelineScene {
     this.lineUniforms.uCutoff.value = this.cutoff >= 1 ? cutoffX + 10 : cutoffX;
     this.revealsActive = true;
     const selected = this.selected ? this.nodeByID.get(this.selected) : undefined;
-    if (selected && selected.position[0] <= cutoffX && !this.filesGroup.visible) {
-      this.fileBorn = this.time;
-      this.fileUniforms.uBorn.value = this.fileBorn;
-    }
     this.selectionGroup.visible = !selected || selected.startPosition[0] <= cutoffX;
-    this.filesGroup.visible = !selected || selected.position[0] <= cutoffX;
     const ring = this.selectionGroup.getObjectByName('selection-ring');
     if (ring && selected) { ring.position.fromArray(this.orbCenter(selected)); ring.visible = selected.startPosition[0] <= cutoffX; }
     if (this.glowMaterial) this.glowMaterial.uniforms.uCutoff.value = cutoffX;
@@ -992,25 +936,6 @@ export class TimelineScene {
     this.comets?.update(this.nodeReveal); this.selectedComets?.update(this.nodeReveal);
     this.particles.births(births, this.time);
     this.revealsActive = active;
-  }
-
-  private animateFiles() {
-    this.fileUniforms.uTime.value = this.time;
-    this.fileUniforms.uMotion.value = Number(this.motion);
-    if (!this.fileMesh) return;
-    const angle = this.motion ? Math.sin(this.time * .22) * .035 : 0;
-    const cos = Math.cos(angle), sin = Math.sin(angle);
-    this.fileOffsets.forEach((offset, i) => {
-      const t = this.motion ? THREE.MathUtils.clamp((this.time - this.fileBorn - i * .018) / .85, 0, 1) : 1;
-      const p = 1 - (1 - t) ** 3;
-      this.transform.position.set((offset.x * cos - offset.y * sin) * p, (offset.x * sin + offset.y * cos) * p, offset.z * p).add(this.fileOrigin);
-      this.transform.scale.setScalar(p);
-      this.transform.rotation.set(this.motion ? this.time * .18 + i : 0, this.motion ? this.time * .24 + i : 0, Math.PI / 4);
-      this.transform.updateMatrix();
-      this.fileMesh!.setMatrixAt(i, this.transform.matrix);
-    });
-    this.fileMesh.instanceMatrix.needsUpdate = true;
-    this.transform.rotation.set(0, 0, 0);
   }
 
   private updatePicking() {
@@ -1189,7 +1114,8 @@ export class TimelineScene {
       selectedCenter: selected && this.selectionGroup.visible ? this.orbCenter(selected) : undefined,
       hoverCenter: hovered ? this.orbCenter(hovered) : undefined,
     });
-    const constellating = this.motion && Boolean(this.strongLinks);
+    // Ambient constellations shimmer at a reduced frame rate so an idle graph stays cheap.
+    const constellating = this.motion && Boolean(this.strongLinks?.group.visible) && this.time - this.constellationFrame >= 1 / 24;
     if (!this.dirty && !changed && !animatingCamera && !focusing && !this.revealsActive && !flow && !particleMotion && !constellating && !(this.motion && this.selected && this.selectionGroup.visible)) return;
     // Hover, labels, and focus dimming only change uniforms. Rebuild instance
     // transforms when geometry, reveal state, or the camera actually changes.
@@ -1198,12 +1124,10 @@ export class TimelineScene {
     this.selectedLinks?.update(this.nodeReveal, this.motion ? this.time - this.selectionBorn : Infinity);
     if (selected) {
       const center = this.orbCenter(selected);
-      this.fileOrigin.fromArray(center); this.fileUniforms.uOrigin.value.copy(this.fileOrigin);
       for (const label of this.labels) if (label.priority) label.point.set(center[0], center[1] + 6, center[2]);
     }
-    this.animateFiles();
     this.constellation?.update(this.time, this.time - this.constellationBorn, this.motion, this.camera, this.clipPlane.constant);
-    this.strongLinks?.update(this.time, Infinity, this.motion, this.camera, this.clipPlane.constant);
+    if (this.strongLinks?.group.visible) { this.strongLinks.update(this.time, Infinity, this.motion, this.camera, this.clipPlane.constant); this.constellationFrame = this.time; }
     this.lineUniforms.uReveal.value = this.motion ? THREE.MathUtils.smoothstep(this.time - this.graphBorn, 0, .9) : 1;
     const ring = this.selectionGroup.getObjectByName('selection-ring');
     if (ring) {
