@@ -102,6 +102,7 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
       library.store.db.exec('PRAGMA query_only=ON');
       if (http && credential) {
         const server = await http.startAgentHttp(library, port, credential, version);
+        setTimeout(() => { try { library?.warm(); } catch { /* Queries build on demand. */ } }, 25);
         const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
         const closed = new Promise<void>(resolve => server.once('close', resolve));
         const stop = () => { server.close(); server.closeAllConnections(); };

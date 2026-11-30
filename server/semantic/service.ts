@@ -212,7 +212,11 @@ export class SemanticService {
   /** Load the model before the first query; WASM also compiles kernels on its first few runs. */
   warm() {
     if (!this.ready() || this.warming) return;
-    this.warming = this.queryEngineFor().embed([queryText('warm up'), queryText('warm up the local semantic search model before the first query')]).then(() => {}, () => {}).finally(() => { this.warming = undefined; });
+    this.entries();
+    // WASM compiles kernels per input length on first use, so warm a few typical query lengths.
+    const queries = ['warm up', 'payment links for enrollment', 'cómo cobrar automáticamente a clientes con tarjeta guardada en el portal', 'find the past session where we updated monthly tuition charges for a customer and fixed a database collation error in the migration script'];
+    this.warming = queries.reduce((chain, query) => chain.then(() => this.queryEngineFor().embed([queryText(query)]).then(() => {})), Promise.resolve())
+      .then(() => this.search('warm up the semantic search index')).then(() => {}, () => {}).finally(() => { this.warming = undefined; });
   }
   private warming?: Promise<void>;
   /** Rank sessions by their closest prompt chunk. Unfiltered; callers apply filters and scope. */
