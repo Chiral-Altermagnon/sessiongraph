@@ -30,5 +30,6 @@
 
 ## Commits and releases
 
+- Keep the main checkout on `main`. For other branches, use a worktree.
 - Use Conventional Commits, such as `feat(updater): add signed desktop updates`.
 - Every push to `main` triggers native builds, a GitHub release, and npm publication. CI derives versions from stable tags and stamps npm/Cargo/Tauri versions during builds; routine changes do not need a manual version bump. See `docs/releases.md` and `.github/workflows/release.yml` before changing release behavior.
