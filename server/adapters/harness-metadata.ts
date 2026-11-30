@@ -1,8 +1,8 @@
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { localFileAdapter, historyFiles, jsonLines, text, time } from './local-files';
+import { historyFiles, time } from './local-files';
 import { sqliteHistoryAdapter } from './sqlite-histories';
-import { envHome, harnessRoots, tokscalePath } from './harness-paths';
+import { envHome, harnessRoots } from './harness-paths';
 
 /** Minimal bounded protobuf wire reader for native trajectory metadata, not conversation payloads. */
 export function protoFields(value: Uint8Array): Map<number, bigint | Uint8Array> {
@@ -44,17 +44,3 @@ export const antigravityDatabaseAdapters = ['antigravity-cli', 'antigravity-exte
     return { nativeID: basename(path, '.db'), messages: [], partial: true, session: { created, directory }, note: 'Session metadata only.' };
   },
 }));
-
-export const antigravityCacheAdapter = localFileAdapter({
-  id: 'antigravity', name: 'Antigravity', description: 'Cached session metadata only',
-  capabilities: { history: false, forks: false, children: false, files: false },
-  roots: harnessRoots('antigravity', () => [tokscalePath('antigravity-cache/sessions')]), match: p => p.endsWith('.jsonl'),
-  parse(path, files) {
-    const { rows } = jsonLines(files.get(path)!);
-    const ids = new Set(rows.map(r => text(r.sessionId)).filter(Boolean));
-    if (ids.size !== 1) throw new Error('Unsupported Antigravity cache identity.');
-    const created = rows.map(r => time(r.timestamp)).filter(Boolean).sort((a, b) => a - b)[0];
-    if (!created) throw new Error('Antigravity cache has no recorded date.');
-    return { nativeID: [...ids][0], messages: [], partial: true, session: { created, model: text(rows.find(r => r.modelId)?.modelId) || 'Unknown model' }, note: 'Session metadata only. Date based on first recorded usage.' };
-  },
-});

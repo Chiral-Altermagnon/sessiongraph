@@ -242,6 +242,26 @@ test('v5 source retirement clears obsolete configuration, preserves history, and
   } finally { store.close(); }
 });
 
+test('v9 retirement drops third-party cache sources but keeps their saved sessions', async t => {
+  const dir = await directory(t), path = join(dir, 'library.sqlite');
+  let store = new SessionGraphStore(path);
+  try {
+    const id = save(store, 'cached', { source: 'minimax-code' }), before = store.messages(id);
+    const retired = ['antigravity', 'minimax-code'];
+    store.setting('selected', ['codex', 'antigravity-cli', ...retired]);
+    store.setting('sourcePaths', { codex: '/saved/codex', antigravity: '/old/antigravity', 'minimax-code': '/old/minimax' });
+    store.setting('viewState', { sourceID: 'antigravity', days: 30 });
+    for (const source of ['codex', 'antigravity-cli', ...retired]) store.recordSource(source, 'Previous status');
+    store.db.exec('PRAGMA user_version=8'); store.close(); store = new SessionGraphStore(path);
+    assert.deepEqual(store.selected(), ['codex', 'antigravity-cli']);
+    assert.deepEqual(store.setting('sourcePaths'), { codex: '/saved/codex' });
+    assert.deepEqual(store.setting('viewState'), { sourceID: '', days: 30 });
+    assert.deepEqual(store.db.prepare('SELECT id FROM sources ORDER BY id').all().map(row => row.id), ['antigravity-cli', 'codex']);
+    assert.deepEqual(store.messages(id), before, 'saved history is retained');
+    assert.ok(store.savedSources().includes('minimax-code'), 'retained sessions can still be purged explicitly');
+  } finally { store.close(); }
+});
+
 test('CLI parser rejects typo commands, unsupported flags, missing values and ambiguous arguments', async () => {
   const invalid = [['soruces'], ['sources', 'delete'], ['sessions', '--limti', '1'], ['sessions', '--limit', '-1'], ['sessions', '--limit', '0'], ['sessions', '--limit', '201'], ['sessions', '--source'], ['search', 'two', 'words'], ['show'], ['doctor', '--source', 'codex'], ['sources', 'setup', '--auto-import', 'maybe'], ['--version', 'sessions']];
   for (const args of invalid) {

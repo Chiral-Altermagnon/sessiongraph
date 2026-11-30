@@ -1,5 +1,6 @@
 import type { SourceStatus } from './types';
 
+// Retired sources (antigravity, minimax-code) keep labels for saved history and published graphs.
 const sources: Record<string, { name: string; icon: string }> = {
   opencode: { name: 'OpenCode', icon: 'opencode' },
   'claude-code': { name: 'Claude Code', icon: 'claude' },

@@ -59,13 +59,11 @@ This table describes **the current importer**, not every capability of the harne
 | Unsloth Studio | ⚠️ saved content | ⚠️ supported blocks | ❌ | ❌ | ❌ | ⚠️ explicit forks |
 | Kiro | ⚠️ CLI / IDE / SQLite | ⚠️ representation-dependent | ❌ | ❌ | ⚠️ recorded metadata | ❌ |
 | Mux | ⚠️ archive + active chat | ⚠️ retained blocks | ❌ | ❌ | ❌ | ❌ |
-| MiniMax Code | ⚠️ existing captured messages | ⚠️ captured blocks | ❌ | ❌ | ❌ | ❌ |
 | Muse Code | ⚠️ recognized event bodies | ⚠️ recognized blocks | ❌ | ❌ | ✅ workspace_root | ❌ |
 | Junie | ⚠️ basic events only | ❌ full executions | ❌ | ❌ | ❌ | ❌ |
 | Augment Code | ⚠️ response text only | ❌ | ❌ | ❌ | ❌ | ❌ |
 | OpenCodeReview | ⚠️ review responses only | ❌ | ❌ | ❌ | ⚠️ header cwd | ❌ |
 | Fx | ❌ metadata only | ❌ | ❌ | ❌ | ✅ workspace_root | ❌ |
-| Antigravity cache | ❌ metadata only | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Antigravity CLI | ❌ opaque conversations | ❌ | ❌ | ❌ | ⚠️ protobuf workspace | ❌ |
 | Antigravity extension | ❌ opaque conversations | ❌ | ❌ | ❌ | ⚠️ protobuf workspace | ❌ |
 
@@ -143,7 +141,7 @@ The following are importer limitations or unresolved schema questions, **not** p
 | High: native tool variants | Cursor Composer imports text/thoughts, not full tool executions. ACP, Junie, Augment, Kiro and several IR/block variants retain only partial event content. | Add versioned fixtures for native calls, results, errors and cancellation; correlate by call IDs, not proximity. |
 | High: attachments | Images, audio, documents, attachment references, MIME/size metadata and embedded resources lack a shared attachment model. Unsupported blocks may have only a placeholder. | Import bounded descriptors first; keep payloads lazy and local. Do not follow remote URLs, fetch linked files, or include them in sharing by default. |
 | High: file evidence | Most extra harnesses have no confirmed-change extraction. Even supported sources usually keep paths/step counts, not full diffs, rename/delete semantics, line statistics, or before/after content. | Decode authoritative snapshots or successful native results, preserving origin and partial coverage. Never turn reads or proposed edits into changes. |
-| High: usage side channels | Amp ledger-only calls; Kimi wire usage; Copilot CLI telemetry/billing; Antigravity usage cache counters; billing-only DeepSeek/OpenCodeReview records and other captured ledgers remain unnormalized. | Establish native request/session keys and overlap rules first. Keep credits, context-size estimates, and USD separate; do not synthesize messages or apportion totals over turns. |
+| High: usage side channels | Amp ledger-only calls; Kimi wire usage; Copilot CLI telemetry/billing; billing-only DeepSeek/OpenCodeReview records and other captured ledgers remain unnormalized. | Establish native request/session keys and overlap rules first. Keep credits, context-size estimates, and USD separate; do not synthesize messages or apportion totals over turns. |
 | Medium: execution context | Permissions, sandbox/approval mode, context windows, model settings, per-turn environment, tool timing and retries are not normalized consistently. | Add explicit bounded fields with recorded provenance. Do not import credentials, environment dumps, or assume the final cwd applies throughout. |
 | Medium: outcomes and workflow | Native interruption/error/completion events often survive only as timeline events. Session outcome, plans/todos, approvals and checkpoints lack a common model across adapters. | Normalize only explicit native state and keep checkpoint state distinct from user-created Git commits. |
 | Medium: Git observations | Branch/repository/start-HEAD observations and richer Git metadata remain outside the conservative commit index. Most harnesses have no validated commit extractor. | Retain observations separately from commit-creation evidence; extend confirmed execution fixtures. |
@@ -191,7 +189,6 @@ Paths below use `~` for the user's home. XDG data/config locations respect their
 | `unsloth` / Unsloth Studio | `~/.unsloth/studio/studio.db` | Chat threads and content, including explicit thread forks. Content-free API usage and training metrics are excluded. |
 | `kiro` / Kiro | `~/.kiro/sessions/`; application/XDG `kiro-cli/data.sqlite3` | CLI header/JSONL, IDE `sess_*/session.json` plus messages, and `conversations_v2` tagged turns. Legacy IDE execution/chat snapshots are not yet decoded. |
 | `mux` / Mux | `~/.mux/sessions/*/{chat-archive.jsonl,chat.jsonl,session-usage.json}` | Durable archive followed by active chat, deduplicated by message ID, plus session usage. In-flight partials and workspace ancestry are unavailable. |
-| `minimax-code` / MiniMax Code | Tokscale `headless/mcode/*.jsonl` | Previously captured messages with one explicit session identity. Capture-only usage without message content is not imported. No harness command is executed. |
 
 ## Partial event and metadata formats
 
@@ -202,10 +199,11 @@ Paths below use `~` for the user's home. XDG data/config locations respect their
 | `augment` / Augment Code | `~/.augment/sessions/*.json` | Exchange completion records and available response text; typed response nodes and absent prompts are not reconstructed. |
 | `opencodereview` / OpenCodeReview | `~/.opencodereview/sessions/**/*.jsonl` | Saved review response events; usage-only payloads do not establish prompts. |
 | `fx` / Fx | `~/.fx/sessions/*/{usage-v2.json,session.json}` | **Metadata only.** Native session identity/date/workspace; usage snapshots contain no conversation. |
-| `antigravity` / Antigravity | Tokscale `antigravity-cache/sessions/*.jsonl` | **Metadata only.** Native session identity; earliest recorded usage date places it. No sync or local RPC. |
 | `antigravity-cli`, `antigravity-extension` | `~/.gemini/{antigravity-cli,antigravity}/conversations/*.db` | **Metadata only.** Bounded protobuf trajectory creation/workspace metadata. Conversation protobufs remain opaque; unknown timestamps are not guessed. |
 
 **Excluded usage-only inputs:** Reasonix statistics, Trae and Warp/Oz usage caches, LM Studio server logs, and Hindsight memory-operation usage cannot establish supported session lists with dates. They are not offered as import sources. The schema v6 upgrade removes their obsolete selections, custom paths, status records, and active source filters; saved sessions and other source settings are retained. Fx and Antigravity remain available because their supported metadata formats provide session identities and dates.
+
+**Excluded third-party caches:** Sources must be a harness's own persisted session store. Tokscale's Antigravity usage cache and MiniMax Code headless captures are copies made by another tool, so they are not offered as import sources. The schema v9 upgrade removes their selections, custom paths, status records, and active source filters; previously saved `antigravity` and `minimax-code` sessions are retained and can be purged explicitly.
 
 **Provider attribution:** Sakana Fugu rollouts remain Codex sessions. Synthetic remains the provider of its originating harness; Octofriend has its own source. They do not create duplicate source identities.
 
