@@ -379,10 +379,6 @@ test('Fx and Antigravity metadata never become conversation messages', async () 
     await put(root, 'native/usage-v2.json', JSON.stringify({ session_id: 'native', snapshot: {} })); await put(root, 'native/session.json', JSON.stringify({ id: 'native', created_at_ms: at }));
     const { candidate, messages } = await only(adapter); assert.equal(candidate.session.created, at); assert.equal(messages.length, 0); assert.equal(adapter.capabilities.history, false);
   });
-  await fixture('antigravity', async (root, adapter) => {
-    await put(root, 'native.jsonl', lines({ type: 'session_meta', sessionId: 'native' }, { type: 'usage', sessionId: 'native', timestamp: at, input: 1234 }));
-    const { candidate, messages } = await only(adapter); assert.equal(candidate.session.created, at); assert.equal(messages.length, 0);
-  });
   const varint = (n: bigint): number[] => { const b: number[] = []; while (n >= 128n) { b.push(Number(n & 127n) | 128); n >>= 7n; } return [...b, Number(n)]; };
   const timestamp = [8, ...varint(BigInt(at / 1000))];
   for (const id of ['antigravity-cli', 'antigravity-extension']) await fixture(id, async (root, adapter) => {
@@ -391,8 +387,3 @@ test('Fx and Antigravity metadata never become conversation messages', async () 
   });
 });
 
-test('MiniMax imports only captured messages with an explicit session identity', async () => fixture('minimax-code', async (root, adapter) => {
-  await put(root, 'native.jsonl', lines({ type: 'message', sessionId: 'native', message: { id: 'a', role: 'assistant', content: 'Captured answer', timestamp: at } }));
-  const { messages } = await only(adapter); assert.equal(messages[0].fragments[0].text, 'Captured answer');
-  await put(root, 'unidentified.jsonl', lines({ type: 'message', message: { role: 'assistant', content: 'No identity' } })); assert.equal((await adapter.discover()).sessions.length, 1);
-}));

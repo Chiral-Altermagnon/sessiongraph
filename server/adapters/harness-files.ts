@@ -116,12 +116,6 @@ const definitions: FileHarness[] = [
   { id: 'junie', name: 'Junie', roots: () => [homePath('.junie/sessions')], match: p => p.endsWith('/events.jsonl'), parse: junieHistory, description: 'Local agent event history · partial conversation coverage' },
   { id: 'augment', name: 'Augment Code', roots: () => [homePath('.augment/sessions')], match: p => p.endsWith('.json'), parse: augmentHistory, description: 'Local exchange records · partial conversation coverage' },
   { id: 'fx', name: 'Fx', roots: () => [homePath('.fx/sessions')], match: p => p.endsWith('/usage-v2.json'), extras: p => [join(dirname(p), 'session.json')], parse: fxHistory, history: false, description: 'Session metadata only' },
-  { id: 'minimax-code', name: 'MiniMax Code', roots: () => [join(process.env.TOKSCALE_HEADLESS_DIR || tokscalePath('headless'), 'mcode')], parse(p, f) {
-    const value = f.get(p)!, { rows } = jsonLines(value), ids = new Set(rows.map(r => text(r.sessionId)).filter(Boolean));
-    if (ids.size !== 1) throw new Error('Headless capture needs one explicit session identity.');
-    const messages = rows.flatMap((r, i) => { const m = message(object(r.message), text(r.message?.id) || `record:${i}`); return m ? [m] : []; });
-    return { nativeID: [...ids][0], messages, partial: true, note: 'Captured messages only; prompts may be missing.' };
-  } },
   { id: 'opencodereview', name: 'OpenCodeReview', roots: () => [homePath('.opencodereview/sessions')], parse(p, f) {
     const { rows } = jsonLines(f.get(p)!), header = rows.find(r => r.type === 'session_start');
     if (!header) throw new Error('Unsupported review session.');

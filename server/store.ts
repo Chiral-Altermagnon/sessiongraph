@@ -30,7 +30,7 @@ export class SessionGraphStore {
       this.db = db = new DatabaseSync(path);
       this.db.exec('PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()!.user_version);
-      if (version > 8) throw new LibraryError('LIBRARY_VERSION', 'This library requires a newer version of SessionGraph.');
+      if (version > 9) throw new LibraryError('LIBRARY_VERSION', 'This library requires a newer version of SessionGraph.');
       if (path !== ':memory:') chmodSync(path, 0o600);
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
       this.initialize(version);
@@ -96,15 +96,7 @@ export class SessionGraphStore {
       this.db.exec('BEGIN IMMEDIATE');
       try {
         // Retire detection-only integrations without touching saved history.
-        const retired = new Set(['reasonix', 'trae', 'warp', 'lm-studio', 'hindsight']);
-        const selected = this.setting<string[]>('selected');
-        if (selected) this.setting('selected', selected.filter(id => !retired.has(id)));
-        const paths = this.setting<Record<string, string>>('sourcePaths');
-        if (paths) this.setting('sourcePaths', Object.fromEntries(Object.entries(paths).filter(([id]) => !retired.has(id))));
-        const view = this.setting<Record<string, unknown>>('viewState');
-        if (view && typeof view.sourceID === 'string' && retired.has(view.sourceID)) this.setting('viewState', { ...view, sourceID: '' });
-        const remove = this.db.prepare('DELETE FROM sources WHERE id=?');
-        for (const id of retired) remove.run(id);
+        this.retireSources(['reasonix', 'trae', 'warp', 'lm-studio', 'hindsight']);
         this.db.exec('PRAGMA user_version=6; COMMIT');
       } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     }
@@ -124,8 +116,28 @@ export class SessionGraphStore {
         ) STRICT; PRAGMA user_version=8; COMMIT;`);
       } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     }
+    if (version < 9) {
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        // Third-party usage caches and captures are not native session stores; saved sessions stay.
+        this.retireSources(['antigravity', 'minimax-code']);
+        this.db.exec('PRAGMA user_version=9; COMMIT');
+      } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    }
     if (!this.setting('libraryID')) this.setting('libraryID', randomUUID());
     // An interrupted import never exposes staged/half-replaced messages.
+  }
+  /** Drops selections, custom paths, status records and active filters for removed sources. */
+  private retireSources(ids: string[]) {
+    const retired = new Set(ids);
+    const selected = this.setting<string[]>('selected');
+    if (selected) this.setting('selected', selected.filter(id => !retired.has(id)));
+    const paths = this.setting<Record<string, string>>('sourcePaths');
+    if (paths) this.setting('sourcePaths', Object.fromEntries(Object.entries(paths).filter(([id]) => !retired.has(id))));
+    const view = this.setting<Record<string, unknown>>('viewState');
+    if (view && typeof view.sourceID === 'string' && retired.has(view.sourceID)) this.setting('viewState', { ...view, sourceID: '' });
+    const remove = this.db.prepare('DELETE FROM sources WHERE id=?');
+    for (const id of retired) remove.run(id);
   }
   setting<T = string>(key: string, value?: T): T | undefined {
     if (value !== undefined) this.db.prepare('INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, JSON.stringify(value));
