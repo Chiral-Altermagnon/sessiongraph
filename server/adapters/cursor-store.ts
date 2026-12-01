@@ -3,10 +3,10 @@ import { chmodSync, copyFileSync, lstatSync, mkdtempSync, rmSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cursorMessage } from './cursor-message';
-import { boundEventPayloads } from '../events';
 import type { ImportedMessage } from './types';
+import { HISTORY_RECORD_BYTES, HISTORY_SNAPSHOT_BYTES } from '../history-limits';
 
-const MAX_VALUE = 2_000_000, MAX_BYTES = 64_000_000, MAX_NODES = 50_000, MAX_TEXT = 16_000_000;
+const MAX_VALUE = HISTORY_RECORD_BYTES;
 
 /** SQLite can create WAL/SHM even on a read-only connection. Open only a private
  * copy, including the WAL, and reject any source change during copying. */
@@ -15,7 +15,7 @@ function withStore<T>(path: string, read: (db: DatabaseSync) => T): T {
   const stats = () => files.map((file) => {
     try {
       const s = lstatSync(file);
-      if (!s.isFile() || s.size > 256_000_000) throw new Error('Cursor store must be a regular file below 256 MB (including each WAL).');
+      if (!s.isFile()) throw new Error('Cursor store must be a regular file.');
       return [s.ino, s.size, s.mtimeMs, s.ctimeMs];
     } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT' && file !== path) return null; throw error; }
   });
@@ -76,17 +76,18 @@ export function readCursorStore(path: string) {
     const meta = metadata(db), root = meta.latestRootBlobId;
     if (!root) throw new Error('Cursor store has no committed conversation root.');
     if (typeof root !== 'string' || !/^[a-f\d]{64}$/i.test(root)) throw new Error('Unsupported Cursor conversation root.');
-    const get = db.prepare('SELECT data FROM blobs WHERE id=? AND length(data)<=?');
+    const get = db.prepare('SELECT CASE WHEN length(data)<=? THEN data END AS data, length(data) AS bytes FROM blobs WHERE id=?');
     const messages: ImportedMessage[] = [];
-    let bytes = 0, nodes = 0, text = 0, partial = false, ordinal = 0;
+    let bytes = 0, partial = false, ordinal = 0;
     const stack: { id: string; leaf: boolean; ancestors: string[] }[] = [{ id: root, leaf: false, ancestors: [] }];
     while (stack.length) {
-      if (++nodes > MAX_NODES || bytes >= MAX_BYTES || text >= MAX_TEXT) { partial = true; break; }
       const item = stack.pop()!;
-      if (item.ancestors.length > 128 || item.ancestors.includes(item.id)) { partial = true; continue; }
-      const row = get.get(item.id, Math.min(MAX_VALUE, MAX_BYTES - bytes));
+      if (item.ancestors.includes(item.id)) { partial = true; continue; }
+      const row = get.get(MAX_VALUE, item.id);
+      if (Number(row?.bytes) > MAX_VALUE) throw new Error('Cursor blob exceeds the 64 MB source-record safety limit.');
       if (!(row?.data instanceof Uint8Array)) { partial = true; continue; }
       const data = Buffer.from(row.data); bytes += data.length;
+      if (bytes > HISTORY_SNAPSHOT_BYTES) throw new Error('Cursor conversation exceeds the 512 MB snapshot safety limit.');
       try {
         if (item.leaf) {
           const json = data[0] === 123 ? data : fields(data).find((v) => v.field === 4)?.data;
@@ -97,18 +98,10 @@ export function readCursorStore(path: string) {
           const msg = cursorMessage(raw, `blob:${item.id}:${ordinal++}`);
           if (!msg) { partial = true; continue; }
           if (msg.role === 'system') continue;
-          let remaining = MAX_TEXT - text;
-          msg.fragments = msg.fragments.flatMap((f) => {
-            const value = f.text.slice(0, remaining); remaining -= value.length;
-            if (value.length !== f.text.length) msg.partial = true;
-            return value ? [{ ...f, text: value }] : [];
-          });
-          remaining -= boundEventPayloads(msg, remaining);
-          text = MAX_TEXT - remaining; partial ||= Boolean(msg.partial); messages.push(msg);
+          partial ||= Boolean(msg.partial); messages.push(msg);
         } else {
           const refs = fields(data).filter((v) => v.field === 1 || v.field === 2);
           if (!refs.length) partial = true;
-          if (stack.length + refs.length > MAX_NODES) { partial = true; break; }
           for (const ref of refs.reverse()) {
             if (ref.data.length !== 32) { partial = true; continue; }
             stack.push({ id: ref.data.toString('hex'), leaf: ref.field === 1, ancestors: [...item.ancestors, item.id] });

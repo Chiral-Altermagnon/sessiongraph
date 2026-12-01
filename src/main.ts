@@ -32,7 +32,7 @@ import { observeSelects, refreshSelects } from './controls';
 import { createPublishing } from './publishing';
 import { preloadPublishingAccount } from './publishing-account';
 import type { TimelineMarkers } from '@sessiongraph/core/timeline';
-import type { SessionGraphData, Graph, Session, SessionDetail } from '@sessiongraph/core/types';
+import type { SessionGraphData, Graph, ImportStatus, Session, SessionDetail } from '@sessiongraph/core/types';
 import './style.css';
 import './publishing.css';
 
@@ -246,8 +246,10 @@ window.addEventListener('focus', checkAutoImport, { signal: autoImportEvents.sig
 document.addEventListener('visibilitychange', checkAutoImport, { signal: autoImportEvents.signal });
 const autoImportTimer = window.setInterval(checkAutoImport, AUTO_IMPORT_INTERVAL);
 $('#manage-sources').addEventListener('click', () => settings.open('sources'));
+let importStatus: ImportStatus | undefined;
 document.addEventListener('sessiongraph-import-status', (event) => {
-  const status = (event as CustomEvent<import('@sessiongraph/core/types').ImportStatus>).detail;
+  const status = (event as CustomEvent<ImportStatus>).detail;
+  importStatus = status;
   autoImport?.activity();
   settings.importStatus(status);
   if (data) data.importing = status.running;
@@ -506,9 +508,23 @@ function renderGraphMessage() {
   updateShareButton();
   const message = $('#graph-message');
   message.hidden = Boolean(filtered.length && scene);
-  if (!filtered.length) message.innerHTML = data?.importing
-    ? '<div class="loading-orbit"><span></span><span></span><span></span></div><h3>Importing your sessions…</h3><p>Your graph will appear when the import finishes.</p>'
-    : data && !data.sessions.length ? `${icon('folder')}<p>Choose a source with saved conversations to get started.</p><button class="primary-button" id="empty-sources">Choose sources ${icon('arrow-right')}</button>`
+  if (!filtered.length && data?.importing) {
+    if (!message.querySelector('progress')) message.innerHTML = '<h3>Importing your sessions…</h3><progress class="graph-import-progress" aria-label="Current source import" aria-describedby="graph-import-detail"></progress><p id="graph-import-detail" role="status"></p>';
+    const bar = message.querySelector('progress')!;
+    const detail = message.querySelector('#graph-import-detail')!;
+    const status = importStatus, progress = status?.progress;
+    const total = progress?.total ?? 0;
+    if (progress && total > 0) { bar.max = total; bar.value = progress.processed; }
+    else bar.removeAttribute('value');
+    const source = status?.source ? sourceName(status.source) : '';
+    const stage = progress && total > 0
+      ? `${source} · ${count(progress.processed)} of ${count(total)} sessions processed`
+      : source ? `Scanning ${source}…` : 'Finding sessions…';
+    const text = progress && progress.sourceCount > 1 ? `Source ${progress.sourceNumber} of ${progress.sourceCount} · ${stage}` : stage;
+    if (detail.textContent !== text) detail.textContent = text;
+    return;
+  }
+  if (!filtered.length) message.innerHTML = data && !data.sessions.length ? `${icon('folder')}<p>Choose a source with saved conversations to get started.</p><button class="primary-button" id="empty-sources">Choose sources ${icon('arrow-right')}</button>`
     : `${icon('search')}<h3>No matching sessions</h3><button class="text-button" id="clear-filters">Reset filters ${icon('rotate-ccw')}</button>`;
   else if (!scene) message.innerHTML = sceneLoading ? '<h3>Preparing the graph…</h3>' : `${icon('box')}<h3>WebGL is unavailable.</h3><p>You can explore every session and its file details in the list.</p>`;
   $('#clear-filters')?.addEventListener('click', () => resetFilters());

@@ -92,8 +92,7 @@ function chatMessages(requests: Raw[]): ImportedMessage[] {
       assistant.metadata = messageMetadata({ model: metadata.resolvedModel || request.modelId });
       assistant.events = [];
       const parts = Array.isArray(request.response) ? request.response : request.response == null ? [] : [request.response];
-      if (parts.length > 200) assistant.partial = true;
-      parts.slice(0, 200).forEach((part, i) => responsePart(assistant, part, i));
+      parts.forEach((part, i) => responsePart(assistant, part, i));
       const error = request.result?.errorDetails || request.responseErrorDetails;
       if (error) {
         const content = markdown(error.message) || eventText(error);
@@ -127,7 +126,6 @@ const filesAdapter = localFileAdapter({
     if (!text(data.sessionId) || !Array.isArray(data.requests) || data.version !== undefined && ![1, 2, 3].includes(data.version)) throw new Error('Unsupported VS Code chat history.');
     if (data.sessionId !== basename(path).replace(/\.jsonl?$/, '')) throw new Error('VS Code chat identity mismatch.');
     if (!data.requests.length) return; // Empty windows and drafts are not conversations.
-    if (data.requests.length > 25_000) throw new Error('Chat exceeds the 50,000-message limit.');
     const workspacePath = join(dirname(dirname(path)), 'workspace.json');
     const workspace = files.has(workspacePath) ? object(JSON.parse(files.get(workspacePath)!)) : {};
     const messages = chatMessages(data.requests);

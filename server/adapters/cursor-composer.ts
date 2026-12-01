@@ -6,8 +6,9 @@ import { object, text } from './local-files';
 import { hasTable, sqliteRevision, withSqliteSnapshot } from './sqlite-snapshot';
 import type { Candidate, ImportedMessage } from './types';
 import { iterate } from '../sqlite';
+import { HISTORY_RECORD_BYTES, HISTORY_SNAPSHOT_BYTES } from '../history-limits';
 
-const MAX_VALUE = 32_000_000, MAX_BUBBLE = 8_000_000, MAX_MESSAGES = 50_000, MAX_BYTES = 64_000_000;
+const MAX_VALUE = HISTORY_RECORD_BYTES, MAX_BUBBLE = HISTORY_RECORD_BYTES;
 function decode(value: unknown) {
   return object(JSON.parse(typeof value === 'string' ? value : value instanceof Uint8Array ? Buffer.from(value).toString('utf8') : '{}'));
 }
@@ -22,11 +23,10 @@ export function discoverComposers(path: string, workspace = '') {
     const sessions: Candidate[] = [], warnings: string[] = [];
     for (const table of ['cursorDiskKV', 'ItemTable']) {
       if (!hasTable(db, table)) continue;
-      let failed = 0, count = 0;
+      let failed = 0;
       // Cursor also keeps NULL-valued internal markers in this key range.
-      const rows = iterate(db, `SELECT key, CASE WHEN length(value)<=? THEN value END AS value FROM ${table} WHERE key LIKE 'composerData:%' AND value IS NOT NULL ORDER BY key LIMIT 20001`, MAX_VALUE);
+      const rows = iterate(db, `SELECT key, CASE WHEN length(value)<=? THEN value END AS value FROM ${table} WHERE key LIKE 'composerData:%' AND value IS NOT NULL ORDER BY key`, MAX_VALUE);
       for (const row of rows) {
-        if (++count > 20_000) { warnings.push('Cursor Composer listing reached its 20,000-session limit.'); break; }
         try {
           if (row.value == null) throw new Error('Oversized Composer.');
           const data = decode(row.value), nativeID = text(data.composerId);
@@ -68,19 +68,24 @@ export function readComposer(candidate: Candidate) {
   const { path, table, nativeID, snapshot } = candidate.locator;
   if (!['cursorDiskKV', 'ItemTable'].includes(table)) throw new Error('Unsupported Composer table.');
   return withSqliteSnapshot(path, db => {
-    const get = db.prepare(`SELECT value FROM ${table} WHERE key=? AND length(value)<=?`);
-    const row = get.get(`composerData:${nativeID}`, MAX_VALUE);
+    const get = (key: string, limit: number) => {
+      const row = db.prepare(`SELECT CASE WHEN length(CAST(value AS BLOB))<=? THEN value END AS value,
+        length(CAST(value AS BLOB)) AS bytes FROM ${table} WHERE key=?`).get(limit, key);
+      if (Number(row?.bytes) > limit) throw new Error('Composer record exceeds the 64 MB source-record safety limit.');
+      return row;
+    };
+    const row = get(`composerData:${nativeID}`, MAX_VALUE);
     if (!row) throw new Error('Composer history is unavailable.');
     const data = decode(row.value), messages: ImportedMessage[] = [];
     const records = Array.isArray(data.fullConversationHeadersOnly) ? data.fullConversationHeadersOnly : data.conversation;
     if (!Array.isArray(records)) throw new Error('Unsupported Composer history.');
     let bytes = 0, partial = false;
     for (const [index, header] of records.entries()) {
-      if (index >= MAX_MESSAGES || bytes >= MAX_BYTES) { partial = true; break; }
+      const id = text(header?.bubbleId);
+      const stored = id ? get(`bubbleId:${nativeID}:${id}`, MAX_BUBBLE) : undefined;
+      if (stored) bytes += typeof stored.value === 'string' ? Buffer.byteLength(stored.value) : (stored.value as Uint8Array).byteLength;
+      if (bytes > HISTORY_SNAPSHOT_BYTES) throw new Error('Composer conversation exceeds the 512 MB snapshot safety limit.');
       try {
-        const id = text(header.bubbleId);
-        const stored = id ? get.get(`bubbleId:${nativeID}:${id}`, MAX_BUBBLE) : undefined;
-        if (stored) bytes += typeof stored.value === 'string' ? Buffer.byteLength(stored.value) : (stored.value as Uint8Array).byteLength;
         const raw = stored ? { ...header, ...decode(stored.value) } : { ...header, ...object(data.conversationMap?.[id]) };
         if (![1, 2].includes(raw.type)) { partial = true; continue; }
         if (typeof raw.text !== 'string') { partial = true; continue; }

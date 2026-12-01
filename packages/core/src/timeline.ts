@@ -23,7 +23,11 @@ export interface TimelineEvent {
   gitCommit?: { sha: string; operation: import('./commits').CommitOperation };
   partial?: boolean;
 }
-export interface TimelineItem extends TimelineEvent { sessionID: string; messageID: string; ordinal: number }
+export interface TimelineItem extends TimelineEvent {
+  sessionID: string; messageID: string; ordinal: number;
+  /** Read-time preview clipping only. The saved payload is unchanged. */
+  previewTruncated?: boolean;
+}
 export type TimelineSummary = Pick<TimelineItem, 'id' | 'kind' | 'role' | 'name' | 'time' | 'timeSource' | 'ordinal' | 'status' | 'partial'> & { preview: string };
 export interface TimelinePage {
   sessionID: string;

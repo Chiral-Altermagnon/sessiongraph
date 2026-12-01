@@ -94,7 +94,7 @@ export function codexRecord(raw: any, offset: number, candidate: Candidate) {
   const fields = { nativeID: p.id, nativeType: p.type, callID: p.call_id, ...executionFields(input, { cwd: candidate.locator.executionCwd }) };
   msg.events = p.type === 'message' ? role === 'user' ? userBlockEvents(msg, p.content, codexUserText) : blockEvents(msg, p.content)
     : ['function_call', 'custom_tool_call'].includes(p.type) ? [eventFor(msg, 'call', 'tool_call', p.name || 'Tool call', '', { ...fields, role: 'assistant', input: eventText(p.arguments ?? p.input), status: 'unknown' })]
-    : ['function_call_output', 'custom_tool_call_output'].includes(p.type) ? [eventFor(msg, 'result', 'tool_result', 'Tool result', '', { ...fields, output: eventText(p.output, 64_000), status: 'unknown' })]
+    : ['function_call_output', 'custom_tool_call_output'].includes(p.type) ? [eventFor(msg, 'result', 'tool_result', 'Tool result', '', { ...fields, output: eventText(p.output), status: 'unknown' })]
     : [eventFor(msg, 'event', p.type === 'reasoning' ? 'reasoning' : 'event', p.type === 'reasoning' ? 'Recorded reasoning summary' : p.type || 'Unknown event', eventText(p.type === 'reasoning' ? p.summary : p), { ...fields, partial: p.type === 'reasoning' })];
   if (p.type === 'message') {
     for (const part of Array.isArray(p.content) ? p.content : []) if (['input_text', 'output_text', 'text'].includes(part.type)) addText(msg, role === 'user' ? codexUserText(part.text) : part.text, role === 'user' ? 'You' : 'Assistant');
@@ -115,8 +115,7 @@ export const codexAdapter: SessionAdapter = {
     const found = new Map<string, Candidate>(), warnings: string[] = [];
     const names = await sessionNames();
     const match = (name: string) => /\.jsonl(?:\.[\w.-]+)?$/.test(name);
-    const paths = [...await transcriptFiles(join(root(), 'sessions'), 20_000, match), ...await transcriptFiles(join(root(), 'archived_sessions'), 20_000, match)];
-    if (paths.length >= 20_000) warnings.push('Codex transcript listing may be partial (20,000 files per history folder).');
+    const paths = [...await transcriptFiles(join(root(), 'sessions'), undefined, match), ...await transcriptFiles(join(root(), 'archived_sessions'), undefined, match)];
     let unsupported = 0;
     for (const path of paths) {
       try {

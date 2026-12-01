@@ -101,14 +101,12 @@ const sdkClaudeAdapter: SessionAdapter = {
       } catch { unreadable++; continue; }
       if (!info) continue;
       const s = { ...blankSession('claude-code', info.sessionId, info.cwd), title: info.customTitle || info.summary || info.firstPrompt || 'Untitled session', created: info.createdAt || info.lastModified, updated: info.lastModified, provider: 'anthropic', agent: 'Claude Code', nativeResume: !sourcePath('claude-code') && file.home === resolve(activeHome()) };
-      if (sessions.length >= 20_000) { warnings.push('Claude Code discovery is limited to 20,000 sessions.'); break; }
       try { sessions.push({ session: s, revision: await revision(file.path), locator: { path: file.path, dir: info.cwd || '' } }); }
       catch { unreadable++; continue; }
       let children;
       try { if (!(await lstat(file.children)).isDirectory()) continue; children = await readdir(file.children, { withFileTypes: true }); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') unreadable++; continue; }
       for (const child of children) {
-        if (sessions.length >= 20_000) { warnings.push('Claude Code discovery is limited to 20,000 sessions.'); break; }
         if (!child.isFile() || !/^agent-[\w-]+\.jsonl$/.test(child.name)) continue;
         try {
           const agent = child.name.slice(6, -6), path = join(file.children, child.name), stats = await stat(path);

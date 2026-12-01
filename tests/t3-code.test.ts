@@ -27,6 +27,24 @@ async function fixture(run: (path: string, db: DatabaseSync) => Promise<void>) {
   }
 }
 
+test('T3 preserves multi-megabyte native items and resumes byte-targeted pages without dropping records', async () => fixture(async (_path, db) => {
+  db.exec(`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, default_provider TEXT, created_at TEXT, updated_at TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT);`);
+  db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,NULL,NULL,?)').run('large', 'p', 'Large', 'codex', at, at, '{}');
+  const text = 'x'.repeat(4_100_000);
+  for (let i = 0; i < 3; i++) db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?,?)')
+    .run(`m${i}`, 'large', i, 'assistant_message', 'completed', at, JSON.stringify({ text, startedAt: at }));
+  const candidate = (await t3CodeAdapter.discover()).sessions[0];
+  const first = await t3CodeAdapter.read(candidate);
+  assert.equal(first.messages.length, 2); assert.ok(first.cursor);
+  const second = await t3CodeAdapter.read(candidate, first.cursor);
+  assert.equal(second.messages.length, 1); assert.equal(second.cursor, undefined);
+  for (const message of [...first.messages, ...second.messages]) {
+    assert.equal(message.fragments[0].text, text); assert.equal(message.events![0].text, text);
+    assert.equal(Boolean(message.partial), false); assert.equal(Boolean(message.events![0].partial), false);
+  }
+}));
+
 test('T3 V2 imports app threads, ordered activity, explicit lineage, and strong provider bindings', async () => fixture(async (path, db) => {
   db.exec(`
     CREATE TABLE projection_projects(project_id TEXT PRIMARY KEY, workspace_root TEXT, deleted_at TEXT);

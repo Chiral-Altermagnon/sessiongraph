@@ -8,7 +8,7 @@ export function vscodeChatLog(content: string): Raw {
   let state: Raw | undefined, records = 0;
   for (const line of content.split('\n')) {
     if (!line.trim()) continue;
-    if (++records > 50_000) throw new Error('Chat log exceeds the 50,000-operation limit.');
+    records++;
     const entry = object(JSON.parse(line));
     if (entry.kind === 0) {
       if (records !== 1 || !entry.v || typeof entry.v !== 'object' || Array.isArray(entry.v)) throw new Error('Invalid chat log initial state.');
@@ -20,7 +20,7 @@ export function vscodeChatLog(content: string): Raw {
     for (const [index, key] of entry.k.entries()) {
       if (typeof key !== 'string' && typeof key !== 'number' || ['__proto__', 'prototype', 'constructor'].includes(String(key))) throw new Error('Unsafe chat log path.');
       if (!target || typeof target !== 'object') throw new Error('Missing chat log path.');
-      if (Array.isArray(target) && (typeof key !== 'number' || !Number.isSafeInteger(key) || key < 0 || key > target.length || key >= 50_000)) throw new Error('Invalid chat log array index.');
+      if (Array.isArray(target) && (typeof key !== 'number' || !Number.isSafeInteger(key) || key < 0 || key > target.length)) throw new Error('Invalid chat log array index.');
       if (index < entry.k.length - 1) {
         if (!Object.hasOwn(target, key)) throw new Error('Missing chat log path.');
         target = target[key];
@@ -36,7 +36,6 @@ export function vscodeChatLog(content: string): Raw {
           if (!Number.isSafeInteger(entry.i) || entry.i < 0 || entry.i > array.length) throw new Error('Invalid chat log splice.');
           array.length = entry.i;
         }
-        if (array.length + (entry.v?.length || 0) > 50_000) throw new Error('Chat log array exceeds its limit.');
         for (const value of entry.v || []) array.push(value);
         target[key] = array;
       }

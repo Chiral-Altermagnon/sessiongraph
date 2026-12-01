@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import type { TimelineFilter, TimelineMarkers, TimelinePage } from '@sessiongraph/core/timeline';
 import type { Session } from '@sessiongraph/core/types';
 import { commitMarkers } from './commit-store';
-import { MAX_TIMELINE_EVENTS, MAX_TIMELINE_BYTES, TIMELINE_LIMIT_NOTE } from './history-limits';
+import { MAX_TIMELINE_EVENTS } from './history-limits';
 
 /** Covers message counts and ordered times without touching the large payload rows. */
 export const MESSAGE_TIME_INDEX = `CREATE INDEX IF NOT EXISTS timeline_messages_time
@@ -25,22 +25,19 @@ export const EVENT_SCHEMA = `CREATE TABLE IF NOT EXISTS timeline_items (
 export function writeEvents(db: DatabaseSync, id: string, rows: Iterable<Record<string, unknown>>) {
   db.prepare('DELETE FROM timeline_items WHERE session_id=?').run(id);
   const insert = db.prepare('INSERT OR IGNORE INTO timeline_items VALUES (?,?,?,?,?,?,?,?,?,?,?)');
-  let ordinal = 0, bytes = 0, partial = false, legacy = false, limited = false;
+  let ordinal = 0, partial = false, legacy = false;
   for (const row of rows) {
     const message = JSON.parse(String(row.data)) as ImportedMessage;
     legacy ||= !message.events;
     for (const event of normalizedEvents(message, id)) {
       const item: TimelineItem = { ...event, ordinal: ordinal++ }, data = JSON.stringify(item);
-      bytes += Buffer.byteLength(data);
-      if (ordinal > MAX_TIMELINE_EVENTS || bytes > MAX_TIMELINE_BYTES) { limited = true; break; }
       partial ||= Boolean(item.partial);
       const preview = (item.text || item.input || item.output || item.name).replace(/\s+/g, ' ').slice(0, 180);
       insert.run(id, item.id, item.messageID, item.ordinal, item.kind, item.role || null, item.time, item.callID || null, item.name, preview, data);
     }
-    if (limited) break;
   }
-  const note = [legacy ? 'Some items were reconstructed from an older flattened import; tool inputs/results cannot be paired there. Refresh sources to import structured events.' : '', limited ? TIMELINE_LIMIT_NOTE : '', partial ? 'Some event content is missing, unsupported, or shortened.' : ''].filter(Boolean).join(' ');
-  db.prepare('INSERT OR REPLACE INTO timeline_coverage VALUES (?,?,?,?)').run(id, Number(partial || legacy || limited), note || null, randomUUID());
+  const note = [legacy ? 'Some items were reconstructed from an older flattened import; tool inputs/results cannot be paired there. Refresh sources to import structured events.' : '', partial ? 'Some event content is missing, unsupported, redacted, or source-truncated.' : ''].filter(Boolean).join(' ');
+  db.prepare('INSERT OR REPLACE INTO timeline_coverage VALUES (?,?,?,?)').run(id, Number(partial || legacy), note || null, randomUUID());
 }
 
 export const summaryColumns = "id,kind,role,name,time,ordinal,preview,json_extract(data,'$.timeSource') AS timeSource,json_extract(data,'$.status') AS status,json_extract(data,'$.partial') AS partial";
@@ -59,8 +56,8 @@ function coverage(db: DatabaseSync, session: Session) {
 export function readEventMarkers(db: DatabaseSync, session: Session): TimelineMarkers {
   const end = Math.max(session.created, session.activity?.lastMessageAt || session.created);
   const totals = db.prepare(`SELECT count(*) AS total, count(*) FILTER (WHERE time IS NULL) AS untimed, count(*) FILTER (WHERE time<? OR time>?) AS outside FROM timeline_items WHERE session_id=? AND (${filters.messages})`).get(session.created, end, session.id)!;
-  // Lazy per-session read, bounded by the saved timeline's import limit. Fetch
-  // lightweight summaries, not message bodies, so every timed message gets a dot.
+  // Lazy per-session read of lightweight summaries, never message bodies, so
+  // every timed saved message gets a dot independently of payload size.
   const rows = db.prepare(`SELECT ${summaryColumns} FROM timeline_items WHERE session_id=? AND (${filters.messages}) AND time>=? AND time<=? ORDER BY time DESC,ordinal DESC`).all(session.id, session.created, end);
   const commits = commitMarkers(db, session);
   return { sessionID: session.id, ...coverage(db, session), commits: session.commits, items: [...rows.reverse().map(eventSummary), ...commits].sort((a, b) => a.time! - b.time! || a.ordinal - b.ordinal), total: Number(totals.total), untimed: Number(totals.untimed), outsideLifetime: Number(totals.outside), limited: Number(totals.total) - Number(totals.untimed) - Number(totals.outside) > rows.length || commits.length === 2000 };
@@ -95,6 +92,13 @@ export function readEvents(db: DatabaseSync, session: Session, options: { cursor
   const previousItem = selected ? db.prepare(`SELECT id FROM timeline_items WHERE session_id=? AND ordinal<? AND (${where}) ORDER BY ordinal DESC LIMIT 1`).get(session.id, selected.ordinal)?.id : undefined;
   const nextItem = selected ? db.prepare(`SELECT id FROM timeline_items WHERE session_id=? AND ordinal>? AND (${where}) ORDER BY ordinal LIMIT 1`).get(session.id, selected.ordinal)?.id : undefined;
   const cursor = (position: number) => Buffer.from(JSON.stringify({ revision: state.revision, filter, offset: position })).toString('base64url');
+  if (selected) {
+    selected = { ...selected };
+    for (const key of ['text', 'input', 'output'] as const) {
+      const value = selected[key], limit = key === 'input' ? 32_000 : 64_000;
+      if (value && value.length > limit) { selected[key] = value.slice(0, limit); selected.previewTruncated = true; }
+    }
+  }
   return { sessionID: session.id, ...state, items, total, offset, selected, related: related.slice(0, 20), relatedPartial: related.length > 20, previousItem: previousItem ? String(previousItem) : undefined, nextItem: nextItem ? String(nextItem) : undefined,
     nextCursor: offset + size < total ? cursor(offset + size) : null, previousCursor: offset > 0 ? cursor(Math.max(0, offset - size)) : null };
 }

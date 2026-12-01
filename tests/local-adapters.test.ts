@@ -167,7 +167,7 @@ test('local history snapshots reject changed cursors, symlinks, oversized files 
   await assert.rejects(qwenAdapter.read(candidate, first.cursor), /changed/);
   await assert.rejects(qwenAdapter.read(candidate, 'NaN'), /cursor/);
   const linked = join(root, 'projects/project/chats/linked.jsonl'); await symlink(path, linked);
-  const oversized = await put(root, 'projects/project/chats/large.jsonl', '', true); await truncate(oversized, 32_000_001);
+  const oversized = await put(root, 'projects/project/chats/large.jsonl', '', true); await truncate(oversized, 512_000_001);
   await put(root, 'projects/project/chats/unknown.jsonl', lines([{ type: 'unknown' }]), true);
   const discovery = await qwenAdapter.discover(); assert.equal(discovery.sessions.length, 1); assert.ok(discovery.warnings.length);
   const store = new SessionGraphStore(':memory:');

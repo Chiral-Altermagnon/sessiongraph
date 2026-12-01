@@ -212,7 +212,7 @@ test('oversized SQLite content preserves saved history rather than becoming an e
     const importer = new Importer(store, [adapter]); importer.start([adapter.id]); await importer.settled();
     assert.equal(importer.status.imported, 1);
     const saved = store.getSession('hermes:native')!;
-    db.prepare('UPDATE messages SET content=?').run('🌌'.repeat(8_000_001));
+    db.exec('UPDATE messages SET content=zeroblob(64000001)');
     importer.start(); await importer.settled();
     assert.ok(importer.status.errors.some(e => e.includes('oversized')));
     assert.equal(store.getSession('hermes:native')!.coverage!.importedAt, saved.coverage!.importedAt);
@@ -226,11 +226,11 @@ test('nested SQLite queries share a bounded per-session read budget', async () =
   db.close();
   let reads = 0;
   const adapter = sqliteHistoryAdapter({ id: 'fixture', name: 'Fixture', paths: async () => [path], table: 'sessions', key: 'id', fields: ['id'], parse(copy) {
-    for (let i = 0; i < 4; i++) { rows(copy, 'chunks', ['content'], ['id', 1]); reads++; }
+    for (let i = 0; i < 31; i++) { rows(copy, 'chunks', ['content'], ['id', 1]); reads++; }
     throw new Error('Session budget did not stop nested reads.');
   } });
   const found = await adapter.discover();
-  assert.equal(reads, 3); assert.deepEqual(found.blocked, ['fixture:native']);
+  assert.equal(reads, 30); assert.deepEqual(found.blocked, ['fixture:native']);
   assert.equal(found.sessions.length, 0);
 }));
 
@@ -500,4 +500,3 @@ test('MiniMax reads default, legacy, and profile data directories once each', as
     await rm(home, { recursive: true, force: true });
   }
 });
-

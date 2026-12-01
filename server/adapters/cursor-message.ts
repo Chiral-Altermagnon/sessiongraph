@@ -63,7 +63,7 @@ export function cursorMessage(raw: any, fallbackID: string): ImportedMessage | u
   const msg = blankMessage(native || fallbackID, time, role);
   msg.metadata = messageMetadata(body);
   if (role === 'assistant') msg.usage = messageUsage(body);
-  msg.events = role === 'tool' ? [eventFor(msg, 'result', 'tool_result', body.name || 'Tool result', '', { callID: body.tool_call_id, output: eventText(content, 64_000), status: 'unknown' })]
+  msg.events = role === 'tool' ? [eventFor(msg, 'result', 'tool_result', body.name || 'Tool result', '', { callID: body.tool_call_id, output: eventText(content), status: 'unknown' })]
     : role === 'user' ? userBlockEvents(msg, content, cursorUserText) : blockEvents(msg, content);
   const kind = role === 'user' ? 'You' : role === 'assistant' ? 'Assistant' : 'Tool';
   const text = (value: unknown) => addText(msg, role === 'user' && typeof value === 'string' ? cursorUserText(value) : value, kind);

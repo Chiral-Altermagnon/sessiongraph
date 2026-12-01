@@ -15,9 +15,10 @@ import { hasTable, withLargeSqliteSnapshot } from './sqlite-snapshot';
 import { object, text, time, type Raw } from './local-files';
 import { openCodeV1Message } from './opencode-v1';
 import { iterate } from '../sqlite';
+import { HISTORY_RECORD_BYTES, HISTORY_SNAPSHOT_BYTES } from '../history-limits';
 
 export function openCodeMessage(raw: RawMessage, sessionID: string): ImportedMessage {
-  const content = extractContent([raw]), detail = summarizeMessages(sessionID, [raw], null);
+  const content = extractContent([raw], true), detail = summarizeMessages(sessionID, [raw], null);
   const message: ImportedMessage = { id: raw.id, time: raw.time?.created || 0, role: raw.type === 'user' ? 'user' : raw.type === 'assistant' ? 'assistant' : 'system',
     fragments: content.fragments, files: detail.files, tools: detail.tools.map(tool => tool.name), snapshots: detail.snapshotSteps, partial: content.truncated };
   message.metadata = messageMetadata({ ...raw, stopReason: raw.finish });
@@ -28,7 +29,7 @@ export function openCodeMessage(raw: RawMessage, sessionID: string): ImportedMes
 }
 
 const PAGE = 60;
-const MAX_JSON = 4_000_000;
+const MAX_JSON = HISTORY_RECORD_BYTES;
 type Schema = { version: '1' | '2'; session: string; message: string; part?: string };
 const sessionFields = ['id', 'project_id', 'parent_id', 'fork_session_id', 'directory', 'title', 'time_created', 'time_updated', 'time_archived',
   'model', 'agent', 'cost', 'tokens_input', 'tokens_output', 'tokens_reasoning', 'tokens_cache_read', 'tokens_cache_write', 'idle_outcome'];
@@ -86,7 +87,7 @@ function discoverDatabase(db: DatabaseSync, path: string, snapshot: string) {
   const sessions = new Map<string, Candidate>(), projects = new Map<string, Project>(), errors: string[] = [];
   const seen = new Set<string>();
   if (hasTable(db, 'project')) {
-    for (const row of rows(db, 'project', ['id', 'name', 'worktree', 'sandboxes'], undefined, 'id', 20_000)) {
+    for (const row of rows(db, 'project', ['id', 'name', 'worktree', 'sandboxes'], undefined, 'id')) {
       try {
         const p = project('opencode', text(row.worktree)), sandboxes = optionalJSON(row.sandboxes);
         p.id = identity('opencode', text(row.id)); p.name = text(row.name) || p.name;
@@ -98,7 +99,7 @@ function discoverDatabase(db: DatabaseSync, path: string, snapshot: string) {
   // A migrated V2 row wins over the retained V1 row with the same native identity.
   for (const schema of schemas(db)) {
     const revisions = historyRevisions(db, schema);
-    for (const row of rows(db, schema.session, sessionFields, undefined, 'id', 20_000)) {
+    for (const row of rows(db, schema.session, sessionFields, undefined, 'id')) {
       const nativeID = text(row.id), id = identity('opencode', nativeID);
       if (seen.has(id)) continue;
       seen.add(id);
@@ -146,9 +147,9 @@ function discoverDatabase(db: DatabaseSync, path: string, snapshot: string) {
 function payloadRows(db: DatabaseSync, query: string, values: (string | number)[], budget: { bytes: number; records: number }): Raw[] {
   const result: Raw[] = [];
   for (const row of iterate(db, query, ...values)) {
-    if (typeof row.data !== 'string') throw new Error('OpenCode history contains a missing or oversized JSON field (4 MB limit).');
+    if (typeof row.data !== 'string') throw new Error('OpenCode history contains a missing or oversized JSON field (64 MB safety limit).');
     budget.bytes += Buffer.byteLength(row.data); budget.records++;
-    if (budget.bytes > 32_000_000 || budget.records > 50_000) throw new Error('OpenCode history page exceeds the 32 MB / 50,000-record limit.');
+    if (budget.bytes > HISTORY_SNAPSHOT_BYTES) throw new Error('OpenCode history page exceeds the 512 MB safety limit.');
     result.push(row);
   }
   return result;
@@ -175,7 +176,7 @@ export const opencodeAdapter: SessionAdapter = {
     return { sessions: [...sessions.values()], projects: [...projects.values()], warnings: [], errors: [...new Set(errors)] };
   },
   async read(candidate, cursor) {
-    if (cursor && !/^[1-9]\d{0,5}$/.test(cursor)) throw new Error('Invalid OpenCode history cursor.');
+    if (cursor && (!/^[1-9]\d*$/.test(cursor) || !Number.isSafeInteger(Number(cursor)))) throw new Error('Invalid OpenCode history cursor.');
     const offset = Number(cursor || 0);
     return withLargeSqliteSnapshot(candidate.locator.path, db => {
       const schema = schemas(db).find(value => value.version === candidate.locator.version);

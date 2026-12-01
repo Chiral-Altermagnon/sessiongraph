@@ -17,8 +17,8 @@ export const COMMIT_SCHEMA = `CREATE TABLE IF NOT EXISTS session_commits (
 const supported = new Set(['opencode', 't3-code', 'codex', 'claude-code']);
 export const pendingCommits = (): CommitIndex => ({ version: 0, state: 'pending', count: null, note: 'Refresh sources to index recorded commit operations.' });
 
-/** Called inside the snapshot replacement transaction, after bounded events have
- * been saved. Evidence can never point at a payload discarded by import limits. */
+/** Called inside the snapshot replacement transaction, after full events have
+ * been saved. Evidence always points at an event in the same atomic snapshot. */
 export function writeCommits(db: DatabaseSync, session: Session): CommitIndex {
   db.prepare('DELETE FROM session_commits WHERE session_id=?').run(session.id);
   const base = { version: COMMIT_EXTRACTOR_VERSION, indexedAt: Date.now() };

@@ -12,6 +12,52 @@ import { claudeMessages } from '../server/adapters/claude';
 import { contentVersion, type CachedContent } from '../src/search/persistence';
 import type { Candidate, SessionAdapter } from '../server/adapters/types';
 
+test('import progress uses the current source’s deduplicated total and counts failed sessions as processed', { timeout: 5000 }, async () => {
+  const store = new SessionGraphStore(':memory:');
+  function gate() {
+    let resolve!: () => void;
+    const promise = new Promise<void>(done => { resolve = done; });
+    return { promise, resolve };
+  }
+  const discovery = gate(), firstRead = gate(), lastRead = gate(), nextSource = gate();
+  const candidate = (id: string): Candidate => ({ session: blankSession('test', id), revision: '1', locator: {} });
+  const adapter: SessionAdapter = {
+    id: 'test', name: 'Test', description: '', capabilities: { history: true, forks: false, children: false, files: false },
+    async detect() { return true; },
+    async discover() {
+      await discovery.promise;
+      return { sessions: [candidate('first'), candidate('first'), candidate('last')], projects: [], warnings: [] };
+    },
+    async read(entry) {
+      if (entry.session.id === 'test:first') throw new Error('Unreadable history');
+      firstRead.resolve();
+      await lastRead.promise;
+      return { messages: [blankMessage('m', 1, 'user')] };
+    },
+  };
+  const second: SessionAdapter = { ...adapter, id: 'second', async discover() {
+    nextSource.resolve();
+    return { sessions: [], projects: [], warnings: [] };
+  } };
+  const importer = new Importer(store, [adapter, second]);
+  try {
+    assert.deepEqual(importer.start(['test', 'second']).progress, { sourceNumber: 1, sourceCount: 2, processed: 0 });
+    discovery.resolve();
+    await firstRead.promise;
+    assert.deepEqual(importer.status.progress, { sourceNumber: 1, sourceCount: 2, processed: 1, total: 2 });
+    lastRead.resolve();
+    await nextSource.promise;
+    assert.deepEqual(importer.status.progress, { sourceNumber: 2, sourceCount: 2, processed: 0 });
+    await importer.settled();
+    assert.equal(importer.status.progress, undefined);
+    assert.equal(importer.status.imported, 1);
+    assert.equal(importer.status.failed, 1);
+  } finally {
+    discovery.resolve(); lastRead.resolve();
+    await importer.settled(); store.close();
+  }
+});
+
 test('SQLite imports deduplicate native identities and messages; changed history replaces atomically and survives reopening', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'sessiongraph-store-')), path = join(directory, 'sessiongraph.sqlite');
   let store = new SessionGraphStore(path), readCount = 0, revision = 'v1', fail = false;
@@ -129,7 +175,7 @@ test('refresh retries previously capped snapshots and accepts a session past the
     async read(_candidate, cursor) {
       reads++;
       const page = Number(cursor || 0) + 1;
-      return { messages: [{ ...blankMessage(String(page), page, 'user'), events: [] }], cursor: page < 2001 ? String(page) : undefined };
+      return { messages: [{ ...blankMessage(String(page), page, 'user'), events: [] }], cursor: page < 3001 ? String(page) : undefined };
     },
   };
   try {
@@ -139,18 +185,18 @@ test('refresh retries previously capped snapshots and accepts a session past the
     store.commitsCurrent = () => true;
     const importer = new Importer(store, [adapter]);
     importer.sync(['test']); await importer.settled();
-    assert.equal(reads, 2001);
+    assert.equal(reads, 3001);
     assert.equal(importer.status.imported, 1);
     assert.equal(store.getSession(candidate.session.id)?.coverage?.history, 'complete');
-    assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM messages').get()?.count, 2001);
+    assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM messages').get()?.count, 3001);
     importer.sync(['test']); await importer.settled();
-    assert.equal(reads, 2001);
+    assert.equal(reads, 3001);
     assert.equal(importer.status.unchanged, 1);
     store.db.prepare('UPDATE timeline_coverage SET note=? WHERE session_id=?')
       .run('Event history limited to 200,000 items / 32 MB per session.', candidate.session.id);
     importer.sync(['test']); await importer.settled();
     assert.equal(importer.status.imported, 1);
-    assert.equal(reads, 4002);
+    assert.equal(reads, 6002);
   } finally { store.close(); }
 });
 
@@ -210,13 +256,14 @@ test('Codex desktop scaffolding is excluded from human prompts and titles withou
   assert.equal(longContext.events![0].text, 'Actual prompt', 'context stripping happens before event payload limits');
 });
 
-test('JSONL skips an oversized record without returning a repeated cursor or losing the next line', async () => {
+test('JSONL preserves records above the old 2 MB cap across small byte pages', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sessiongraph-long-jsonl-')), path = join(dir, 'history.jsonl');
   try {
     await writeFile(path, JSON.stringify({ text: 'x'.repeat(2_500_000) }) + '\n' + JSON.stringify({ id: 'after' }) + '\n');
     let cursor: number | undefined, partial = false; const rows: unknown[] = [];
     do { const page = await readJSONL(path, cursor, 100_000, 10); assert.notEqual(page.cursor, cursor === undefined ? 0 : cursor); rows.push(...page.rows.map((r) => r.value)); partial ||= page.partial; cursor = page.cursor; } while (cursor !== undefined);
-    assert.equal(partial, true); assert.deepEqual(rows, [{ id: 'after' }]);
+    assert.equal(partial, false);
+    assert.deepEqual(rows, [{ text: 'x'.repeat(2_500_000) }, { id: 'after' }]);
   } finally { await rm(dir, { recursive: true }); }
 });
 

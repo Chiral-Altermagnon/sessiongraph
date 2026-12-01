@@ -1,11 +1,11 @@
 import { api } from './opencode';
 import type { ContentPage, Fragment } from '../src/search/types';
 
-// Bound tool output before it enters either cache or the browser's search index.
+// Search previews are bounded; ingestion explicitly requests fullHistory.
 // Message extraction follows opencode-search's user/assistant/tool/file fields.
-export function extractContent(messages: unknown[]): Pick<ContentPage, 'fragments' | 'truncated'> {
+export function extractContent(messages: unknown[], fullHistory = false): Pick<ContentPage, 'fragments' | 'truncated'> {
   const fragments: Fragment[] = [];
-  let remaining = 64_000;
+  let remaining = fullHistory ? Infinity : 64_000;
   let truncated = false;
   for (const raw of messages) {
     if (!raw || typeof raw !== 'object') continue;
@@ -15,7 +15,7 @@ export function extractContent(messages: unknown[]): Pick<ContentPage, 'fragment
     const add = (value: unknown, kind: Fragment['kind']) => {
       if (typeof value !== 'string' || !value.trim() || value.startsWith('data:') || seen.has(value)) return;
       seen.add(value);
-      const size = Math.min(8_000, remaining);
+      const size = Math.min(fullHistory ? Infinity : 8_000, remaining);
       if (value.length > size) truncated = true;
       if (size <= 0) return;
       const text = value.slice(0, size);
@@ -23,9 +23,9 @@ export function extractContent(messages: unknown[]): Pick<ContentPage, 'fragment
       fragments.push({ text, kind, time });
     };
     const strings = (value: unknown, depth = 0) => {
-      if (depth > 5 || remaining <= 0) { if (value != null) truncated = true; return; }
+      if (depth > (fullHistory ? 100 : 5) || remaining <= 0) { if (value != null) truncated = true; return; }
       if (typeof value === 'string') { add(value, 'Tool'); return; }
-      if (Array.isArray(value)) { if (value.length > 100) truncated = true; value.slice(0, 100).forEach((part) => strings(part, depth + 1)); return; }
+      if (Array.isArray(value)) { if (!fullHistory && value.length > 100) truncated = true; value.slice(0, fullHistory ? undefined : 100).forEach((part) => strings(part, depth + 1)); return; }
       if (!value || typeof value !== 'object') return;
       for (const [key, field] of Object.entries(value)) {
         if (/base64|image|binary|credential|token|secret|password/i.test(key)) continue;
