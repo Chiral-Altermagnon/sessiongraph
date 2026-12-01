@@ -20,7 +20,7 @@ import { makeGraph } from '@sessiongraph/core/layout';
 import { shareGraph } from '../src/share-graph';
 import { contentVersion } from '../src/search/persistence';
 
-// Native schemas: docs/import-coverage.md, "Recorded usage and metadata audit".
+// Native schemas: docs/import-coverage.md, "Format references".
 const at = Date.parse('2026-11-01T12:00:00Z'), iso = new Date(at).toISOString();
 const lines = (...rows: unknown[]) => rows.map(row => JSON.stringify(row)).join('\n') + '\n';
 const apiUsage = { input_tokens: 50, output_tokens: 20, cache_read_input_tokens: 100, cache_creation_input_tokens: 10 };

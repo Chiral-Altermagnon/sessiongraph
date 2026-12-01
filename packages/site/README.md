@@ -60,17 +60,13 @@ Set these only in the hosting provider's server-side environment settings:
 
 Never use a `VITE_` prefix for these values. Infrastructure provisioning, IAM policies, account/project identifiers, credentials, and deployment runbooks are managed outside this public repository. The Prisma schema and migrations here describe the application's data model only.
 
-The schema uses DSQL-compatible UUIDs and application-managed relationships. Mutating transactions retry optimistic concurrency conflicts. Migrations require a separate administrative connection; the runtime role only needs application-schema CRUD access. Index builds must finish before serving traffic. Expired logins, device grants, invitations, and rate-limit records are removed in bounded daily batches.
+Migrations require a separate administrative connection; the runtime role only needs application-schema CRUD access. Wait for index builds before serving traffic. The [Prisma schema and migrations](prisma/) define the data model.
 
-## Public-page performance
+## Deployment
 
-`/explore` is rendered by the API using Vite's compiled HTML template. The first twelve cards, search form, sort selection, and pagination link are usable without JavaScript. The small client script enhances search and sorting, cancels superseded requests, and appends later pages. The gallery never loads Three.js. Profile pages download their interactive renderer concurrently with their graph snapshot.
+Use root directory `packages/site`, Node.js 24, and access to workspace sources outside the root directory. Build, routing, and cache configuration live in [vercel.json](vercel.json) and the [server](server/). Merging to `main` also triggers the repository's [desktop/npm release workflow](../../docs/releases.md).
 
-Publishing computes counts and a bounded SVG thumbnail once and stores them in `PublicationPreview`, atomically with the graph. Gallery queries read scalar metadata, apply username substring search and a global sort, then paginate. Unknown/hidden token totals remain null and sort last. Thumbnails read the stored SVG without decompressing or laying out the graph.
-
-Public HTML, JSON, and SVG responses are cached on Vercel for five minutes and tagged by gallery/profile. Browsers must revalidate; intermediary CDNs are not allowed to cache these snapshots. Publish, unpublish, and GitHub username changes await the foreground tag-eviction request. No stale-while-revalidate grace period is configured, but Vercel's asynchronous edge propagation can briefly serve the previous response after a successful mutation; the purge acknowledgement is not a global consistency barrier. Errors and authenticated account data remain uncached. Cache tags and their actual regional eviction must be verified in a deployment.
-
-Page-route failures return a minimal branded HTML response with the correct error status and a recovery link, independent of the database and compiled page template. API failures remain JSON. Missing/stale previews or an unavailable preview table fall back to current publication links with unknown statistics omitted; these responses are not cached. Unknown counts sort last. Thumbnails fall back to an inert placeholder only after confirming the graph is still published. A failed interactive renderer leaves a profile's summary and static thumbnail available.
+Verify database readiness, the real GitHub callback, desktop approval, public cache eviction, and unpublish behavior in the deployment environment. Cache eviction acknowledgement is not a global consistency barrier; edge propagation can briefly expose an older response.
 
 ### Existing-publication migration
 
@@ -81,24 +77,18 @@ pnpm --filter sessiongraph-site generate
 pnpm --filter sessiongraph-site db:backfill-publications
 ```
 
-Run the command in the existing server-side database environment. It uses bounded batches, preserves original publication timestamps, and does not overwrite newer derived records. Quiesce publication writes during the cutover, or repeat the backfill after old application instances drain. Reads tolerate incomplete derived data, but uploads still require the preview table so each acknowledged upload has matching statistics and a thumbnail saved atomically. The local `dev:setup` command also applies this additive migration and backfills existing public snapshots.
+Run the command in the existing server-side database environment. Quiesce publication writes during the cutover, or repeat the backfill after old application instances drain. Uploads require the preview table. Local `dev:setup` also applies this migration and backfills existing snapshots.
 
 The build moves the compiled Explore template into `dist-api/explore.html`, which is explicitly included in the Function bundle. Do not restore a public `dist/explore.html` that could shadow the dynamic route.
 
-### Verification and measurements
+## Verification and measurements
 
 ```sh
 TEST_DATABASE_URL=postgresql://sessiongraph@127.0.0.1:55439/sessiongraph_test \
   pnpm --filter sessiongraph-site test:browser
 ```
 
-This rebuilds only the dedicated test database and uses synthetic publications. Set `PERF_BASELINE=547db1f` to compare the previous API on the same fixture. Results and screenshots stay under ignored `tmp/performance/public/`. See [performance measurements](../../docs/performance.md#public-pages).
-
-## Deployment hold
-
-This feature is PR-only until explicitly approved. Preview deployments are paused in the hosting project, and `vercel.json` also disables Git deployments for `feat/public-profiles`. Merging to `main` triggers website deployment and the repository's desktop/npm release workflow; see [release behavior](../../docs/releases.md).
-
-Before an approved rollout, configure the project for the build in `vercel.json`, root directory `packages/site`, Node.js 24, and access to sources outside the root directory. Set the maintenance secret, verify database readiness, then exercise the real GitHub callback and desktop approval flow. These end-to-end production checks cannot be completed while deployment is held.
+This rebuilds only the dedicated test database and uses synthetic publications. Results and screenshots stay under ignored `tmp/performance/public/`. See [performance checks](../../docs/performance.md#public-pages) for baseline comparisons and measurement caveats.
 
 ## Data and assets
 

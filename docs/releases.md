@@ -1,50 +1,40 @@
 # Releases
 
-Every push to `main` runs `.github/workflows/release.yml`:
+**Every push to `main` publishes a release.** Pull requests run checks without
+publishing. The [release workflow](../.github/workflows/release.yml) defines the
+build matrix, bundled runtimes, signing, assets, and npm publication.
 
-1. Typecheck and test.
-2. Select the next patch version (starting at `package.json`'s version).
-3. Build macOS ARM64/Intel, Windows x64, and Linux x64/ARM64 in parallel.
-4. Validate every signed updater format, then create `v<version>`, a GitHub release, native installers, `latest.json`, demo video, npm tarballs, and SHA-256 checksums.
-5. Publish all native packages, then `sessiongraph`, to npm with **public** access.
-
-The unscoped `sessiongraph` launcher and `sessiongraph-app-*` platform packages are configured for public publication.
-
-The npm launcher requires Node.js 22.15.0+ and exposes `sessiongraph` and `ssg`.
-CI checks the local app on Node.js 22.15.0, current 22, and 24. Native release
-builds continue to bundle Node.js 24; installer users need no separate Node installation.
-Desktop bundles include the CLI
-and install per-user commands and PATH registration on first launch. CLI payloads
-and runtimes are versioned outside the app bundle for portable AppImage support.
-Debug builds skip registration.
-Each native build host tests npm aliases and desktop CLI setup before packaging.
-
-## Desktop updates
-
-`tauri.release.conf.json` enables updater archives. `collect-release.mjs` signs macOS app archives, Windows installers, and Linux AppImage/DEB/RPM with the exact release version. `updater-manifest.mjs` rejects incomplete or stale signatures and maps both architecture and installed package format. URLs in the manifest are pinned to the release tag; installer filenames stay stable for README `/latest/download/` links. Runtime verification is enforced by the official Tauri updater with `requireSignedVersion`.
-
-The desktop app automatically downloads and verifies new releases without a
-download click. A verified package exposes one **Update** action that installs
-and restarts; neither installation nor restart runs in the background. Later
-checks can replace a staged package with a newer release, never an older one.
-Failed downloads retry verification, failed installs reuse the verified download,
-and failed restarts retry only the restart.
+Release outputs include native installers, signed desktop updates, the public
+`sessiongraph` launcher and `sessiongraph-app-*` npm packages, and checksums.
+The launcher requires Node.js 22.15.0+; native installers bundle their runtime.
+See [CLI installation](cli.md#install) for desktop command/PATH setup.
 
 ## Versions and retries
 
-Release jobs are serialized. A new commit receives the next patch after the newest stable `v*` tag, or a higher version from `package.json`. The build stamps the same version into npm, Cargo, and Tauri without making a bot commit.
+- Routine changes need no version bump. CI derives the next patch from stable
+  tags, respects a higher `package.json` version, and stamps npm, Cargo, and Tauri
+  versions during the build.
+- Rerunning a tagged commit reuses its version. Published npm packages can only
+  be skipped when they are public and identify that same commit.
+- Never force-move release tags; npm versions cannot be overwritten.
+- Retry through **Actions → Release → Run workflow** on `main`. GitHub assets
+  can be replaced on a rerun.
 
-Rerunning a tagged commit reuses its version. Already-published packages are skipped only if they are public and identify that same commit. GitHub assets can be replaced on a rerun. Never force-move release tags; npm versions cannot be overwritten.
+## Desktop updates
 
-Use **Actions → Release → Run workflow** on `main` to retry manually. Pull requests run checks without publishing.
+Updates must be signed for the exact release version and installed package format.
+The app downloads and verifies updates automatically; **Update** installs and
+restarts only after a user click. Downloads and failed installs/restarts can be retried.
 
-## Platforms
+Updater configuration lives in [tauri.release.conf.json](../src-tauri/tauri.release.conf.json)
+and the [release scripts](../scripts/). Check these and the workflow before changing
+release behavior.
 
-| Target | Installers | Build host |
-| --- | --- | --- |
-| macOS ARM64 / x64 | `.dmg` | macOS 15 ARM / Intel |
-| Windows x64 | NSIS `.exe`, `.msi` | Windows Server 2022 |
-| Linux x64 | `.deb`, `.rpm`, `.AppImage` | Ubuntu 22.04 |
-| Linux ARM64 | `.deb`, `.rpm`, `.AppImage` | Ubuntu 24.04 ARM |
+## Platform limitations
 
-macOS bundles are ad-hoc signed, including the bundled runtime; Developer ID signing/notarization and Windows signing are not configured yet. Linux compatibility follows the build host's glibc and WebKit requirements.
+Downloads support macOS ARM64/Intel, Windows x64, and Linux x64/ARM64. See the
+[download links](../README.md#install) for installer formats.
+
+macOS bundles are ad-hoc signed, not Developer ID signed or notarized. Windows
+signing is not configured. Linux compatibility depends on the build host's glibc
+and WebKit requirements; consult the workflow for current build hosts.
