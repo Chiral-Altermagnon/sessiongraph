@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { opencodeAdapter, openCodeDatabases } from '../server/adapters/opencode';
@@ -54,6 +54,22 @@ async function importAll(adapter: SessionAdapter) {
   importer.start(['opencode']); await importer.settled();
   return { store, importer };
 }
+
+test('OpenCode imports a sparse database larger than 8 GB without changing the original', { skip: process.platform !== 'darwin' }, async () => fixture(async (_root, path, db, adapter) => {
+  schema(db, 2); session(db, 2);
+  message(db, 2, 'large-store', { type: 'user', text: 'History from a large source' });
+  db.close();
+  await truncate(path, 8_000_003_072);
+  const before = await stat(path);
+  const { store, importer } = await importAll(adapter);
+  try {
+    assert.deepEqual(importer.status.errors, []);
+    assert.equal(importer.status.imported, 1);
+    assert.equal(store.messages('opencode:ses_test').messages[0].fragments[0].text, 'History from a large source');
+    const after = await stat(path);
+    assert.deepEqual([after.size, after.mtimeMs, after.ctimeMs], [before.size, before.mtimeMs, before.ctimeMs]);
+  } finally { store.close(); }
+}));
 
 test('OpenCode V1 imports SQLite history through private snapshots without network access', async () => fixture(async (_root, path, db, adapter) => {
   schema(db, 1); session(db, 1, 'ses_parent'); session(db, 1, 'ses_test', { parent: 'ses_parent' });

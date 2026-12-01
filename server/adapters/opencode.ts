@@ -11,7 +11,7 @@ import { messageMetadata, openCodeUsage, sessionUsage } from '../usage';
 import { dataPath } from './harness-paths';
 import { sourcePath } from '../source-paths';
 import { columns, optionalJSON, rows, sqliteJSON } from './sqlite-histories';
-import { hasTable, sqliteRevision, withSqliteSnapshot } from './sqlite-snapshot';
+import { hasTable, withLargeSqliteSnapshot } from './sqlite-snapshot';
 import { object, text, time, type Raw } from './local-files';
 import { openCodeV1Message } from './opencode-v1';
 import { iterate } from '../sqlite';
@@ -162,8 +162,7 @@ export const opencodeAdapter: SessionAdapter = {
     const sessions = new Map<string, Candidate>(), projects = new Map<string, ReturnType<typeof project>>(), errors: string[] = [];
     for (const path of await openCodeDatabases()) {
       try {
-        const snapshot = sqliteRevision(path);
-        const found = withSqliteSnapshot(path, db => discoverDatabase(db, path, snapshot), snapshot);
+        const found = await withLargeSqliteSnapshot(path, (db, snapshot) => discoverDatabase(db, path, snapshot));
         for (const candidate of found.sessions) {
           const previous = sessions.get(candidate.session.id);
           if (!previous || candidate.locator.version > previous.locator.version ||
@@ -178,7 +177,7 @@ export const opencodeAdapter: SessionAdapter = {
   async read(candidate, cursor) {
     if (cursor && !/^[1-9]\d{0,5}$/.test(cursor)) throw new Error('Invalid OpenCode history cursor.');
     const offset = Number(cursor || 0);
-    return withSqliteSnapshot(candidate.locator.path, db => {
+    return withLargeSqliteSnapshot(candidate.locator.path, db => {
       const schema = schemas(db).find(value => value.version === candidate.locator.version);
       if (!schema) throw new Error('OpenCode history schema changed.');
       const budget = { bytes: 0, records: 0 };
@@ -202,6 +201,6 @@ export const opencodeAdapter: SessionAdapter = {
         return message;
       });
       return { messages, cursor: page.length > PAGE ? String(offset + PAGE) : undefined };
-    }, candidate.locator.snapshot, true);
+    }, candidate.locator.snapshot);
   },
 };

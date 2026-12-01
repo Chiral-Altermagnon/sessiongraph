@@ -2,12 +2,19 @@ import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, constants, copyFileSync, lstatSync, mkdtempSync, rmSync } from 'node:fs';
 import { copyFile, statfs } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { digest } from './common';
 
 // Opening a live WAL database read-only can still create or update its SHM.
 // Query a private copy instead. Keep only two copies, never a connection to the source.
 const copies = new Map<string, { revision: string; directory: string; db: DatabaseSync }>();
+const exec = promisify(execFile);
+const hasCopySpace = async (directory: string, size: number) => {
+  const { bavail, bsize } = await statfs(directory);
+  return bavail * bsize >= size + 512 * 1024 * 1024;
+};
 export class SqliteSnapshotChangedError extends Error {}
 export class SqliteSnapshotFileError extends Error {}
 const close = (path: string) => {
@@ -42,17 +49,13 @@ function openSnapshot(destination: string) {
   catch (error) { db.close(); throw error; }
 }
 
-/** T3 can have very large databases. Never fall back to a blocking bulk copy. */
+/** OpenCode and T3 can have very large databases. Never block on the bulk copy. */
 export async function withLargeSqliteSnapshot<T>(path: string, read: (db: DatabaseSync, revision: string) => T, expected?: string): Promise<T> {
   const retained = copies.get(path);
   if (expected && retained?.revision === expected) return read(retained.db, expected);
   const files = snapshotFiles(path, true), revision = fingerprint(path, files);
   if (expected && revision !== expected) throw new SqliteSnapshotChangedError('History database changed during import; import again.');
-  if (retained?.revision === revision) {
-    const result = read(retained.db, revision);
-    if (fingerprint(path, snapshotFiles(path, true)) !== revision) throw new SqliteSnapshotChangedError('History database changed during reading; import again.');
-    return result;
-  }
+  if (retained?.revision === revision) return read(retained.db, revision);
   close(path);
   while (copies.size >= 2) close(copies.keys().next().value!);
   const directory = mkdtempSync(join(tmpdir(), 'sessiongraph-history-'));
@@ -62,12 +65,15 @@ export async function withLargeSqliteSnapshot<T>(path: string, read: (db: Databa
     for (const [index, suffix] of ['', '-wal'].entries()) {
       const file = files[index];
       if (!file) continue;
-      try { await copyFile(path + suffix, destination + suffix, constants.COPYFILE_FICLONE_FORCE); }
+      const useMacCopy = process.platform === 'darwin' && await hasCopySpace(directory, file.size);
+      try {
+        // macOS cp requests a CoW clone, but may fall back to a full copy.
+        if (useMacCopy) await exec('/bin/cp', ['-c', resolve(path + suffix), destination + suffix]);
+        else await copyFile(path + suffix, destination + suffix, constants.COPYFILE_FICLONE_FORCE);
+      }
       catch (error) {
-        if (!['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EINVAL'].includes((error as NodeJS.ErrnoException).code || '')) throw error;
-        const { bavail, bsize } = await statfs(directory);
-        const reserve = 512 * 1024 * 1024;
-        if (bavail * bsize < file.size + reserve) throw new Error('Not enough free space for the T3 history snapshot. Free space on the temporary drive and retry.');
+        if (!useMacCopy && !['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EINVAL'].includes((error as NodeJS.ErrnoException).code || '')) throw error;
+        if (!await hasCopySpace(directory, file.size)) throw new Error('Not enough free space for the history snapshot. Free space on the temporary drive and retry.');
         await copyFile(path + suffix, destination + suffix);
       }
       chmodSync(destination + suffix, 0o600);
@@ -75,7 +81,8 @@ export async function withLargeSqliteSnapshot<T>(path: string, read: (db: Databa
     if (fingerprint(path, snapshotFiles(path, true)) !== revision) throw new SqliteSnapshotChangedError('History database changed while copying; import again.');
     db = openSnapshot(destination);
     const result = read(db, revision);
-    if (!expected && fingerprint(path, snapshotFiles(path, true)) !== revision) throw new SqliteSnapshotChangedError('History database changed during reading; import again.');
+    // Once verified, discovery and all history pages use this private copy
+    // even if the live database changes while we query the snapshot.
     close(path);
     while (copies.size >= 2) close(copies.keys().next().value!);
     copies.set(path, { revision, directory, db });
