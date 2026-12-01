@@ -55,7 +55,7 @@ test('computer-wide discovery resumes bounded slices, shares concurrent requests
   for (const handle of handles) await assert.rejects(async () => handle.read(), { code: 'ERR_DIR_CLOSED' });
 });
 
-test('time budgets pause directory enumeration and depth limits are disclosed', async t => {
+test('time budgets pause directory enumeration without capping discovery depth', async t => {
   const root = await fixture(t), current = join(root, 'alice', '.claude');
   await mkdir(join(current, 'projects'), { recursive: true });
   let clock = 0;
@@ -69,7 +69,7 @@ test('time budgets pause directory enumeration and depth limits are disclosed', 
   const scan = createClaudeLocationScanner({ roots: async () => [root], preferredHome: () => current, now: () => 0 });
   const found = await scan();
   assert.equal(found.pending, false);
-  assert.ok(found.warnings.some(w => w.includes('depth limit')));
+  assert.ok(found.homes.includes(dirname(deep)));
 });
 
 test('completed scans restart after five minutes even when sources are checked frequently', async t => {

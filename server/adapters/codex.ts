@@ -35,13 +35,13 @@ export function codexUserText(value: unknown): string {
 
 async function sessionNames() {
   const names = new Map<string, string>();
-  let cursor: number | undefined, count = 0;
+  let cursor: number | undefined;
   try {
     do {
       const page = await readJSONL(join(root(), 'session_index.jsonl'), cursor, 2_000_000, 1000);
       for (const { value } of page.rows) if (typeof value.id === 'string' && typeof value.thread_name === 'string' && value.thread_name.trim()) names.set(value.id, value.thread_name.trim().slice(0, 300));
-      cursor = page.cursor; count += page.rows.length;
-    } while (cursor !== undefined && count < 100_000);
+      cursor = page.cursor;
+    } while (cursor !== undefined);
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   return names;
 }

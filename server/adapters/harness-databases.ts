@@ -142,7 +142,7 @@ const zed: DatabaseHarness = {
     const h = sessionHistory({ ...r, title: r.summary || body.title, directory: Array.isArray(folders) && folders.length === 1 ? folders[0] : '', model: body.model?.model, provider: body.model?.provider }, messages, 'Message times unavailable.');
     const requests = body.request_token_usage;
     const values = Array.isArray(requests) ? requests : Object.values(object(requests));
-    const recorded = values.slice(0, 50_000).map(value => anthropicUsage(value)).filter(value => value !== undefined);
+    const recorded = values.map(value => anthropicUsage(value)).filter(value => value !== undefined);
     h.session!.usage = sessionUsage(anthropicUsage(body.cumulative_token_usage) ?? sumUsage(recorded), recorded.length < values.length && !body.cumulative_token_usage);
     return h;
   },
@@ -171,7 +171,7 @@ const crush: DatabaseHarness = {
       const stat = await lstat(registry); if (!stat.isFile() || stat.size > 2_000_000) throw new Error('Unsupported Crush registry.');
       const raw = JSON.parse(await readFile(registry, 'utf8'));
       const paths: string[] = [];
-      for (const p of Array.isArray(raw.projects) ? raw.projects.slice(0, 20_000) : []) {
+      for (const p of Array.isArray(raw.projects) ? raw.projects : []) {
         if (!isAbsolute(text(p.path)) || !text(p.data_dir)) continue;
         const path = join(isAbsolute(p.data_dir) ? p.data_dir : join(p.path, p.data_dir), 'crush.db');
         paths.push(path); crushDirectories.set(path, p.path);
@@ -197,12 +197,11 @@ const octofriend: DatabaseHarness = {
   table: 'trees', key: 'id', fields: ['id', 'name', 'cwd', 'updated_at'],
   parse(db, r) {
     const nodes = rows(db, 'tree_nodes', ['id', 'history_item_id', 'parent_id', 'created_at'], ['tree_id', r.id], 'id');
-    const messages: LocalHistory['messages'] = []; let bytes = 0;
+    const messages: LocalHistory['messages'] = [];
     for (const node of nodes) {
       const item = rows(db, 'history_items', ['llm_ir_id'], ['id', node.history_item_id], undefined, 1)[0];
       if (!item?.llm_ir_id) continue;
       const row = rows(db, 'llm_irs', ['json'], ['id', item.llm_ir_id], undefined, 1)[0];
-      bytes += text(row?.json).length; if (bytes > 32_000_000) throw new Error('Octofriend session exceeds the snapshot limit.');
       const payload = object(sqliteJSON(row?.json));
       if (payload.version !== 'octo-llm-ir/v1') throw new Error('Unsupported Octofriend IR version.');
       const ir = object(payload.ir), content = Array.isArray(ir.content) ? ir.content.map((p: Raw) => p.type === 'text' ? { type: 'text', text: p.content } : p) : ir.content;

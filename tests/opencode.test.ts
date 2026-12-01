@@ -82,6 +82,45 @@ test('large snapshots remain valid when the live source changes during discovery
   assert.equal(await withLargeSqliteSnapshot(path, copy => copy.prepare('SELECT title FROM session_v2').get()!.title), 'Changed while reading');
 }));
 
+test('OpenCode discovery imports more than twenty database files', async () => fixture(async (root, _path, db, adapter) => {
+  schema(db, 2); session(db, 2);
+  message(db, 2, 'first', { type: 'user', text: 'Primary history' });
+  for (let i = 1; i <= 20; i++) {
+    const extra = new DatabaseSync(join(root, `opencode-${i}.db`));
+    try {
+      schema(extra, 2); session(extra, 2, `session-${i}`);
+      message(extra, 2, 'first', { type: 'user', text: 'Additional history' }, [], `session-${i}`);
+    } finally { extra.close(); }
+  }
+  const { store, importer } = await importAll(adapter);
+  try {
+    assert.deepEqual(importer.status.errors, []);
+    assert.equal(importer.status.imported, 21);
+  } finally { store.close(); }
+}));
+
+test('OpenCode continues after a byte-targeted page without skipping messages', async () => fixture(async (_root, _path, db, adapter) => {
+  schema(db, 2); session(db, 2);
+  const text = 'x'.repeat(3_000_000);
+  for (let i = 1; i <= 4; i++) message(db, 2, `turn-${i}`, { type: 'user', text: `${i}:${text}` }, [], 'ses_test', i);
+  const [candidate] = (await adapter.discover()).sessions;
+  const first = await adapter.read(candidate);
+  assert.deepEqual(first.messages.map(message => message.id), ['turn-4', 'turn-3', 'turn-2']);
+  assert.equal(first.cursor, '3');
+  const last = await adapter.read(candidate, first.cursor);
+  assert.deepEqual(last.messages.map(message => message.id), ['turn-1']);
+  assert.equal(last.cursor, undefined);
+  const { store, importer } = await importAll(adapter);
+  try {
+    assert.deepEqual(importer.status.errors, []);
+    assert.equal(store.getSession(candidate.session.id)?.coverage?.history, 'complete');
+    const saved = store.db.prepare('SELECT id, data FROM messages WHERE session_id=? ORDER BY ordinal').all(candidate.session.id);
+    assert.deepEqual(saved.map(row => [row.id, JSON.parse(String(row.data)).fragments[0].text]),
+      [1, 2, 3, 4].map(i => [`turn-${i}`, `${i}:${text}`]));
+    assert.ok(store.messages(candidate.session.id).messages[0].fragments[0].text.length < text.length);
+  } finally { store.close(); }
+}));
+
 test('OpenCode V1 imports SQLite history through private snapshots without network access', async () => fixture(async (_root, path, db, adapter) => {
   schema(db, 1); session(db, 1, 'ses_parent'); session(db, 1, 'ses_test', { parent: 'ses_parent' });
   message(db, 1, 'user', { role: 'user', time: { created: at + 10 }, model: { modelID: 'v1-model', providerID: 'provider' }, agent: 'build' },

@@ -10,7 +10,7 @@ import { opencodeEvents } from './opencode-events';
 import { messageMetadata, openCodeUsage, sessionUsage } from '../usage';
 import { dataPath } from './harness-paths';
 import { sourcePath } from '../source-paths';
-import { columns, optionalJSON, rows, sqliteJSON } from './sqlite-histories';
+import { columns, historyRows, optionalJSON, sqliteJSON } from './sqlite-histories';
 import { hasTable, withLargeSqliteSnapshot } from './sqlite-snapshot';
 import { object, text, time, type Raw } from './local-files';
 import { openCodeV1Message } from './opencode-v1';
@@ -29,6 +29,7 @@ export function openCodeMessage(raw: RawMessage, sessionID: string): ImportedMes
 }
 
 const PAGE = 60;
+const PAGE_TARGET_BYTES = 8_000_000;
 const MAX_JSON = HISTORY_RECORD_BYTES;
 type Schema = { version: '1' | '2'; session: string; message: string; part?: string };
 const sessionFields = ['id', 'project_id', 'parent_id', 'fork_session_id', 'directory', 'title', 'time_created', 'time_updated', 'time_archived',
@@ -43,7 +44,6 @@ export async function openCodeDatabases(): Promise<string[]> {
     if (info.isFile()) return [root];
     if (!info.isDirectory()) return [];
     const files = (await readdir(root)).filter(name => /^opencode(?:[-.][\w.-]+)?\.db$/.test(name)).sort((a, b) => a === 'opencode.db' ? -1 : b === 'opencode.db' ? 1 : a.localeCompare(b));
-    if (files.length > 20) throw new Error('Too many OpenCode databases. Choose a database file with a source path override.');
     const paths: string[] = [];
     for (const file of files) { const path = join(root, file); if ((await lstat(path)).isFile()) paths.push(path); }
     return paths;
@@ -87,7 +87,7 @@ function discoverDatabase(db: DatabaseSync, path: string, snapshot: string) {
   const sessions = new Map<string, Candidate>(), projects = new Map<string, Project>(), errors: string[] = [];
   const seen = new Set<string>();
   if (hasTable(db, 'project')) {
-    for (const row of rows(db, 'project', ['id', 'name', 'worktree', 'sandboxes'], undefined, 'id')) {
+    for (const row of historyRows(db, 'project', ['id', 'name', 'worktree', 'sandboxes'], undefined, 'id')) {
       try {
         const p = project('opencode', text(row.worktree)), sandboxes = optionalJSON(row.sandboxes);
         p.id = identity('opencode', text(row.id)); p.name = text(row.name) || p.name;
@@ -99,7 +99,7 @@ function discoverDatabase(db: DatabaseSync, path: string, snapshot: string) {
   // A migrated V2 row wins over the retained V1 row with the same native identity.
   for (const schema of schemas(db)) {
     const revisions = historyRevisions(db, schema);
-    for (const row of rows(db, schema.session, sessionFields, undefined, 'id')) {
+    for (const row of historyRows(db, schema.session, sessionFields, undefined, 'id')) {
       const nativeID = text(row.id), id = identity('opencode', nativeID);
       if (seen.has(id)) continue;
       seen.add(id);
@@ -181,12 +181,15 @@ export const opencodeAdapter: SessionAdapter = {
     return withLargeSqliteSnapshot(candidate.locator.path, db => {
       const schema = schemas(db).find(value => value.version === candidate.locator.version);
       if (!schema) throw new Error('OpenCode history schema changed.');
-      const budget = { bytes: 0, records: 0 };
       const data = `CASE WHEN length(CAST(data AS BLOB))<=${MAX_JSON} THEN data END AS data`;
-      const page = payloadRows(db, `SELECT id, time_created, ${schema.version === '2' ? 'type' : 'NULL AS type'}, ${data}
-        FROM "${schema.message}" WHERE session_id=? ORDER BY ${schema.version === '2' ? 'seq DESC' : 'time_created DESC, id DESC'} LIMIT ${PAGE + 1} OFFSET ?`,
-      [candidate.session.nativeID!, offset], budget);
-      const messages = page.slice(0, PAGE).map(row => {
+      const messages: ImportedMessage[] = [];
+      let bytes = 0, more = false;
+      for (const row of iterate(db, `SELECT id, time_created, ${schema.version === '2' ? 'type' : 'NULL AS type'}, ${data}
+        FROM "${schema.message}" WHERE session_id=? ORDER BY ${schema.version === '2' ? 'seq DESC, id DESC' : 'time_created DESC, id DESC'} LIMIT ${PAGE + 1} OFFSET ?`,
+      candidate.session.nativeID!, offset)) {
+        if (messages.length >= PAGE || bytes >= PAGE_TARGET_BYTES) { more = true; break; }
+        if (typeof row.data !== 'string') throw new Error('OpenCode history contains a missing or oversized JSON field (64 MB safety limit).');
+        const budget = { bytes: Buffer.byteLength(row.data), records: 1 };
         const body = object(sqliteJSON(row.data));
         if (schema.version === '1' && !['user', 'assistant'].includes(body.role)) throw new Error('Unsupported OpenCode V1 message.');
         if (schema.version === '2' && !text(row.type)) throw new Error('Missing OpenCode message type.');
@@ -199,9 +202,10 @@ export const opencodeAdapter: SessionAdapter = {
           candidate.session.model = message.metadata?.model || candidate.session.model;
           candidate.session.provider = message.metadata?.provider || candidate.session.provider;
         }
-        return message;
-      });
-      return { messages, cursor: page.length > PAGE ? String(offset + PAGE) : undefined };
+        messages.push(message);
+        bytes += budget.bytes;
+      }
+      return { messages, cursor: more ? String(offset + messages.length) : undefined };
     }, candidate.locator.snapshot);
   },
 };

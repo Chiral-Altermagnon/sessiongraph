@@ -46,7 +46,7 @@ export function muxHistory(path: string, files: Map<string, string>): LocalHisto
   if (!messages.length) throw new Error('No readable Mux conversation.');
   const usagePath = join(dirname(path), 'session-usage.json');
   const usage = files.has(usagePath) ? object(json(files.get(usagePath)!)) : {};
-  const models = Object.values(object(usage.byModel)).slice(0, 50_000).map((value) => {
+  const models = Object.values(object(usage.byModel)).map((value) => {
     const row = object(value), buckets = [row.input, row.cached, row.cacheCreate, row.output, row.reasoning].map(object);
     return recordedUsage({ input: row.input?.tokens, output: row.output?.tokens, cacheRead: row.cached?.tokens, cacheWrite: row.cacheCreate?.tokens,
       reasoning: row.reasoning?.tokens, total: sumTokens(buckets.map(bucket => bucket.tokens)), inputIncludesCache: false, outputIncludesReasoning: false,

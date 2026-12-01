@@ -45,14 +45,14 @@ export function createClaudeLocationScanner(options: ScanOptions) {
   const now = options.now || Date.now, openDirectory = options.openDirectory || opendir;
   const excluded = new Set((options.excluded || []).map(p => resolve(p)));
   const homes = new Set<string>();
-  let queue: { path: string; depth: number; offset: number }[] = [], index = 0;
-  let visited = new Set<string>(), skipped = new Set<string>(), limited = false, initialized = false, finishedAt: number | undefined;
+  let queue: { path: string; offset: number }[] = [], index = 0;
+  let visited = new Set<string>(), skipped = new Set<string>(), initialized = false, finishedAt: number | undefined;
   let last: ClaudeLocations | undefined, lastAt = -Infinity, job: Promise<ClaudeLocations> | undefined;
   async function scan(): Promise<ClaudeLocations> {
     const started = now();
     if (!initialized || finishedAt !== undefined && started - finishedAt >= (options.refreshMs ?? 300_000)) {
-      queue = [...new Set([dirname(options.preferredHome()), ...await options.roots()])].map(path => ({ path: resolve(path), depth: 0, offset: 0 }));
-      index = 0; visited = new Set(); skipped = new Set(); limited = false; initialized = true; finishedAt = undefined;
+      queue = [...new Set([dirname(options.preferredHome()), ...await options.roots()])].map(path => ({ path: resolve(path), offset: 0 }));
+      index = 0; visited = new Set(); skipped = new Set(); initialized = true; finishedAt = undefined;
     }
     // Probe the active home even while a computer-wide scan is still pending.
     homes.add(resolve(options.preferredHome()));
@@ -75,8 +75,7 @@ export function createClaudeLocationScanner(options: ScanOptions) {
           if (entry.isDirectory()) {
             const child = join(path, entry.name);
             if (entry.name === '.claude') addHome(child);
-            if (item.depth < 128 && queue.length < 100_000) queue.push({ path: child, depth: item.depth + 1, offset: 0 });
-            else limited = true;
+            queue.push({ path: child, offset: 0 });
           } else if (entry.isFile() && entry.name.endsWith('.jsonl') && claudeSessionID(entry.name.slice(0, -6)) && basename(dirname(path)) === 'projects') {
             // Also find renamed/custom Claude homes, not only ".claude".
             addHome(dirname(dirname(path)));
@@ -92,7 +91,9 @@ export function createClaudeLocationScanner(options: ScanOptions) {
       if (!complete) break;
       index++;
     }
-    const pending = index < queue.length;
+    queue = queue.slice(index);
+    index = 0;
+    const pending = queue.length > 0;
     if (!pending && finishedAt === undefined) finishedAt = now();
     // Recheck known homes on every slice. Missing locations never erase imports.
     const found: string[] = [];
@@ -107,12 +108,10 @@ export function createClaudeLocationScanner(options: ScanOptions) {
     const warnings: string[] = [];
     if (pending) warnings.push('Claude Code: Computer-wide history search is still in progress. Refresh sessions to continue; known locations are imported now.');
     if (skipped.size) warnings.push(`Claude Code: Computer-wide search skipped ${skipped.size} unreadable or protected locations. OS permissions were not changed; use an accessible copy or a custom history path for missing sessions.`);
-    if (limited) warnings.push('Claude Code: Computer-wide search reached its 100,000-directory, 1,000-location, or 128-level depth limit. Use a custom history path for locations outside this scan.');
     return { homes: found, warnings, pending };
   }
   function addHome(home: string) {
-    if (homes.size < 1_000) homes.add(home);
-    else limited = true;
+    homes.add(home);
   }
   return () => {
     if (job) return job;

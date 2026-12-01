@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { chmodSync, constants, copyFileSync, lstatSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, constants, copyFileSync, lstatSync, mkdtempSync, rmSync, statfsSync } from 'node:fs';
 import { copyFile, statfs } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -24,13 +24,12 @@ const close = (path: string) => {
 };
 process.once('exit', () => { for (const path of copies.keys()) close(path); });
 
-function snapshotFiles(path: string, large: boolean) {
+function snapshotFiles(path: string) {
   return [path, `${path}-wal`].map((file, i) => {
     try {
       const s = lstatSync(file);
       const kind = i ? 'History database WAL' : 'History database';
       if (!s.isFile()) throw new SqliteSnapshotFileError(`${kind} is not a regular file.`);
-      if (!large && s.size > 8_000_000_000) throw new SqliteSnapshotFileError(`${kind} exceeds 8 GB.`);
       return s;
     } catch (error) { if (i && (error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
   });
@@ -40,7 +39,7 @@ const fingerprint = (path: string, files: ReturnType<typeof snapshotFiles>) =>
   digest([path, ...files.map(s => s && [s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs])]);
 
 export function sqliteRevision(path: string): string {
-  return fingerprint(path, snapshotFiles(path, false));
+  return fingerprint(path, snapshotFiles(path));
 }
 
 function openSnapshot(destination: string) {
@@ -53,7 +52,7 @@ function openSnapshot(destination: string) {
 export async function withLargeSqliteSnapshot<T>(path: string, read: (db: DatabaseSync, revision: string) => T, expected?: string): Promise<T> {
   const retained = copies.get(path);
   if (expected && retained?.revision === expected) return read(retained.db, expected);
-  const files = snapshotFiles(path, true), revision = fingerprint(path, files);
+  const files = snapshotFiles(path), revision = fingerprint(path, files);
   if (expected && revision !== expected) throw new SqliteSnapshotChangedError('History database changed during import; import again.');
   if (retained?.revision === revision) return read(retained.db, revision);
   close(path);
@@ -78,7 +77,7 @@ export async function withLargeSqliteSnapshot<T>(path: string, read: (db: Databa
       }
       chmodSync(destination + suffix, 0o600);
     }
-    if (fingerprint(path, snapshotFiles(path, true)) !== revision) throw new SqliteSnapshotChangedError('History database changed while copying; import again.');
+    if (sqliteRevision(path) !== revision) throw new SqliteSnapshotChangedError('History database changed while copying; import again.');
     db = openSnapshot(destination);
     const result = read(db, revision);
     // Once verified, discovery and all history pages use this private copy
@@ -89,7 +88,7 @@ export async function withLargeSqliteSnapshot<T>(path: string, read: (db: Databa
     return result;
   } catch (error) {
     try { db?.close(); } finally { rmSync(directory, { recursive: true, force: true }); }
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && fingerprint(path, snapshotFiles(path, true)) !== revision)
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && sqliteRevision(path) !== revision)
       throw new SqliteSnapshotChangedError('History database changed while copying; import again.');
     throw error;
   }
@@ -100,7 +99,7 @@ export function withSqliteSnapshot<T>(path: string, read: (db: DatabaseSync) => 
   // of that import on the same already-verified SQLite snapshot.
   const retained = copies.get(path);
   if (pinned && expected && retained?.revision === expected) return read(retained.db);
-  const revision = sqliteRevision(path);
+  const files = snapshotFiles(path), revision = fingerprint(path, files);
   if (expected && revision !== expected) throw new SqliteSnapshotChangedError('History database changed during import; import again.');
   let copy = copies.get(path);
   if (copy?.revision !== revision) {
@@ -111,11 +110,18 @@ export function withSqliteSnapshot<T>(path: string, read: (db: DatabaseSync) => 
     try {
       chmodSync(directory, 0o700);
       const destination = join(directory, 'history.db');
-      for (const suffix of ['', '-wal']) {
+      for (const [index, suffix] of ['', '-wal'].entries()) {
+        const file = files[index];
+        if (!file) continue;
         try {
-          copyFileSync(path + suffix, destination + suffix, constants.COPYFILE_FICLONE);
-          chmodSync(destination + suffix, 0o600);
-        } catch (error) { if (suffix && (error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
+          copyFileSync(path + suffix, destination + suffix, constants.COPYFILE_FICLONE_FORCE);
+        } catch (error) {
+          if (!['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EINVAL'].includes((error as NodeJS.ErrnoException).code || '')) throw error;
+          const { bavail, bsize } = statfsSync(directory);
+          if (bavail * bsize < file.size + 512 * 1024 * 1024) throw new SqliteSnapshotFileError('Not enough free space for the history snapshot. Free space on the temporary drive and retry.');
+          copyFileSync(path + suffix, destination + suffix);
+        }
+        chmodSync(destination + suffix, 0o600);
       }
       if (sqliteRevision(path) !== revision) throw new SqliteSnapshotChangedError('History database changed while copying; import again.');
       db = openSnapshot(destination);

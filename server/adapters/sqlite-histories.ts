@@ -30,8 +30,8 @@ export function columns(db: DatabaseSync, table: string): Set<string> {
   return new Set(db.prepare(`PRAGMA table_info("${table}")`).all().map(r => String(r.name)));
 }
 
-/** Fixed adapter-owned identifiers, bound values, bounded rows/fields/aggregate bytes. */
-export function rows(db: DatabaseSync, table: string, fields: string[], filter?: [string, SQLInputValue], order?: string, limit = Number.MAX_SAFE_INTEGER - 1): Raw[] {
+/** Iterate discovery metadata without buffering or budgeting the entire library. */
+export function* historyRows(db: DatabaseSync, table: string, fields: string[], filter?: [string, SQLInputValue], order?: string, limit?: number): Generator<Raw> {
   const available = columns(db, table);
   for (const name of [...fields, ...(filter ? [filter[0]] : []), ...(order ? [order] : [])]) if (!/^[a-zA-Z_][\w]*$/.test(name)) throw new Error('Invalid history column.');
   if (filter && !available.has(filter[0])) throw new Error('Unsupported history relation.');
@@ -42,8 +42,8 @@ export function rows(db: DatabaseSync, table: string, fields: string[], filter?:
     ? `CASE WHEN ${size(f)}<=${HISTORY_RECORD_BYTES} THEN CASE WHEN typeof("${f}")='text' THEN CAST("${f}" AS BLOB) ELSE "${f}" END END AS "${f}", typeof("${f}")='text' AS "__sessiongraph_text_${f}"`
     : `NULL AS "${f}"`).join(',');
   const oversized = fields.filter(f => available.has(f)).map(f => `COALESCE(${size(f)},0)>${HISTORY_RECORD_BYTES}`).join(' OR ') || '0';
-  const query = `SELECT ${select}, (${oversized}) AS __sessiongraph_oversized FROM "${table}"${filter ? ` WHERE "${filter[0]}"=?` : ''}${order && available.has(order) ? ` ORDER BY "${order}"` : ''} LIMIT ${limit + 1}`;
-  const result: Raw[] = []; let bytes = 0;
+  const query = `SELECT ${select}, (${oversized}) AS __sessiongraph_oversized FROM "${table}"${filter ? ` WHERE "${filter[0]}"=?` : ''}${order && available.has(order) ? ` ORDER BY "${order}"` : ''}${limit === undefined ? '' : ` LIMIT ${limit + 1}`}`;
+  let count = 0;
   for (const row of iterate(db, query, ...(filter ? [filter[1]] : []))) {
     if (row.__sessiongraph_oversized) throw new Error('History field exceeds the 64 MB safety limit.');
     delete row.__sessiongraph_oversized;
@@ -51,9 +51,18 @@ export function rows(db: DatabaseSync, table: string, fields: string[], filter?:
       if (row[`__sessiongraph_text_${field}`] && row[field] instanceof Uint8Array) row[field] = Buffer.from(row[field]).toString('utf8');
       delete row[`__sessiongraph_text_${field}`];
     }
-    const size = rowBytes(row);
-    bytes += size; consume(size, 1);
-    if (bytes > HISTORY_SNAPSHOT_BYTES || result.length >= limit) throw new Error('History exceeds the snapshot safety / record-count query limit.');
+    consume(rowBytes(row), 1);
+    if (limit !== undefined && count++ >= limit) throw new Error('History relation contains unexpected duplicate records.');
+    yield row;
+  }
+}
+
+export function rows(...args: Parameters<typeof historyRows>): Raw[] {
+  const result: Raw[] = [];
+  let bytes = 0;
+  for (const row of historyRows(...args)) {
+    bytes += rowBytes(row);
+    if (bytes > HISTORY_SNAPSHOT_BYTES) throw new Error('History exceeds the 512 MB snapshot safety limit.');
     result.push(row);
   }
   return result;
@@ -98,7 +107,7 @@ export function sqliteHistoryAdapter(source: DatabaseHarness): SessionAdapter {
           if (!cached || cached.revision !== rev) {
             cached = withSqliteSnapshot(path, db => {
               const table = typeof source.table === 'string' ? source.table : source.table(db);
-              const values = rows(db, table, source.fields, undefined, source.key), found: Candidate[] = [];
+              const values = historyRows(db, table, source.fields, undefined, source.key), found: Candidate[] = [];
               const blocked: string[] = [], errors: string[] = []; let failed = 0;
               for (const row of values) {
                 try {

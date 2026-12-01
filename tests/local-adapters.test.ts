@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, truncate } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { geminiAdapter, geminiConversation } from '../server/adapters/gemini';
+import { historyFiles } from '../server/adapters/local-files';
 import { qwenAdapter } from '../server/adapters/qwen';
 import { piAdapter } from '../server/adapters/pi';
 import { copilotAdapter } from '../server/adapters/copilot';
@@ -17,6 +18,14 @@ import { prepareLaunch } from '../server/launch';
 const date = '2026-10-01T12:00:00.000Z';
 const milliseconds = Date.parse(date);
 const lines = (rows: unknown[]) => rows.map(row => JSON.stringify(row)).join('\n') + '\n';
+test('file discovery finds histories deeper than the former six-level cap', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sessiongraph-deep-history-'));
+  try {
+    const path = await put(root, 'a/b/c/d/e/f/g/h/history.jsonl', '', true);
+    assert.deepEqual(await historyFiles([root], file => file.endsWith('.jsonl')), { files: [path], warnings: [] });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 async function put(root: string, path: string, value: unknown, raw = false) {
   const file = join(root, path); await mkdir(dirname(file), { recursive: true });
   await writeFile(file, raw ? String(value) : JSON.stringify(value)); return file;

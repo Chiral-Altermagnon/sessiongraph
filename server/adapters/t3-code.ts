@@ -96,16 +96,15 @@ function linkedSessions(db: DatabaseSync, ids: string[]): Map<string, string[]> 
   return links;
 }
 
-function pullRequests(db: DatabaseSync, warnings: string[]) {
+function pullRequests(db: DatabaseSync) {
   if (!hasTable(db, 'projection_thread_pull_requests')) return undefined;
   const query = db.prepare(`SELECT substr(host,1,254) AS host, substr(repository,1,301) AS repository,
     number, substr(url,1,1025) AS url, substr(source,1,32) AS source
     FROM projection_thread_pull_requests WHERE thread_id=? AND source<>'stack-dismissed'
-    ORDER BY host, repository, number LIMIT 101`);
-  let warned = false;
+    ORDER BY host, repository, number`);
   return (id: string): SessionPullRequest[] => {
-    const rows = query.all(id), links = new Map<string, SessionPullRequest>();
-    for (const row of rows.slice(0, 100)) {
+    const links = new Map<string, SessionPullRequest>();
+    for (const row of query.iterate(id)) {
       const host = string(row.host).toLowerCase(), repository = string(row.repository).toLowerCase();
       const number = Number(row.number), source = string(row.source) as SessionPullRequest['source'];
       if (host.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host)
@@ -115,10 +114,6 @@ function pullRequests(db: DatabaseSync, warnings: string[]) {
       const url = `https://${host}/${repository}/pull/${number}`;
       if (string(row.url).replace(/\/$/, '').toLowerCase() !== url) continue;
       if (!links.has(url)) links.set(url, { host, repository, number, url, source });
-    }
-    if (!warned && rows.length > 100) {
-      warnings.push('T3 Code pull request discovery is limited to 100 links per thread.');
-      warned = true;
     }
     return [...links.values()];
   };
@@ -139,7 +134,7 @@ function discoverV2(db: DatabaseSync, path: string, databaseRevision: string) {
   const items = aggregates(db, 'orchestration_v2_projection_turn_items', ids);
   const links = linkedSessions(db, ids);
   const sessions: Candidate[] = [], projects = new Map<string, ReturnType<typeof project>>(), warnings: string[] = [];
-  const readPullRequests = pullRequests(db, warnings);
+  const readPullRequests = pullRequests(db);
   let unreadableMetadata = 0;
   for (const row of selected) {
     const nativeID = string(row.thread_id), created = time(row.created_at);

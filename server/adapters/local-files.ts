@@ -14,7 +14,7 @@ export const time = (value: unknown): number => {
   const n = typeof value === 'number' ? value : typeof value === 'string' ? (/^\d{13}$/.test(value) ? Number(value) : Date.parse(value)) : 0;
   return Number.isFinite(n) && n > 0 && n <= 8.64e15 ? n : 0;
 };
-const MAX_BYTES = HISTORY_SNAPSHOT_BYTES, MAX_FILES = Number.MAX_SAFE_INTEGER;
+const MAX_BYTES = HISTORY_SNAPSHOT_BYTES;
 export interface LocalHistory {
   nativeID: string;
   messages: ImportedMessage[];
@@ -49,28 +49,23 @@ async function fileState(path: string) {
 }
 
 export async function historyFiles(roots: string[], match: LocalSource['match']) {
-  const files: string[] = [], queue: { root: string; path: string; depth: number }[] = [];
+  const files: string[] = [], queue: { root: string; path: string }[] = [];
   const warnings: string[] = [];
   for (const root of new Set(roots)) {
-    try { if ((await lstat(root)).isDirectory()) queue.push({ root, path: root, depth: 0 }); }
+    try { if ((await lstat(root)).isDirectory()) queue.push({ root, path: root }); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') warnings.push('A history directory could not be read.'); }
   }
-  let limited = false;
-  for (let i = 0; i < queue.length && files.length < MAX_FILES; i++) {
-    const { root, path, depth } = queue[i];
+  while (queue.length) {
+    const { root, path } = queue.pop()!;
     let entries;
     try { entries = await readdir(path, { withFileTypes: true }); } catch { warnings.push('A history directory could not be read.'); continue; }
     for (const entry of entries) {
       const file = join(path, entry.name);
       // Directory entries deliberately exclude symlinks, including history files.
-      if (entry.isDirectory()) {
-        if (depth < 6 && queue.length < MAX_FILES) queue.push({ root, path: file, depth: depth + 1 });
-        else limited = true;
-      }
+      if (entry.isDirectory()) queue.push({ root, path: file });
       if (entry.isFile() && match(relative(root, file).split('\\').join('/'))) files.push(file);
     }
   }
-  if (limited) warnings.push('History discovery reached its file, directory, or depth limit.');
   return { files: [...new Set(files)].sort(), warnings };
 }
 

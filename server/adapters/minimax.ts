@@ -1,4 +1,4 @@
-import { readdirSync, realpathSync, statSync } from 'node:fs';
+import { readdirSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { json, jsonLines, object, text, time, type LocalHistory, type Raw } from './local-files';
 import { message, recordEvent, seconds } from './harness-formats';
@@ -14,7 +14,6 @@ import type { ImportedMessage } from './types';
  * and sub-agent parents live only in `<data>/v2/sqlite/runtime-state.sqlite`.
  */
 const bases = ['.minimax', '.mavis'];
-const SNAPSHOT_BUDGET = 24_000_000;
 
 /** An explicit data directory is the only store, as it is for MiniMax Code itself. */
 export function minimaxRoots() {
@@ -39,17 +38,9 @@ function snapshotFiles(path: string) {
   try { return readdirSync(dir).filter(n => n.endsWith('.jsonl')).sort((a, b) => generation(a) - generation(b) || a.localeCompare(b)).map(n => join(dir, n)); }
   catch { return []; }
 }
-/** Newest compaction snapshots first, within the snapshot size budget. */
+/** Keep every source-retained compaction snapshot in generation order. */
 export function minimaxExtras(path: string) {
-  const dir = dirname(path);
-  let budget = SNAPSHOT_BUDGET; try { budget -= statSync(path).size; } catch { /* Read reports a missing transcript. */ }
-  const kept: string[] = [];
-  for (const file of snapshotFiles(path).reverse()) {
-    let size = 0; try { size = statSync(file).size; } catch { continue; }
-    if (size > budget) break;
-    budget -= size; kept.unshift(file);
-  }
-  return [join(dir, 'manifest.json'), ...kept];
+  return [join(dirname(path), 'manifest.json'), ...snapshotFiles(path)];
 }
 
 /** The folder name encodes the native ID as unpadded base64url after `session_`. */
@@ -77,7 +68,7 @@ function runtimeSession(path: string, nativeID: string): RuntimeSession | undefi
         const pick = (name: string) => columns.has(name) ? name : 'NULL';
         if (!columns.has('session_id')) return rows;
         const workspace = `CASE WHEN ${pick('is_default_workspace')} = 1 THEN NULL ELSE COALESCE(NULLIF(${pick('project_workspace_dir')}, ''), ${pick('workspace_dir')}) END`;
-        for (const r of d.prepare(`SELECT session_id, ${pick('title')} AS title, ${workspace} AS directory, ${pick('parent_session_id')} AS parent FROM local_runtime_sessions LIMIT 100000`).all())
+        for (const r of d.prepare(`SELECT session_id, ${pick('title')} AS title, ${workspace} AS directory, ${pick('parent_session_id')} AS parent FROM local_runtime_sessions`).iterate())
           if (text(r.session_id)) rows.set(text(r.session_id), { title: text(r.title).trim(), directory: text(r.directory), parent: text(r.parent) });
         return rows;
       }, revision) };
@@ -114,5 +105,5 @@ export function minimaxHistory(path: string, files: Map<string, string>): LocalH
   const last = [...rows].reverse().map(r => object(r.message)).find(m => m.role === 'assistant' && text(m.model));
   return { nativeID, messages: [...byID.values()], partial: partial || omitted, parent: meta?.parent || undefined,
     session: { created: minimaxTime(manifest.createdAtMs), title: meta?.title, directory: meta?.directory, model: text(last?.model) || 'Unknown model', provider: text(last?.provider) },
-    note: omitted ? 'The oldest compacted history exceeds the snapshot size limit and is summarized, not imported.' : partial ? 'Some transcript records could not be imported.' : undefined };
+    note: omitted ? 'Some compacted history snapshots were unavailable.' : partial ? 'Some transcript records could not be imported.' : undefined };
 }

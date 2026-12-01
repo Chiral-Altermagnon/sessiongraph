@@ -268,17 +268,14 @@ test('Cursor NULL Composer markers are ignored while oversized payloads remain b
   } finally { closeSqliteSnapshots(); db.close(); }
 }));
 
-test('SQLite distinguishes a non-file from an oversized database and identifies the affected source', { skip: process.platform === 'win32' }, async () => fixture('cursor', async root => {
+test('SQLite rejects non-files but fingerprints databases larger than 8 GB', { skip: process.platform === 'win32' }, async () => fixture('cursor', async root => {
   const path = join(root, 'User/globalStorage/state.vscdb');
   await mkdir(path, { recursive: true });
   assert.throws(() => sqliteRevision(path), /History database is not a regular file/);
   await rm(path, { recursive: true });
   await writeFile(path, '');
   await truncate(path, 8_000_000_001);
-  assert.throws(() => sqliteRevision(path), /History database exceeds 8 GB/);
-  const cursor = createCursorAdapter({ home: root, userData: root });
-  const result = await cursor.discover();
-  assert.deepEqual(result.errors, ['Cursor Composer: History database exceeds 8 GB.']);
+  assert.notEqual(sqliteRevision(path), '');
 }));
 
 test('Codex titles prefer native names and fall back past injected app context', async () => fixture('codex', async root => {
