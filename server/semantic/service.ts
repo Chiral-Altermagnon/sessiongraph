@@ -50,11 +50,34 @@ export class SemanticService {
   /** Queries work in any process once vectors exist; only the app backend writes them. */
   ready() { return this.enabled && this.modelAvailable() && this.count() > 0; }
   private versions() { return new Map(this.store.db.prepare('SELECT session_id, version FROM semantic_sessions').all().map((row) => [String(row.session_id), String(row.version)])); }
+  /**
+   * Top-level conversations only. Subagent runs and provider sessions recorded
+   * under an app thread repeat prompts the parent or thread already holds. A
+   * claimed provider session stays out even before its thread finishes importing.
+   */
+  private sessions() {
+    const claimed = new Set(this.store.db.prepare(`SELECT DISTINCT j.value AS id FROM sessions s, json_each(s.metadata, '$.linkedSessionIDs') j
+      WHERE s.source='t3-code' AND json_valid(s.metadata)`).all().map((row) => String(row.id)));
+    return this.store.library([], false).sessions.filter((s) => !claimed.has(s.id) && (!s.parentID || Boolean(s.forkID)));
+  }
+  /** Drop vectors, topics and links of sessions that are no longer indexed. History is untouched. */
+  private prune(keep: ReadonlySet<string>) {
+    const stale = [...this.versions().keys()].filter((id) => !keep.has(id));
+    if (!stale.length) return;
+    const db = this.store.db;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const vectors = db.prepare('DELETE FROM semantic_sessions WHERE session_id=?'), topic = db.prepare('DELETE FROM semantic_topics WHERE session_id=?'), links = db.prepare('DELETE FROM semantic_links WHERE a=? OR b=?');
+      for (const id of stale) { vectors.run(id); topic.run(id); links.run(id, id); }
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+    this.cache = undefined;
+  }
   private coverageCache?: { at: number; value: { indexed: number; total: number } };
   /** Status polls stay cheap: counting coverage parses every session's metadata. */
   private coverage() {
     if (this.coverageCache && performance.now() - this.coverageCache.at < 15_000) return this.coverageCache.value;
-    const sessions = this.store.library([], false).sessions, versions = this.versions();
+    const sessions = this.sessions(), versions = this.versions();
     const value = { indexed: sessions.filter((s) => versions.get(s.id) === semanticVersion(s)).length, total: sessions.length };
     this.coverageCache = { at: performance.now(), value };
     return value;
@@ -141,7 +164,8 @@ export class SemanticService {
 
   /** Embed new or changed sessions, most recent activity first, in small resumable windows. */
   private async index(signal: AbortSignal) {
-    const sessions = this.store.library([], false).sessions.sort((a, b) => sessionEnd(b) - sessionEnd(a));
+    const sessions = this.sessions().sort((a, b) => sessionEnd(b) - sessionEnd(a));
+    this.prune(new Set(sessions.map((s) => s.id)));
     const versions = this.versions();
     const pending = sessions.filter((s) => versions.get(s.id) !== semanticVersion(s));
     let indexed = sessions.length - pending.length, next = 0;
@@ -190,6 +214,8 @@ export class SemanticService {
       });
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
+    // SQLite can reuse a deleted top rowid, leaving the fingerprint unchanged.
+    if (written.length) this.cache = undefined;
     return written;
   }
 
@@ -264,7 +290,7 @@ export class SemanticService {
   /** Cheap update for a few changed sessions: nearest saved topic and fresh similarity links. */
   private refresh(ids: string[]) {
     const saved = this.store.setting<TopicState>('semanticTopics'), entries = this.entries();
-    const sessions = new Map(this.store.library([], false).sessions.map((s) => [s.id, s]));
+    const sessions = new Map(this.sessions().map((s) => [s.id, s]));
     const centroids = saved?.model === MODEL_KEY ? saved.centroids.map(decode) : [];
     const related = (a?: Session, b?: Session) => !!a && !!b && (a.parentID === b.id || b.parentID === a.id || a.forkID === b.id || b.forkID === a.id);
     const db = this.store.db;
@@ -298,7 +324,7 @@ export class SemanticService {
   /** Re-cluster root sessions, warm-started from previous centroids so topics stay put. */
   private async recluster() {
     const entries = this.entries();
-    const sessions = new Map(this.store.library([], false).sessions.map((s) => [s.id, s]));
+    const sessions = new Map(this.sessions().map((s) => [s.id, s]));
     const prompts = new Map(this.store.db.prepare('SELECT session_id, prompts FROM semantic_sessions').all().map((row) => [String(row.session_id), Number(row.prompts)]));
     const ids = [...entries.keys()].filter((id) => sessions.has(id));
     const clustered = ids.map((id) => { const s = sessions.get(id)!; return !s.parentID && !s.forkID && (prompts.get(id) ?? 0) > 0; });

@@ -224,3 +224,31 @@ test('sessions imported later join topics and links incrementally without a full
   assert.ok(semantic.links().some(([a, b]) => [a, b].includes(late)), 'the new session gets similarity links');
   assert.ok(semantic.links().every(([a, b]) => a < b), 'pairs are stored once, in a canonical order');
 });
+
+test('meaning indexes top-level conversations only and prunes sessions later claimed by an app thread', async (t) => {
+  const store = new SessionGraphStore(':memory:');
+  t.after(() => store.close());
+  const root = save(store, 'root', 'Billing', ['Charge the saved card and send the invoice']);
+  const fork = save(store, 'fork', 'Billing fork', ['Charge the saved card again'], { parentID: root, forkID: root });
+  const child = save(store, 'child', 'Billing helper', ['Charge the saved card and send the invoice'], { parentID: root });
+  const run = save(store, 'run', 'Billing', ['Charge the saved card and send the invoice']);
+  const calls: string[][] = [];
+  const semantic = await indexed(store, calls);
+  const embedded = () => new Set(store.db.prepare('SELECT session_id FROM semantic_sessions').all().map((row) => String(row.session_id)));
+  assert.deepEqual([...embedded()].sort(), [fork, root, run].sort(), 'subagent runs are not embedded; forks are');
+  assert.ok(!calls.flat().some((text) => text.includes('Billing helper')));
+  assert.ok(semantic.links().some(([a, b]) => [a, b].includes(run)));
+
+  // A T3 Code thread records the provider run. Its own import is still pending,
+  // so the run stays visible in the library, but it must leave the meaning index.
+  const thread = { session: { ...blankSession('t3-code', 'thread', '/work/app'), title: 'Billing', created: at, updated: at, linkedSessionIDs: [run] }, revision: 'r1', locator: {} };
+  store.upsert(thread);
+  assert.ok(store.library([], false).sessions.some((s) => s.id === run));
+  semantic.configure({ enabled: true }); await semantic.idle();
+  assert.ok(!embedded().has(run), 'claimed provider runs are pruned');
+  assert.ok(!semantic.links().some(([a, b]) => [a, b].includes(run)));
+  assert.ok(!semantic.similar(root).some((hit) => hit.id === run));
+  assert.ok(!(await semantic.search('saved card')).some((hit) => hit.id === run));
+  assert.equal(Number(store.db.prepare('SELECT COUNT(*) AS n FROM messages WHERE session_id=?').get(run)!.n), 1, 'history is kept');
+  assert.equal(semantic.status().total, 3, 'root, fork and the app thread');
+});
