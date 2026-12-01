@@ -34,6 +34,8 @@ interface ScanOptions {
   refreshMs?: number;
   now?: () => number;
   openDirectory?: typeof opendir;
+  /** Directory names that never hold Claude homes (dependency and Git internals). */
+  pruned?: string[];
 }
 
 /**
@@ -44,6 +46,7 @@ interface ScanOptions {
 export function createClaudeLocationScanner(options: ScanOptions) {
   const now = options.now || Date.now, openDirectory = options.openDirectory || opendir;
   const excluded = new Set((options.excluded || []).map(p => resolve(p)));
+  const pruned = new Set(options.pruned ?? ['node_modules', '.git']);
   const homes = new Set<string>();
   let queue: { path: string; offset: number }[] = [], index = 0;
   let visited = new Set<string>(), skipped = new Set<string>(), initialized = false, finishedAt: number | undefined;
@@ -75,7 +78,7 @@ export function createClaudeLocationScanner(options: ScanOptions) {
           if (entry.isDirectory()) {
             const child = join(path, entry.name);
             if (entry.name === '.claude') addHome(child);
-            queue.push({ path: child, offset: 0 });
+            if (!pruned.has(entry.name)) queue.push({ path: child, offset: 0 });
           } else if (entry.isFile() && entry.name.endsWith('.jsonl') && claudeSessionID(entry.name.slice(0, -6)) && basename(dirname(path)) === 'projects') {
             // Also find renamed/custom Claude homes, not only ".claude".
             addHome(dirname(dirname(path)));
@@ -113,7 +116,9 @@ export function createClaudeLocationScanner(options: ScanOptions) {
   function addHome(home: string) {
     homes.add(home);
   }
-  return () => {
+  /** `reuse` answers availability checks from the last slice instead of scanning again. */
+  return (reuse = false) => {
+    if (reuse && last) return Promise.resolve(last);
     if (job) return job;
     // Share a slice between detection, discovery, and concurrent libraries.
     if (last && now() - lastAt < 1_000) return Promise.resolve(last);
@@ -127,9 +132,9 @@ const scanComputer = createClaudeLocationScanner({
   roots: computerRoots, preferredHome: activeClaudeHome, excluded: excludedScanPaths(),
 });
 
-export async function claudeLocations(): Promise<ClaudeLocations> {
+export async function claudeLocations(reuse = false): Promise<ClaudeLocations> {
   // Explicit configuration narrows the scan and remains library-isolated.
   const configured = sourcePath('claude-code') || process.env.CLAUDE_CONFIG_DIR;
   if (configured) return { homes: [resolve(configured)], warnings: [], pending: false };
-  return scanComputer();
+  return scanComputer(reuse);
 }

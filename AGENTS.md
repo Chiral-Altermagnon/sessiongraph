@@ -20,9 +20,10 @@
 
 - Discovery/import is local and read-only: no inference, session resumption, or uploads. Harness launch/connection requires explicit user action.
 - OpenCode imports must read private SQLite snapshots including the WAL, never open or mutate live source databases.
+- Detect session changes with source-maintained markers or indexed columns, never full scans of payload tables. Walk only directories a source layout can contain.
 - Semantic inference is opt-in, backend-worker-only, over saved prompts—not during import. Download pinned, hash-verified models into the library, not bundles; CLI/MCP/API only read vectors.
 - Keep history and search checkpoints in SessionGraph's SQLite outside the repo. Never ship session data; put diagnostics/screenshots in ignored `tmp/`. Keep account-specific infrastructure out of this public repo.
-- Deduplicate by native source/session/message IDs. Replace messages, events, coverage, and search invalidation atomically. Source failures, deselection, or disappearance must not erase saved history; clearing search must not erase it either.
+- Deduplicate by native source/session/message IDs. Replace messages, events, coverage, and search invalidation atomically. Bump `HISTORY_REVISION_VERSION` (`server/store.ts`) when events or commits derived from saved messages change; identical history is not rewritten. Source failures, deselection, or disappearance must not erase saved history; clearing search must not erase it either.
 - Pagination and preview limits must not truncate saved history. Disclose missing or partial coverage.
 - Keep forks, subagents, worktrees, proximity, and similarity distinct. Never infer ancestry from time or text, or merge by similarity. Unknown metadata is not zero.
 - Graph endpoints use latest saved message time, then session creation—not metadata `updated`. Do not invent times for untimed events. `ImportedMessage.events: undefined` is legacy flattened history; `[]` explicitly means no events.

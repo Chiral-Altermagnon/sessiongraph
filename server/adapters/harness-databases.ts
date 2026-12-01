@@ -41,7 +41,8 @@ function sessionHistory(r: Raw, messages: LocalHistory['messages'], note?: strin
 
 const hermes: DatabaseHarness = {
   id: 'hermes', name: 'Hermes Agent', version: 3,
-  paths: async () => (await historyFiles(harnessRoots('hermes', () => [envHome('HERMES_HOME', '.hermes')])(), p => p === 'state.db' || /^profiles\/[^/]+\/state\.db$/.test(p))).files,
+  paths: async () => (await historyFiles(harnessRoots('hermes', () => [envHome('HERMES_HOME', '.hermes')])(), p => p === 'state.db' || /^profiles\/[^/]+\/state\.db$/.test(p),
+    dir => dir === 'profiles' || /^profiles\/[^/]+$/.test(dir))).files,
   table: 'sessions', key: 'id', fields: ['id', 'title', 'cwd', 'model', 'billing_provider', 'started_at', 'last_activity_at', 'parent_session_id', 'source', 'model_config', 'archived', ...usageColumns],
   parse(db, r) {
     const messages = rows(db, 'messages', ['id', 'message_uid', 'role', 'content', 'timestamp', 'tool_call_id', 'tool_calls', 'tool_name', '_compressed_summary'], ['session_id', r.id], 'id').map(m => {
@@ -83,7 +84,8 @@ const goose: DatabaseHarness = {
 };
 
 const openclaw: DatabaseHarness = {
-  id: 'openclaw', name: 'OpenClaw', paths: async () => (await historyFiles(harnessRoots('openclaw', openclawRoots)(), p => /^[^/]+\/agent\/openclaw-agent\.sqlite$/.test(p))).files,
+  id: 'openclaw', name: 'OpenClaw', paths: async () => (await historyFiles(harnessRoots('openclaw', openclawRoots)(), p => /^[^/]+\/agent\/openclaw-agent\.sqlite$/.test(p),
+    dir => /^[^/]+(?:\/agent)?$/.test(dir))).files,
   table: db => hasTable(db, 'session_windows') ? 'session_windows' : 'sessions', key: 'session_id', fields: ['session_id', 'created_at', 'updated_at', 'model', 'model_provider'],
   parse(db, r) {
     const events = rows(db, 'transcript_events', ['seq', 'event_json', 'event_zstd'], ['session_id', r.session_id], 'seq');

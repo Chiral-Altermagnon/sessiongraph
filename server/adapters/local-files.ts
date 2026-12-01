@@ -48,7 +48,13 @@ async function fileState(path: string) {
   } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { path, signature: 'missing', created: 0, updated: 0, size: 0 }; throw error; }
 }
 
-export async function historyFiles(roots: string[], match: LocalSource['match']) {
+/**
+ * Walk history roots for matching files. Sources whose layout fixes where
+ * history can live pass `descend` so the walk never enters directories that
+ * cannot contain a match (app installs, caches, node_modules), instead of
+ * relying on a depth or file-count cap that could hide real history.
+ */
+export async function historyFiles(roots: string[], match: LocalSource['match'], descend?: (relativeDirectory: string) => boolean) {
   const files: string[] = [], queue: { root: string; path: string }[] = [];
   const warnings: string[] = [];
   for (const root of new Set(roots)) {
@@ -62,7 +68,7 @@ export async function historyFiles(roots: string[], match: LocalSource['match'])
     for (const entry of entries) {
       const file = join(path, entry.name);
       // Directory entries deliberately exclude symlinks, including history files.
-      if (entry.isDirectory()) queue.push({ root, path: file });
+      if (entry.isDirectory() && (!descend || descend(relative(root, file).split('\\').join('/')))) queue.push({ root, path: file });
       if (entry.isFile() && match(relative(root, file).split('\\').join('/'))) files.push(file);
     }
   }

@@ -37,7 +37,7 @@ export function chunkPrompts(title: string, prompts: string[]) {
 }
 
 /** Embeddings follow saved history and the model; any change re-embeds the session. */
-export const semanticVersion = (session: Session) => JSON.stringify([SEMANTIC_VERSION, MODEL_KEY, session.revision ?? '', session.importVersion ?? 0, session.title]);
+export const semanticVersion = (session: Session) => JSON.stringify([SEMANTIC_VERSION, MODEL_KEY, session.historyRevision ?? session.revision ?? '', session.importVersion ?? 0, session.title]);
 
 export function sessionPrompts(db: DatabaseSync, id: string) {
   const prompts: string[] = [];

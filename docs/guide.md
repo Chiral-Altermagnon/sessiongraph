@@ -113,10 +113,10 @@ and mounted drives. Directory discovery reads names and filesystem metadata;
 selecting Claude Code for import reads the conversations.
 
 The search advances in cached, bounded passes. Keep the app running and refresh
-to continue large scans. Symlinks and protected/virtual locations are skipped
-without administrator access or permission changes. **Import details** reports
-incomplete scans, skipped locations, and limits; missing locations never erase
-saved history.
+to continue large scans. Symlinks, `node_modules`, `.git`, and protected/virtual
+locations are skipped without administrator access or permission changes.
+**Import details** reports incomplete scans and skipped locations; missing
+locations never erase saved history.
 
 Set a custom path or `CLAUDE_CONFIG_DIR` to restrict discovery to one home.
 Claude's VS Code extension normally shares the CLI's `~/.claude/projects`

@@ -208,7 +208,10 @@ test('SQLite index persists checkpoints, rejects stale versions, and clear preve
     assert.equal(store.saveCheckpoint(record, 0), true); assert.equal(store.checkpoints().records.length, 1);
     store.clearIndex(); assert.equal(store.saveCheckpoint(record, 0), false); assert.equal(store.checkpoints().records.length, 0);
     assert.equal(store.saveCheckpoint(record, 1), true);
-    store.replace({ ...c, revision: 'r2' }, [], false); assert.equal(store.saveCheckpoint(record, 1), false);
+    // A new source revision with identical saved history keeps the checkpoint valid.
+    store.replace({ ...c, revision: 'r2' }, [], false); assert.equal(store.saveCheckpoint(record, 1), true);
+    store.replace({ ...c, revision: 'r3' }, [{ ...blankMessage('m', 1, 'user'), fragments: [{ kind: 'You', text: 'changed', time: 1 }] }], false);
+    assert.equal(store.saveCheckpoint(record, 1), false);
     assert.equal(store.checkpoints().records.length, 0);
   } finally { store.close(); }
 });
@@ -276,4 +279,35 @@ test('Claude tool requests only become file evidence on a successful matching re
     { ...common, type: 'user', uuid: 'c', message: { content: [{ type: 'tool_result', tool_use_id: 't', is_error: true, content: 'failed' }] } },
   ], c);
   assert.equal(rows[0].files.length, 0); assert.equal(rows[1].files[0].path, '/work/test.ts'); assert.equal(rows[2].files.length, 0);
+});
+
+test('a new source revision with identical history keeps saved rows and derived caches', async () => {
+  const store = new SessionGraphStore(':memory:');
+  let revision = 'r1', text = 'same';
+  const adapter: SessionAdapter = {
+    id: 'test', name: 'Test', description: '', capabilities: { history: true, forks: false, children: false, files: false },
+    async detect() { return true; },
+    async discover() { return { sessions: [{ session: { ...blankSession('test', 'id'), created: 1 }, revision, locator: {} }], projects: [], warnings: [], errors: [] }; },
+    async read() { return { messages: [{ ...blankMessage('m', 1, 'user'), fragments: [{ kind: 'You', text, time: 1 }] }] }; },
+  };
+  const importer = new Importer(store, [adapter]);
+  const sync = async () => { importer.start(['test']); await importer.settled(); };
+  try {
+    await sync();
+    const first = store.getSession('test:id')!, rowid = () => store.db.prepare("SELECT rowid FROM messages WHERE session_id='test:id'").get()!.rowid;
+    const savedRow = rowid(), timeline = store.db.prepare("SELECT revision FROM timeline_coverage WHERE session_id='test:id'").get()!.revision;
+    revision = 'r2'; await sync();
+    const second = store.getSession('test:id')!;
+    assert.equal(importer.status.imported, 1);
+    assert.equal(second.revision, 'r2'); assert.equal(store.revision('test:id'), 'r2');
+    assert.equal(second.historyRevision, first.historyRevision);
+    assert.equal(rowid(), savedRow, 'messages were not rewritten');
+    assert.equal(store.db.prepare("SELECT revision FROM timeline_coverage WHERE session_id='test:id'").get()!.revision, timeline);
+    await sync(); // unchanged source revision: nothing is read or rewritten
+    assert.equal(importer.status.unchanged, 1);
+    assert.equal(store.getSession('test:id')!.historyRevision, first.historyRevision);
+    revision = 'r4'; text = 'edited'; await sync();
+    assert.notEqual(store.getSession('test:id')!.historyRevision, first.historyRevision);
+    assert.equal(JSON.parse(String(store.db.prepare("SELECT data FROM messages WHERE session_id='test:id'").get()!.data)).fragments[0].text, 'edited');
+  } finally { store.close(); }
 });

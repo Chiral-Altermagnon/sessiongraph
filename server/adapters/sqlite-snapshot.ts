@@ -3,7 +3,7 @@ import { chmodSync, constants, copyFileSync, lstatSync, mkdtempSync, rmSync, sta
 import { copyFile, statfs } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { digest } from './common';
 
@@ -113,12 +113,16 @@ export function withSqliteSnapshot<T>(path: string, read: (db: DatabaseSync) => 
       for (const [index, suffix] of ['', '-wal'].entries()) {
         const file = files[index];
         if (!file) continue;
+        const space = () => { const { bavail, bsize } = statfsSync(directory); return bavail * bsize >= file.size + 512 * 1024 * 1024; };
+        // Node reports ENOSYS for forced clones on macOS; cp -c clones, but may
+        // fall back to a full copy, so it needs space.
+        const useMacCopy = process.platform === 'darwin' && space();
         try {
-          copyFileSync(path + suffix, destination + suffix, constants.COPYFILE_FICLONE_FORCE);
+          if (useMacCopy) execFileSync('/bin/cp', ['-c', resolve(path + suffix), destination + suffix], { stdio: 'ignore' });
+          else copyFileSync(path + suffix, destination + suffix, constants.COPYFILE_FICLONE_FORCE);
         } catch (error) {
-          if (!['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EINVAL'].includes((error as NodeJS.ErrnoException).code || '')) throw error;
-          const { bavail, bsize } = statfsSync(directory);
-          if (bavail * bsize < file.size + 512 * 1024 * 1024) throw new SqliteSnapshotFileError('Not enough free space for the history snapshot. Free space on the temporary drive and retry.');
+          if (!useMacCopy && !['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EINVAL'].includes((error as NodeJS.ErrnoException).code || '')) throw error;
+          if (!space()) throw new SqliteSnapshotFileError('Not enough free space for the history snapshot. Free space on the temporary drive and retry.');
           copyFileSync(path + suffix, destination + suffix);
         }
         chmodSync(destination + suffix, 0o600);

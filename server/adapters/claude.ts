@@ -166,7 +166,9 @@ export function createClaudeAdapter(locations = claudeLocations, currentHome = a
   const combined = combineAdapters([sdkClaudeAdapter, exportedClaudeAdapter]);
   return { ...combined,
     async detect() {
-      const found = await locations();
+      // Source lists must stay fast: reuse the last computer-wide slice.
+      // Imports (discover) continue the search.
+      const found = await locations(true);
       // A pending search must remain selectable even before the first home is
       // found, so subsequent imports can continue searching and show warnings.
       return context.run({ ...found, activeHome: resolve(currentHome()) }, () => found.pending ? Promise.resolve(true) : combined.detect());

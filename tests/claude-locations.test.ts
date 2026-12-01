@@ -123,3 +123,17 @@ test('pending searches remain importable and disclose progress even before findi
   importer.start(['claude-code']); await importer.settled();
   assert.equal(importer.status.failed, 0); assert.deepEqual(importer.status.warnings, ['Search is still in progress.']);
 });
+
+test('computer-wide discovery skips dependency and Git internals, and availability checks reuse the last pass', async t => {
+  const root = await fixture(t), current = join(root, 'alice', '.claude'), later = join(root, 'bob', '.claude');
+  await file(join(current, 'projects', 'app', `${randomUUID()}.jsonl`));
+  await file(join(root, 'app', 'node_modules', 'pkg', '.claude', 'projects', 'p', `${randomUUID()}.jsonl`));
+  await file(join(root, 'app', '.git', 'objects', '.claude', 'projects', 'p', `${randomUUID()}.jsonl`));
+  let clock = 0;
+  const scan = createClaudeLocationScanner({ roots: async () => [root], preferredHome: () => current, now: () => clock });
+  assert.deepEqual((await scan()).homes, [current]);
+  await file(join(later, 'projects', 'app', `${randomUUID()}.jsonl`));
+  clock = 400_000;
+  assert.deepEqual((await scan(true)).homes, [current], 'reuse answers from the last pass without scanning');
+  assert.deepEqual(new Set((await scan()).homes), new Set([current, later]));
+});

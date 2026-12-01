@@ -26,6 +26,19 @@ test('file discovery finds histories deeper than the former six-level cap', asyn
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test('file discovery skips directories a source layout cannot contain, without a depth cap', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sessiongraph-files-'));
+  try {
+    const main = await put(root, 'state.db', '', true), profile = await put(root, 'profiles/work/state.db', '', true);
+    await put(root, 'hermes-agent/node_modules/pkg/profiles/x/state.db', '', true);
+    const visited: string[] = [];
+    const found = await historyFiles([root], p => p === 'state.db' || /^profiles\/[^/]+\/state\.db$/.test(p),
+      dir => { visited.push(dir); return dir === 'profiles' || /^profiles\/[^/]+$/.test(dir); });
+    assert.deepEqual(found, { files: [profile, main], warnings: [] });
+    assert.ok(!visited.some(dir => dir.startsWith('hermes-agent/')), 'never lists pruned directories');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 async function put(root: string, path: string, value: unknown, raw = false) {
   const file = join(root, path); await mkdir(dirname(file), { recursive: true });
   await writeFile(file, raw ? String(value) : JSON.stringify(value)); return file;

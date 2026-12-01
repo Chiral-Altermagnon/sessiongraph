@@ -71,7 +71,7 @@ export class Importer {
           // A failed update or an older inconsistent metadata snapshot must be
           // retried, even if the source has returned to its saved revision.
           const retry = !saved?.coverage?.importedAt || saved.importVersion !== IMPORT_METADATA_VERSION || saved.coverage.note?.startsWith('Latest import failed:') ||
-            !this.store.commitsCurrent(candidate.session.id) || this.store.historyLimitedByOldBudget(saved);
+            !this.store.commitsCurrent(candidate.session.id, saved) || this.store.historyLimitedByOldBudget(saved);
           if (!retry && saved?.revision === candidate.revision && this.store.revision(candidate.session.id) === candidate.revision) {
             this.store.upsert(candidate); this.status.unchanged++; progress.processed++;
             if (progress.processed % 100 === 0) await yieldToIO();

@@ -3,6 +3,8 @@ export interface Session {
   nativeID?: string;
   nativeResume?: boolean;
   revision?: string;
+  /** Fingerprint of the saved, normalized history. Unlike the source revision it only changes with content. */
+  historyRevision?: string;
   /** Version of normalized import metadata; source revisions alone cannot detect parser upgrades. */
   importVersion?: number;
   commits?: import('./commits').CommitIndex;

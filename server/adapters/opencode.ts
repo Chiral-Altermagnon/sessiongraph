@@ -69,18 +69,34 @@ function schemas(db: DatabaseSync): Schema[] {
   return result;
 }
 
-function historyRevisions(db: DatabaseSync, schema: Schema) {
-  const result = new Map<string, unknown[]>();
-  for (const table of [schema.message, schema.part].filter((value): value is string => Boolean(value))) {
-    const names = columns(db, table);
-    if (!names.has('session_id')) continue;
-    const updated = names.has('time_updated') ? 'MAX(time_updated)' : 'NULL';
-    for (const row of iterate(db, `SELECT session_id, COUNT(*) AS count, ${updated} AS updated FROM "${table}" GROUP BY session_id`)) {
-      const id = text(row.session_id);
-      result.set(id, [...(result.get(id) || []), row.count, row.updated]);
-    }
-  }
+/**
+ * OpenCode V2 is event-sourced: each durable session event applies its
+ * projections (messages, parts, session row) and advances that session's
+ * `event_sequence.seq` in one immediate transaction, including transfers and
+ * the V1 migration. The sequence is therefore an exact change marker that costs
+ * one small table read instead of aggregating every message and part row.
+ */
+function eventSequences(db: DatabaseSync): Map<string, unknown> | undefined {
+  if (!hasTable(db, 'event_sequence')) return undefined;
+  const names = columns(db, 'event_sequence');
+  if (!names.has('aggregate_id') || !names.has('seq')) return undefined;
+  const result = new Map<string, unknown>();
+  for (const row of iterate(db, 'SELECT aggregate_id, seq FROM event_sequence')) result.set(text(row.aggregate_id), row.seq);
   return result;
+}
+
+/**
+ * Per-session fallback marker: row counts and latest update time of the
+ * session's own messages and parts, read through their session_id indexes.
+ * Only sessions without an event sequence pay for it (V1 or pre-event V2).
+ */
+function contentRevision(db: DatabaseSync, schema: Schema) {
+  const queries = [schema.message, schema.part].filter((table): table is string => Boolean(table)).flatMap(table => {
+    const names = columns(db, table);
+    if (!names.has('session_id')) return [];
+    return [db.prepare(`SELECT COUNT(*) AS count, ${names.has('time_updated') ? 'MAX(time_updated)' : 'NULL'} AS updated FROM "${table}" WHERE session_id=?`)];
+  });
+  return (id: string) => queries.flatMap(query => { const row = query.get(id); return [row?.count, row?.updated]; });
 }
 
 function discoverDatabase(db: DatabaseSync, path: string, snapshot: string) {
@@ -97,8 +113,10 @@ function discoverDatabase(db: DatabaseSync, path: string, snapshot: string) {
     }
   }
   // A migrated V2 row wins over the retained V1 row with the same native identity.
+  const sequences = eventSequences(db);
   for (const schema of schemas(db)) {
-    const revisions = historyRevisions(db, schema);
+    const content = contentRevision(db, schema);
+    const revision = (nativeID: string) => schema.version === '2' && sequences?.has(nativeID) ? ['events', sequences.get(nativeID)] : ['content', ...content(nativeID)];
     for (const row of historyRows(db, schema.session, sessionFields, undefined, 'id')) {
       const nativeID = text(row.id), id = identity('opencode', nativeID);
       if (seen.has(id)) continue;
@@ -135,7 +153,7 @@ function discoverDatabase(db: DatabaseSync, path: string, snapshot: string) {
         const nativeProject = identity('opencode', text(row.project_id));
         const p = projects.get(nativeProject) || project('opencode', session.directory);
         session.projectID = p.id; projects.set(p.id, p);
-        sessions.set(id, { session, revision: digest([6, schema.version, row, revisions.get(nativeID)]),
+        sessions.set(id, { session, revision: digest([7, schema.version, row, revision(nativeID)]),
           locator: { path, snapshot, version: schema.version } });
       } catch { errors.push('OpenCode: Skipped unreadable session metadata.'); }
     }

@@ -17,8 +17,18 @@ function directory(raw: any): string {
   try { return value.startsWith('file:') ? fileURLToPath(value) : isAbsolute(value) ? value : ''; } catch { return ''; }
 }
 
+// Composer metadata is hundreds of MB of JSON in a large store. Rescan only
+// when the store's own file fingerprint changes, never on an unchanged sync.
+const discovered = new Map<string, { snapshot: string; result: { sessions: Candidate[]; warnings: string[] } }>();
 export function discoverComposers(path: string, workspace = '') {
-  const snapshot = sqliteRevision(path);
+  const snapshot = sqliteRevision(path), key = `${path}\0${workspace}`, cached = discovered.get(key);
+  if (cached?.snapshot === snapshot) return structuredClone(cached.result);
+  const result = scanComposers(path, workspace, snapshot);
+  discovered.set(key, { snapshot, result: structuredClone(result) });
+  return result;
+}
+
+function scanComposers(path: string, workspace: string, snapshot: string) {
   return withSqliteSnapshot(path, db => {
     const sessions: Candidate[] = [], warnings: string[] = [];
     for (const table of ['cursorDiskKV', 'ItemTable']) {

@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { SessionGraphData, Session, SessionDetail, SessionPullRequest, SessionTimeline, SourceStatus } from '@sessiongraph/core/types';
 import type { ContentPage } from '../src/search/types';
 import { MAX_CHARACTERS, validRecord, type CachedContent } from '../src/search/persistence';
@@ -18,6 +18,9 @@ import { COMMIT_SCHEMA, writeCommits, readCommits, pendingCommits } from './comm
 import { COMMIT_EXTRACTOR_VERSION } from './commit-extraction';
 import { IMPORT_METADATA_VERSION, mergeUsage, summarizeUsage, tokenCount } from './usage';
 import { iterate } from './sqlite';
+
+/** Bump when normalized events or other history-derived rows change shape. */
+const HISTORY_REVISION_VERSION = 1;
 
 /** Derived, opt-in embedding data. Older app versions ignore these tables; deleting them keeps history. */
 const SEMANTIC_SCHEMA = `
@@ -218,22 +221,26 @@ export class SessionGraphStore {
     return row ? JSON.parse(String(row.metadata)) : undefined;
   }
   revision(id: string) { return this.db.prepare('SELECT imported_revision FROM sessions WHERE id=?').get(id)?.imported_revision; }
-  commitsCurrent(id: string) { return this.getSession(id)?.commits?.version === COMMIT_EXTRACTOR_VERSION; }
+  commitsCurrent(id: string, session = this.getSession(id)) { return session?.commits?.version === COMMIT_EXTRACTOR_VERSION; }
   historyLimitedByOldBudget(session: Session) {
     if (session.coverage?.note?.match(/Import limited to 50,000 messages \/ 16 million text characters \/ 2,000 pages\.|Session import limit reached\./)) return true;
     const timeline = this.db.prepare('SELECT note FROM timeline_coverage WHERE session_id=?').get(session.id);
     return String(timeline?.note || '').includes('Event history limited to 200,000 items / 32 MB per session.');
   }
   upsert(candidate: Candidate) {
-    const s = candidate.session, previous = this.getSession(s.id);
+    const s = candidate.session, row = this.db.prepare('SELECT metadata, locator FROM sessions WHERE id=?').get(s.id);
+    const previous: Session | undefined = row ? JSON.parse(String(row.metadata)) : undefined;
     const metadata = { ...s, model: s.model === 'Unknown model' ? previous?.model || s.model : s.model,
       tokens: previous?.revision === candidate.revision ? previous.tokens : s.tokens,
       cost: previous?.revision === candidate.revision ? previous.cost : s.cost,
       usage: previous?.revision === candidate.revision ? previous.usage : s.usage, importVersion: previous?.importVersion,
       parentID: previous?.parentID && candidate.locator.agent ? previous.parentID : s.parentID,
-      activity: previous?.activity, commits: previous?.commits || pendingCommits(), revision: previous?.revision || '', coverage: previous?.coverage || { history: 'pending' } };
+      activity: previous?.activity, commits: previous?.commits || pendingCommits(), revision: previous?.revision || '', historyRevision: previous?.historyRevision, coverage: previous?.coverage || { history: 'pending' } };
+    const metadataJSON = JSON.stringify(metadata), locatorJSON = JSON.stringify(candidate.locator);
+    // An unchanged sync must not rewrite thousands of identical rows (one commit each).
+    if (row && row.metadata === metadataJSON && row.locator === locatorJSON) return;
     this.db.prepare(`INSERT INTO sessions (id,source,native_id,metadata,locator) VALUES (?,?,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,locator=excluded.locator`).run(s.id, s.source!, s.nativeID!, JSON.stringify(metadata), JSON.stringify(candidate.locator));
+      ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,locator=excluded.locator`).run(s.id, s.source!, s.nativeID!, metadataJSON, locatorJSON);
   }
   /** Connection-private, disk-backed staging: readers continue seeing the old snapshot.
    * Each page commits independently; a crash drops the TEMP table, not saved history. */
@@ -292,10 +299,21 @@ export class SessionGraphStore {
       json_extract(data,'$.usage') AS usage FROM staged_messages ORDER BY ordinal ${reverse ? 'DESC' : 'ASC'}`).all()
       .map(row => ({ id: row.id, role: row.role, usage: row.usage ? JSON.parse(String(row.usage)) : undefined }) as ImportedMessage);
     const usage = summarizeUsage(candidate.session, usageMessages, partial);
+    const historyRevision = this.stagedRevision(candidate, partial, reverse), previous = this.getSession(candidate.session.id);
     const s: Session = { ...candidate.session, tokens: usage.total, cost: usage.cost, usage, importVersion: IMPORT_METADATA_VERSION,
-      revision: candidate.revision, coverage: { history: partial ? 'partial' : 'complete', note, importedAt: Date.now() } };
+      revision: candidate.revision, historyRevision, coverage: { history: partial ? 'partial' : 'complete', note, importedAt: Date.now() } };
+    // A new source revision often carries identical history (metadata-only
+    // events, whole-database fingerprints). Keep the saved rows, events,
+    // commits and search/semantic caches; only record the new revision.
+    const unchanged = previous?.historyRevision === historyRevision && Boolean(previous.coverage?.importedAt) && previous.commits?.version === COMMIT_EXTRACTOR_VERSION;
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      if (unchanged) {
+        this.writePullRequests(s.id, candidate.pullRequests);
+        this.db.prepare('UPDATE sessions SET metadata=?, imported_revision=?, locator=? WHERE id=?').run(JSON.stringify({ ...s, activity: previous!.activity, commits: previous!.commits }), candidate.revision, JSON.stringify(candidate.locator), s.id);
+        this.db.exec('COMMIT');
+        return;
+      }
       this.db.prepare('DELETE FROM messages WHERE session_id=?').run(s.id);
       this.db.prepare(`INSERT INTO messages (session_id,id,ordinal,data,time,is_user)
         SELECT ?,id,${reverse ? '(SELECT count(*)-1 FROM staged_messages)-ordinal' : 'ordinal'},data,time,is_user FROM staged_messages`).run(s.id);
@@ -303,17 +321,29 @@ export class SessionGraphStore {
         SELECT ?,message_id,content_hash,rowid,data FROM staged_variants`).run(s.id);
       writeEvents(this.db, s.id, iterate(this.db, 'SELECT data FROM messages WHERE session_id=? ORDER BY ordinal', s.id));
       const commits = writeCommits(this.db, s);
-      if (candidate.pullRequests !== undefined) {
-        this.db.prepare('DELETE FROM session_pull_requests WHERE session_id=?').run(s.id);
-        const insertPR = this.db.prepare('INSERT INTO session_pull_requests VALUES (?,?,?,?,?,?)');
-        for (const pr of candidate.pullRequests) insertPR.run(s.id, pr.host, pr.repository, pr.number, pr.url, pr.source);
-      }
+      this.writePullRequests(s.id, candidate.pullRequests);
       const activity = this.db.prepare(activitySQL).get(s.id);
       this.db.prepare('UPDATE sessions SET metadata=?, imported_revision=?, locator=? WHERE id=?').run(JSON.stringify({ ...s, activity, commits }), candidate.revision, JSON.stringify(candidate.locator), s.id);
       this.db.prepare('DELETE FROM search_cache WHERE id=?').run(s.id);
       this.db.prepare('DELETE FROM semantic_sessions WHERE session_id=?').run(s.id);
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+  private writePullRequests(id: string, pullRequests: Candidate['pullRequests']) {
+    if (pullRequests === undefined) return;
+    this.db.prepare('DELETE FROM session_pull_requests WHERE session_id=?').run(id);
+    const insert = this.db.prepare('INSERT INTO session_pull_requests VALUES (?,?,?,?,?,?)');
+    for (const pr of pullRequests) insert.run(id, pr.host, pr.repository, pr.number, pr.url, pr.source);
+  }
+  /** Everything the saved messages, events and commits are derived from. */
+  private stagedRevision(candidate: Candidate, partial: boolean, reverse: boolean) {
+    const s = candidate.session, hash = createHash('sha256');
+    hash.update(JSON.stringify([HISTORY_REVISION_VERSION, IMPORT_METADATA_VERSION, COMMIT_EXTRACTOR_VERSION, reverse, partial, s.source, s.created, s.forkID ?? null]));
+    for (const row of iterate(this.db, 'SELECT id, ordinal, time, is_user, data FROM staged_messages ORDER BY ordinal'))
+      hash.update(JSON.stringify([row.id, row.ordinal, row.time, row.is_user])).update(String(row.data)).update('\0');
+    for (const row of iterate(this.db, 'SELECT message_id, content_hash, data FROM staged_variants ORDER BY message_id, content_hash'))
+      hash.update(JSON.stringify([row.message_id, row.content_hash])).update(String(row.data)).update('\0');
+    return hash.digest('base64url');
   }
   replace(candidate: Candidate, messages: ImportedMessage[], partial: boolean, note?: string) {
     this.beginHistory();

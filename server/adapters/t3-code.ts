@@ -65,12 +65,14 @@ function projectRoots(db: DatabaseSync, ids: string[]): Map<string, string> {
   return roots;
 }
 
-function aggregates(db: DatabaseSync, table: string, ids: string[]): Map<string, [number, string]> {
+function aggregates(db: DatabaseSync, table: string, ids: string[], preferred = 'updated_at'): Map<string, [number, string]> {
   const result = new Map<string, [number, string]>();
   if (!hasTable(db, table)) return new Map();
+  const names = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(row => String(row.name)));
+  const latest = names.has(preferred) ? preferred : 'updated_at';
   for (const batch of batches(ids)) {
     const placeholders = batch.map(() => '?').join(',');
-    for (const row of db.prepare(`SELECT thread_id, COUNT(*) AS n, MAX(updated_at) AS latest FROM ${table} WHERE thread_id IN (${placeholders}) GROUP BY thread_id`).all(...batch))
+    for (const row of db.prepare(`SELECT thread_id, COUNT(*) AS n, MAX(${latest}) AS latest FROM ${table} WHERE thread_id IN (${placeholders}) GROUP BY thread_id`).all(...batch))
       result.set(string(row.thread_id), [Number(row.n), string(row.latest)]);
   }
   return result;
@@ -130,8 +132,12 @@ function discoverV2(db: DatabaseSync, path: string, databaseRevision: string) {
     FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL ORDER BY created_at, thread_id`).all();
   const ids = selected.map((row) => string(row.thread_id));
   const roots = projectRoots(db, selected.map((row) => string(row.project_id)));
-  const counts = aggregates(db, 'orchestration_v2_projection_messages', ids);
-  const items = aggregates(db, 'orchestration_v2_projection_turn_items', ids);
+  // T3 Code advances a thread's updated_at in the same projection transaction
+  // as every message, item, and run event, including in-place item updates.
+  // Counts and the newest position (read from the thread indexes, never the
+  // large payload rows) also catch inserts and deletions.
+  const counts = aggregates(db, 'orchestration_v2_projection_messages', ids, 'created_at');
+  const items = aggregates(db, 'orchestration_v2_projection_turn_items', ids, 'ordinal');
   const links = linkedSessions(db, ids);
   const sessions: Candidate[] = [], projects = new Map<string, ReturnType<typeof project>>(), warnings: string[] = [];
   const readPullRequests = pullRequests(db);
@@ -153,7 +159,7 @@ function discoverV2(db: DatabaseSync, path: string, databaseRevision: string) {
       linkedSessionIDs: links.get(nativeID) || [] });
     // Reprocess saved V2 activity after fixing tool labels misread as file paths.
     const prs = readPullRequests?.(nativeID);
-    const revisionParts = [3, row.updated_at, counts.get(nativeID), items.get(nativeID), links.get(nativeID)];
+    const revisionParts = [4, row.updated_at, counts.get(nativeID), items.get(nativeID), links.get(nativeID)];
     // Link mutations need not advance the thread timestamp.
     const revision = digest(prs ? [...revisionParts, prs] : revisionParts);
     sessions.push({ session, revision, pullRequests: prs, locator: { path, databaseRevision, threadID: nativeID, format: 'v2', metadataPartial: row.valid_payload ? '' : '1' } });

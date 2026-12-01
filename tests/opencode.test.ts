@@ -239,6 +239,28 @@ test('OpenCode pages are pinned to one private snapshot and unrelated sessions d
   await assert.rejects(adapter.read(candidate), /changed during import/);
 }));
 
+test('OpenCode V2 revisions follow each session event sequence, including in-place part edits', async () => fixture(async (_root, _path, db, adapter) => {
+  schema(db, 2); session(db, 2); session(db, 2, 'ses_other');
+  db.exec('CREATE TABLE event_sequence(aggregate_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, owner_id TEXT)');
+  db.exec("INSERT INTO event_sequence VALUES ('ses_test', 4, NULL), ('ses_other', 9, NULL)");
+  message(db, 2, 'tool', { type: 'assistant' }, [{ type: 'tool', state: { status: 'running' } }]);
+  const revisionOf = async (id: string) => (await adapter.discover()).sessions.find(c => c.session.nativeID === id)!.revision;
+  const before = await revisionOf('ses_test'), other = await revisionOf('ses_other');
+  // OpenCode completes a tool in place without touching the session row; its event commits the next sequence.
+  db.prepare("UPDATE session_part SET data=?, time_updated=? WHERE message_id='tool'").run(json({ type: 'tool', state: { status: 'completed', output: 'done' } }), at + 99);
+  db.exec("UPDATE event_sequence SET seq=5 WHERE aggregate_id='ses_test'");
+  assert.notEqual(await revisionOf('ses_test'), before);
+  assert.equal(await revisionOf('ses_other'), other);
+}));
+
+test('OpenCode sessions without an event sequence still detect in-place part edits', async () => fixture(async (_root, _path, db, adapter) => {
+  schema(db, 1); session(db, 1);
+  message(db, 1, 'tool', { role: 'assistant' }, [{ type: 'tool', state: { status: 'running' } }]);
+  const before = (await adapter.discover()).sessions[0].revision;
+  db.prepare("UPDATE part SET data=?, time_updated=? WHERE message_id='tool'").run(json({ type: 'tool', state: { status: 'completed', output: 'done' } }), at + 99);
+  assert.notEqual((await adapter.discover()).sessions[0].revision, before);
+}));
+
 test('OpenCode fails safely on corrupt or oversized history and retains previously imported messages', async () => fixture(async (_root, _path, db, adapter) => {
   schema(db, 1); session(db, 1);
   message(db, 1, 'user', { role: 'user' }, [{ type: 'text', text: 'Keep this saved history' }]);
