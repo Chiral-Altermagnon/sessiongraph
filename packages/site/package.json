@@ -10,6 +10,7 @@
     "typecheck": "pnpm generate && tsc --noEmit",
     "test": "pnpm generate && tsx --test tests/*.test.ts",
     "test:browser": "pnpm build && tsx tests/browser.ts",
+    "test:viewer": "tsx tests/viewer.browser.ts",
     "test:analytics": "tsx tests/analytics.browser.ts",
     "db:migrate": "PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK=1 prisma migrate deploy",
     "db:backfill-publications": "tsx server/backfill-publications.ts"

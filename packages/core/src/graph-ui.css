@@ -28,3 +28,6 @@
 .graph-help-rows svg { width: 14px; height: 14px; }
 .scene-labels .scene-label.month-label { padding: 3px 5px; background: transparent; letter-spacing: .085em; text-transform: uppercase; text-shadow: 0 1px 3px #080f12; }
 .scene-labels .scene-label.month-label.visible { opacity: .8; }
+.scene-labels .event-marker-icon { position: absolute; top: 0; left: 0; width: 12px; height: 12px; color: #d7e5df; opacity: 0; pointer-events: none; }
+.scene-labels .event-marker-icon.visible { opacity: .38; }
+.scene-labels .event-marker-icon svg { display: block; width: 12px; height: 12px; }
