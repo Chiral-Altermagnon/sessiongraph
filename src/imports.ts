@@ -51,11 +51,16 @@ export function createImports(onChange: (background: boolean) => Promise<void>, 
     timer = 0;
     polling = true;
     try {
-      const status = await request<ImportStatus>('import'); if (disposed) return; renderProgress(status);
-      if (status.running) timer = window.setTimeout(poll, 1000);
+      const status = await request<ImportStatus>('import'); if (disposed) return;
+      if (status.running) {
+        renderProgress(status);
+        timer = window.setTimeout(poll, 1000);
+      }
       else {
         const completedSetup = setupImport; setupImport = false;
         await onChange(background);
+        if (disposed) return;
+        renderProgress(status);
         if (!disposed && !background && !dialog.open && status.failed) notice(status.errors[0] || 'Import failed.');
         else if (!disposed && completedSetup && !status.failed) notice(status.imported + status.unchanged ? 'Your sessions are ready to explore.' : 'No conversations found. Choose other sources in Manage sources.');
       }
@@ -83,8 +88,6 @@ export function createImports(onChange: (background: boolean) => Promise<void>, 
       if (initialSetup) {
         setupImport = Boolean(sources?.length);
         if (view === startedView && dialog.open) dialog.close();
-        if (sources?.length) notice('Import started. You can explore the map as soon as your sessions are ready.');
-        await onChange(true);
       }
       if (disposed) return;
       window.clearTimeout(timer); timer = window.setTimeout(poll, 100);

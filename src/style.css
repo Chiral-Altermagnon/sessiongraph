@@ -261,6 +261,7 @@ summary::-webkit-details-marker { display: none; }
 .graph-message > svg { width: 28px; height: 28px; color: var(--mint); }
 .graph-message h3 { font-size: 18px; font-weight: 450; margin: 18px 0; color: #cde1d7; }
 .graph-message p { max-width: 350px; font-size: 13px; line-height: 1.8; color: #91b09f; }
+.graph-import-progress { width: min(280px, 100%); height: 8px; accent-color: var(--mint); }
 .loading-orbit { position: relative; width: 64px; height: 64px; }
 .loading-orbit span { position: absolute; inset: 0; border: 1px solid #b0e9d629; border-radius: var(--radius-round); transform: rotateX(55deg) rotateY(20deg); animation: orbit 3s linear infinite; }
 .loading-orbit span:nth-child(2) { animation-delay: -.8s; }

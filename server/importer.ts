@@ -36,7 +36,7 @@ export class Importer {
     this.job = this.run(ids || this.store.selected()).catch(error => { this.status.failed++; this.report('errors', storageFailure(error)?.message ?? 'Import failed. Try again.'); }).finally(() => {
       clearInterval(heartbeat);
       try { this.store.releaseImport(); } catch (error) { this.status.failed++; this.report('errors', storageFailure(error)?.message ?? 'Could not release the import lock.'); }
-      this.status.running = false; this.status.source = undefined; this.job = undefined;
+      this.status.running = false; this.status.source = undefined; this.status.progress = undefined; this.job = undefined;
     });
     return this.status;
   }
@@ -46,14 +46,18 @@ export class Importer {
     if (!messages.includes(message)) messages.push(message);
   }
   private async run(ids: string[]) {
-    for (const adapter of this.adapters.filter((a) => ids.includes(a.id))) {
+    const selected = this.adapters.filter((a) => ids.includes(a.id));
+    for (const [index, adapter] of selected.entries()) {
       this.status.source = adapter.id;
+      const progress: NonNullable<ImportStatus['progress']> = { sourceNumber: index + 1, sourceCount: selected.length, processed: 0 };
+      this.status.progress = progress;
       try {
         if (!await adapter.detect()) throw new Error('Source unavailable.');
         const discovery = await adapter.discover();
         const failedBefore = this.status.failed;
         const discoveryErrors = [...new Set(discovery.errors)];
         const seen = new Map(discovery.sessions.map((candidate) => [candidate.session.id, candidate]));
+        progress.total = seen.size;
         this.status.discovered += seen.size;
         for (const warning of discovery.warnings) this.report('warnings', warning);
         for (const error of discoveryErrors) this.report('errors', error);
@@ -68,7 +72,11 @@ export class Importer {
           // retried, even if the source has returned to its saved revision.
           const retry = !saved?.coverage?.importedAt || saved.importVersion !== IMPORT_METADATA_VERSION || saved.coverage.note?.startsWith('Latest import failed:') ||
             !this.store.commitsCurrent(candidate.session.id) || this.store.historyLimitedByOldBudget(saved);
-          if (!retry && saved?.revision === candidate.revision && this.store.revision(candidate.session.id) === candidate.revision) { this.store.upsert(candidate); this.status.unchanged++; continue; }
+          if (!retry && saved?.revision === candidate.revision && this.store.revision(candidate.session.id) === candidate.revision) {
+            this.store.upsert(candidate); this.status.unchanged++; progress.processed++;
+            if (progress.processed % 100 === 0) await yieldToIO();
+            continue;
+          }
           // New sessions need a pending row. Existing snapshots keep their
           // metadata and locator until replacement commits with their history.
           if (!saved) this.store.upsert(candidate);
@@ -100,6 +108,7 @@ export class Importer {
             if (this.status.errors.length < 30) this.report('errors', `${adapter.name}: ${detail}`);
             this.store.failed(candidate.session.id, detail);
           } finally { this.store.discardHistory(); }
+          progress.processed++;
           await yieldToIO();
         }
         const failed = this.status.failed - failedBefore;

@@ -12,6 +12,52 @@ import { claudeMessages } from '../server/adapters/claude';
 import { contentVersion, type CachedContent } from '../src/search/persistence';
 import type { Candidate, SessionAdapter } from '../server/adapters/types';
 
+test('import progress uses the current source’s deduplicated total and counts failed sessions as processed', { timeout: 5000 }, async () => {
+  const store = new SessionGraphStore(':memory:');
+  function gate() {
+    let resolve!: () => void;
+    const promise = new Promise<void>(done => { resolve = done; });
+    return { promise, resolve };
+  }
+  const discovery = gate(), firstRead = gate(), lastRead = gate(), nextSource = gate();
+  const candidate = (id: string): Candidate => ({ session: blankSession('test', id), revision: '1', locator: {} });
+  const adapter: SessionAdapter = {
+    id: 'test', name: 'Test', description: '', capabilities: { history: true, forks: false, children: false, files: false },
+    async detect() { return true; },
+    async discover() {
+      await discovery.promise;
+      return { sessions: [candidate('first'), candidate('first'), candidate('last')], projects: [], warnings: [] };
+    },
+    async read(entry) {
+      if (entry.session.id === 'test:first') throw new Error('Unreadable history');
+      firstRead.resolve();
+      await lastRead.promise;
+      return { messages: [blankMessage('m', 1, 'user')] };
+    },
+  };
+  const second: SessionAdapter = { ...adapter, id: 'second', async discover() {
+    nextSource.resolve();
+    return { sessions: [], projects: [], warnings: [] };
+  } };
+  const importer = new Importer(store, [adapter, second]);
+  try {
+    assert.deepEqual(importer.start(['test', 'second']).progress, { sourceNumber: 1, sourceCount: 2, processed: 0 });
+    discovery.resolve();
+    await firstRead.promise;
+    assert.deepEqual(importer.status.progress, { sourceNumber: 1, sourceCount: 2, processed: 1, total: 2 });
+    lastRead.resolve();
+    await nextSource.promise;
+    assert.deepEqual(importer.status.progress, { sourceNumber: 2, sourceCount: 2, processed: 0 });
+    await importer.settled();
+    assert.equal(importer.status.progress, undefined);
+    assert.equal(importer.status.imported, 1);
+    assert.equal(importer.status.failed, 1);
+  } finally {
+    discovery.resolve(); lastRead.resolve();
+    await importer.settled(); store.close();
+  }
+});
+
 test('SQLite imports deduplicate native identities and messages; changed history replaces atomically and survives reopening', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'sessiongraph-store-')), path = join(directory, 'sessiongraph.sqlite');
   let store = new SessionGraphStore(path), readCount = 0, revision = 'v1', fail = false;
