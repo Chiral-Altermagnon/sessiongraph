@@ -158,8 +158,9 @@ export function createPublicViewer(host: HTMLElement, input: PublicGraph, option
     const { min: earliest, max: latest } = days === 'ytd' ? viewDateBounds({ days, fromDate: '', toDate: '' })
       : { min: days ? Math.max(...value.sessions.map(publicSessionRecency)) - days * 86400_000 : 0, max: Infinity };
     visible = value.sessions.filter(s => {
-      const recency = publicSessionRecency(s);
-      return (!project.value || String(s.group) === project.value) && (!harness.value || s.harness === harness.value) && recency >= earliest && recency <= latest;
+      // Match the private viewer: recent activity must not pull old trails into a date preset.
+      const created = s.timestamps?.created ?? 0;
+      return (!project.value || String(s.group) === project.value) && (!harness.value || s.harness === harness.value) && created >= earliest && created <= latest;
     }).sort(newestPublicSessionFirst);
     if (!reuseLayout || visible.length !== value.sessions.length) graph = publicGraphLayout(value, new Set(visible.map(s => s.id)));
     sessionCount = playbackSessions(graph.nodes.map(n => n.session)); tokens = playbackTokens(graph.nodes.map(n => n.session), { allSources: true });

@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
+import { DEFAULT_PUBLISHING, publishableGraph } from '@sessiongraph/core/public-graph';
+import { blankSession } from '../../../server/adapters/common';
 
 // Use only the public viewer's bundled CSS, never the desktop app's stylesheet.
 const bundle = await build({
   absWorkingDir: fileURLToPath(new URL('../../../', import.meta.url)),
   entryPoints: ['packages/core/src/public-viewer.ts'],
-  bundle: true, write: false, outfile: 'public-viewer.js',
+  bundle: true, write: false, outfile: 'public-viewer.js', format: 'iife', globalName: 'PublicViewer',
 });
 const css = bundle.outputFiles.find(file => file.path.endsWith('.css'));
 assert.ok(css, 'the public viewer includes its styles');
@@ -48,6 +50,42 @@ try {
   assert.deepEqual(await styles(), [{ ...hidden, x: 180, y: 140 }, hidden],
     'culled icons disappear instead of leaving stale icons behind during camera movement');
   console.log('Verified public marker positioning, SVG sizing, and visibility without desktop CSS.');
+
+  const now = Date.now(), day = 86400_000;
+  const created = [new Date(new Date(now).getFullYear() - 1, 0, 1).getTime(), ...[180, 60, 20, 3, 0].map(days => now - days * day)];
+  const graph = publishableGraph(created.map((time, index) => ({
+    ...blankSession('codex', `range-${index}`), created: time,
+    activity: { firstMessageAt: time, lastMessageAt: now, userMessages: 1, untimedUserMessages: 0 },
+  })), DEFAULT_PUBLISHING);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.setContent(`<style>${css.text}</style><div id="viewer" style="width:1400px;height:950px"></div>`);
+  await page.addScriptTag({ content: bundle.outputFiles.find(file => file.path.endsWith('.js'))!.text });
+  await page.evaluate(graph => {
+    const scope = window as typeof window & {
+      PublicViewer: typeof import('../../core/src/public-viewer');
+      viewer: ReturnType<typeof import('../../core/src/public-viewer').createPublicViewer>;
+    };
+    scope.viewer = scope.PublicViewer.createPublicViewer(document.querySelector<HTMLElement>('#viewer')!, graph);
+  }, graph);
+  const diagnostics = () => page.evaluate(() => (window as typeof window & {
+    viewer: ReturnType<typeof import('../../core/src/public-viewer').createPublicViewer>;
+  }).viewer.diagnostics());
+  assert.equal((await diagnostics()).nodes, created.filter(time => time >= new Date(new Date(now).getFullYear(), 0, 1).getTime()).length,
+    'YTD excludes sessions created last year even if they were recently active');
+  for (const [label, count] of [['7D', 2], ['30D', 3], ['90D', 4], ['All', 6], ['7D', 2]] as const) {
+    await page.getByRole('button', { name: label, exact: true }).click();
+    const state = await diagnostics();
+    assert.equal(state.nodes, count, `${label} filters by creation date, not recent activity`);
+    assert.deepEqual(state.timeRange, [created[created.length - count], now],
+      `${label} fits the filtered date range instead of stretching back to an old session`);
+    assert.deepEqual(state.timeFrame, { start: state.timeRange![0], end: now });
+    assert.equal(await page.locator('[data-count]').textContent(), String(count));
+    assert.equal(await page.getByRole('button', { name: label, exact: true }).getAttribute('aria-pressed'), 'true');
+  }
+  await page.evaluate(() => (window as typeof window & {
+    viewer: ReturnType<typeof import('../../core/src/public-viewer').createPublicViewer>;
+  }).viewer.dispose());
+  console.log('Verified public date presets exclude old active sessions and refit when switching ranges.');
 } finally {
   await browser.close();
 }
