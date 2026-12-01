@@ -6,6 +6,8 @@ import { LibrarySettingsSaver, type LibrarySettingsPatch } from '../src/library-
 test('saved view state keeps false toggles and custom dates while rejecting malformed ranges and filters', () => {
   assert.equal(normalizeViewState(undefined).days, 'ytd');
   assert.equal(normalizeViewState(undefined).includeArchived, false);
+  assert.equal(normalizeViewState(undefined).includeChildren, false, 'subagent sessions are hidden by default');
+  assert.equal(normalizeViewState({ includeChildren: true }).includeChildren, true, 'an explicit choice to show them is kept');
   assert.equal(normalizeViewState({ includeArchived: true, days: 30 }).includeArchived, true);
   assert.deepEqual(normalizeViewState(null), DEFAULT_VIEW_STATE);
   assert.deepEqual(normalizeViewState({ days: 400, fromDate: '2026-02-31', toDate: 'invalid', includeChildren: 'false', directory: 'x'.repeat(4097) }), DEFAULT_VIEW_STATE);

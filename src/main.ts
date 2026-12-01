@@ -70,7 +70,7 @@ let directory = '';
 let days: ViewState['days'] = DEFAULT_VIEW_STATE.days;
 let fromDate = '';
 let toDate = '';
-let includeChildren = true;
+let includeChildren = DEFAULT_VIEW_STATE.includeChildren;
 let includeArchived = false;
 let detailRequest = 0;
 let detailController: AbortController | undefined, timelineController: AbortController | undefined;
@@ -122,7 +122,7 @@ $('#app').innerHTML = `
         <div class="filter-row"><div class="select-wrap"><select id="source" data-source-icons="/sources" aria-label="Session source"><option value="">All sources</option></select>${icon('chevron-down')}</div><button class="icon-button" id="manage-sources" aria-label="Manage sources" title="Import sources">${icon('sliders-horizontal')}</button></div>
         <div class="select-wrap">${icon('folder')}<select id="project" aria-label="Project"><option value="">All projects</option></select>${icon('chevron-down')}</div>
         <div class="select-wrap">${icon('git-branch')}<select id="directory" aria-label="Worktree or directory"><option value="">All directories</option></select>${icon('chevron-down')}</div>
-        <div class="filter-toggles"><label><input type="checkbox" id="children" checked/><span>Subagent sessions</span></label></div>
+        <div class="filter-toggles"><label><input type="checkbox" id="children"/><span>Subagent sessions</span></label></div>
       </div>
       <nav class="session-list" id="session-list" aria-label="Sessions"><div class="list-loading">${[0, 1, 2, 3, 4].map(() => '<div class="skeleton"></div>').join('')}</div></nav>
   </aside>
@@ -544,9 +544,11 @@ function updateShareButton(reset = false) {
 
 function resetFilters(reveal?: Session) {
   sourceID = ''; $<HTMLSelectElement>('#source').value = '';
-  projectID = ''; directory = ''; days = reveal ? 0 : DEFAULT_VIEW_STATE.days; fromDate = ''; toDate = ''; includeChildren = true; includeArchived = reveal?.archived === true;
+  projectID = ''; directory = ''; days = reveal ? 0 : DEFAULT_VIEW_STATE.days; fromDate = ''; toDate = ''; includeArchived = reveal?.archived === true;
+  // Revealing a subagent must show it; otherwise subagents stay hidden by default.
+  includeChildren = reveal ? Boolean(reveal.parentID && !reveal.forkID) || DEFAULT_VIEW_STATE.includeChildren : DEFAULT_VIEW_STATE.includeChildren;
   $<HTMLSelectElement>('#project').value = '';
-  $<HTMLInputElement>('#children').checked = true;
+  $<HTMLInputElement>('#children').checked = includeChildren;
   dateRange.setRange('', '');
   updateDirectories();
   updateFilters(true);
