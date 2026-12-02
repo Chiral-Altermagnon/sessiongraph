@@ -8,7 +8,7 @@ import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { connectionPositions, hash, headPosition, orbPosition, progressX, timeX } from './layout';
 import { monthTicks } from './month-ticks';
 import { cometTrails } from './comet-trails';
-import { ForkLinks } from './fork-links';
+import { ForkLinks, forkCurve } from './fork-links';
 import { Constellations } from './constellations';
 
 /** Similarity links shown on an idle graph in the default Highlights mode. */
@@ -540,12 +540,6 @@ export class TimelineScene {
     group.add(lines);
   }
 
-  private edgeCurve(a: [number, number, number], b: [number, number, number]) {
-    const from = new THREE.Vector3(...a), to = new THREE.Vector3(...b);
-    const reach = Math.max(Math.abs(b[0] - a[0]) * .55, Math.min(14, from.distanceTo(to) * .45), 2);
-    return new THREE.CubicBezierCurve3(from, new THREE.Vector3(a[0] + reach, a[1], a[2]), new THREE.Vector3(b[0] - reach, b[1], b[2]), to);
-  }
-
   private branchCurve(from: GraphNode, to: GraphNode, kind: Graph['edges'][number]['kind']) {
     const [a, b] = connectionPositions(from, to);
     const start = spiralPosition(from, a[0]), end = spiralPosition(to, b[0]);
@@ -555,7 +549,7 @@ export class TimelineScene {
       // animated, glowing ribbon as forks and retaining exact attachment points.
       return new THREE.CubicBezierCurve3(origin, origin.clone().lerp(target, 1 / 3), origin.clone().lerp(target, 2 / 3), target);
     }
-    return this.edgeCurve(start, end);
+    return forkCurve(new THREE.Vector3(...start), new THREE.Vector3(...end));
   }
 
   private addForks(edges: Graph['edges'], group: THREE.Group, depths?: number[]) {
@@ -563,7 +557,7 @@ export class TimelineScene {
     const selected = group === this.selectionGroup;
     const links = new ForkLinks(edges.map((edge, index) => {
       const from = this.nodeByID.get(edge.from)!, to = this.nodeByID.get(edge.to)!;
-      return { curve: this.branchCurve(from, to, edge.kind), child: this.nodeIndices.get(edge.to)!, delay: (depths?.[index] || 0) * .12, color: new THREE.Color(edge.kind === 'fork' ? '#edbc8d' : '#bda6ef') };
+      return { curve: this.branchCurve(from, to, edge.kind), child: this.nodeIndices.get(edge.to)!, delay: (depths?.[index] || 0) * .12, color: new THREE.Color(edge.kind === 'fork' ? '#edbc8d' : '#bda6ef'), from: nodeColor(from), to: nodeColor(to) };
     }), { uPixelScale: this.cometUniforms.uPixelScale, uPixelRatio: this.markerUniforms.uPixelRatio, uContextFocus: selected ? { value: 0 } : this.focusUniforms.uFocus }, selected);
     links.group.visible = this.preferences.relationships;
     links.update(this.nodeReveal, selected && this.motion ? 0 : Infinity); group.add(links.group); return links;

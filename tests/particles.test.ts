@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { makeGraph, progressX } from '@sessiongraph/core/layout';
 import { crossedMessages, graphFamily, PARTICLE_BUDGETS, particleSample, scrubImpulse } from '@sessiongraph/core/particle-motion';
 import { SceneParticles } from '@sessiongraph/core/scene-particles';
-import { ForkLinks } from '@sessiongraph/core/fork-links';
+import { ForkLinks, forkCurve } from '@sessiongraph/core/fork-links';
 import { DEFAULT_PREFERENCES } from '@sessiongraph/core/preferences';
 import type { Graph, Session } from '@sessiongraph/core/types';
 import type { TimelineSummary } from '@sessiongraph/core/timeline';
@@ -201,6 +201,37 @@ test('selection-family ribbons light up in depth order and reduced motion reveal
     assert.equal(links.samples()[1], 0);
     links.update(new Float32Array([1, .5]));
     assert.deepEqual(links.samples(), [1, .5], 'no motion delays when elapsed is omitted');
+  } finally {
+    links.group.traverse(object => { const mesh = object as THREE.Mesh; mesh.geometry?.dispose(); if (mesh.material instanceof THREE.Material) mesh.material.dispose(); });
+  }
+});
+
+test('fork ribbons cross lanes as one gentle S without hairpins at either trail', () => {
+  for (const lateral of [9, 24, 90]) {
+    const a = new THREE.Vector3(10, 0, 0), b = new THREE.Vector3(10, lateral, lateral * .2);
+    const curve = forkCurve(a, b), across = new THREE.Vector3(0, b.y, b.z).normalize();
+    assert.ok(curve.getPoint(0).equals(a) && curve.getPoint(1).equals(b), 'exact attachment points');
+    for (const t of [0, 1]) {
+      const tangent = curve.getTangent(t);
+      assert.ok(tangent.x > .1, 'leans forward in time out of the parent and into the child');
+      assert.ok(tangent.dot(across) > .3, 'heads across toward the child rather than along the time axis');
+    }
+    const points = curve.getPoints(200);
+    assert.ok(points.every(point => Math.abs(point.x - a.x) < 4.2), 'stays near the fork time');
+    // Progress across lanes never reverses: no hook back toward the parent.
+    points.slice(1).forEach((point, index) => assert.ok(point.clone().sub(points[index]).dot(across) >= 0));
+  }
+});
+
+test('fork ribbons blend from the parent trail color to the child trail color', () => {
+  const curve = forkCurve(new THREE.Vector3(), new THREE.Vector3(0, 20, 0));
+  const parent = new THREE.Color('#00ff00'), child = new THREE.Color('#ff00ff');
+  const links = new ForkLinks([{ curve, color: new THREE.Color('white'), from: parent, to: child, child: 0 }, { curve, color: new THREE.Color('white'), child: 1 }],
+    { uPixelScale: { value: 1000 }, uPixelRatio: { value: 1 }, uContextFocus: { value: 0 } });
+  try {
+    const geometry = (links.group.children[0] as THREE.Mesh).geometry;
+    assert.deepEqual(Array.from(geometry.getAttribute('fromColor').array), [...parent.toArray(), 1, 1, 1]);
+    assert.deepEqual(Array.from(geometry.getAttribute('toColor').array), [...child.toArray(), 1, 1, 1], 'unspecified ends keep the relationship color');
   } finally {
     links.group.traverse(object => { const mesh = object as THREE.Mesh; mesh.geometry?.dispose(); if (mesh.material instanceof THREE.Material) mesh.material.dispose(); });
   }
