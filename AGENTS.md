@@ -29,6 +29,11 @@
 - Graph endpoints use latest saved message time, then session creation—not metadata `updated`. Do not invent times for untimed events. `ImportedMessage.events: undefined` is legacy flattened history; `[]` explicitly means no events.
 - File details must be lazy and bounded. Prefer snapshots; fallback edit evidence requires successful tool results, not requests or reads.
 
+## UI copy
+
+- Say what things are and do. No negative framing or defensive disclaimers that answer a worry the reader never had ("Not a recorded connection", "never alters your history", "nothing is uploaded"); state the positive fact ("Based on saved prompts", "Saved on this computer") or cut the sentence.
+- Negatives are fine for factual states: errors, missing values ("Not recorded"), and required coverage disclosures ("Partial history").
+
 ## Documentation
 
 - Code, schemas, and tests are the primary source of truth. Keep docs focused on current user workflows, setup, safety, and non-obvious constraints; link to code or generated help instead of duplicating implementation details.

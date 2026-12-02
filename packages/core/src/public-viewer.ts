@@ -53,7 +53,7 @@ export function createPublicViewer(host: HTMLElement, input: PublicGraph, option
     <div class="public-tooltip" hidden></div>
     <section class="public-playback public-panel timeline-controls" aria-label="Timeline controls">${playbackControls(`<span class="public-period-label">${icon('clock')}<span data-range-label>Timeline</span></span><div class="range-buttons" role="group" aria-label="Date range"><button type="button" data-days="7">7D</button><button type="button" data-days="30">30D</button><button type="button" data-days="90">90D</button><button type="button" data-days="ytd" title="Year to date">YTD</button><button type="button" data-days="0">All</button></div><select data-speed aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>${graphButton('x', 'Close timeline', { 'data-close-timeline': true })}`, {}, { showCoverage: false })}</section>
     ${shortcutHints(['fit', 'clear'], 'public-hints')}
-    ${graphHelp(helpID, ['fit', 'clear'], '<p>Each trail follows a session to its latest message. Only fork and child links represent ancestry; dotted arcs connect similar sessions.</p>')}
+    ${graphHelp(helpID, ['fit', 'clear'], '<p>Each trail follows a session to its latest message. Fork and child links show where a session came from. Dotted arcs connect sessions with similar prompts.</p>')}
     <p class="public-announcement" role="status"></p>`;
   const $ = <T extends HTMLElement = HTMLElement>(selector: string) => host.querySelector<T>(selector)!;
   if (options.profileCard) $('.public-left').prepend(options.profileCard);

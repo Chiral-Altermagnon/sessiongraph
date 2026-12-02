@@ -28,7 +28,7 @@ export function semanticProgress(status: SemanticStatus): { label: string; progr
 /** One status sentence shared by Settings and the search panel. */
 export function describeSemantic(status: SemanticStatus): { text: string; progress?: number; short: string } {
   const sessions = `${status.indexed.toLocaleString()} / ${status.total.toLocaleString()} sessions`;
-  if (!status.enabled) return { text: status.indexed ? `Off. ${status.indexed.toLocaleString()} sessions keep saved vectors until you delete them.` : 'Off. Nothing is downloaded or indexed.', short: 'Meaning · off' };
+  if (!status.enabled) return { text: status.indexed ? `Off. ${status.indexed.toLocaleString()} sessions keep saved vectors until you delete them.` : 'Off.', short: 'Meaning · off' };
   if (status.state === 'error') return { text: `Paused by an error: ${status.error || 'unknown error'}. Retrying shortly.`, short: 'Meaning · error' };
   if (status.state === 'downloading' && status.download) return { text: `Downloading model · ${megabytes(status.download.received)} of ${megabytes(status.download.total)}`, progress: status.download.received / Math.max(1, status.download.total), short: 'Meaning · downloading model' };
   if (status.state === 'paused') return { text: `Paused · ${sessions} indexed.`, progress: status.indexed / Math.max(1, status.total), short: 'Meaning · paused' };

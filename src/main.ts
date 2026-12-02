@@ -135,7 +135,7 @@ $('#app').innerHTML = `
     </section>
   </div>
   ${graphHelp('help-dialog', ['search', 'fit', 'panels', 'clear'], `
-    <p>Search also opens with ⌘/Ctrl K. Each trail follows a session to its latest saved message. Only fork and child links represent ancestry; dotted arcs connect similar sessions. Click an arc to compare the two.</p>`)}
+    <p>Search also opens with ⌘/Ctrl K. Each trail follows a session to its latest saved message. Fork and child links show where a session came from. Dotted arcs connect sessions with similar prompts; click one to compare the two.</p>`)}
   <div id="toast" class="toast" role="status" hidden></div>
   ${shortcutHints(['search', 'fit', 'panels', 'clear'], 'shortcut-hints')}
 `;

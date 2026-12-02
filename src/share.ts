@@ -89,7 +89,7 @@ async function exportAnimation(safe: Graph, preferences: Preferences, signal: Ab
 
 export function createPlaybackShare(visibility: () => void, publish: () => void) {
   const dialog = document.createElement('dialog'); dialog.className = 'share-dialog'; dialog.setAttribute('aria-labelledby', 'share-title');
-  dialog.innerHTML = `<p>Create a private MP4 video. Project and session names are hidden, and nothing is uploaded.</p>
+  dialog.innerHTML = `<p>Create a private MP4 video, saved on this computer with project and session names anonymized.</p>
     <div class="share-preview"><video aria-label="SessionGraph playback with hidden project and session names" muted loop playsinline controls hidden></video><div class="share-progress"><progress max="100" value="0" aria-label="Creating video"></progress><span role="status">Creating video… 0%</span></div></div>
     <p class="share-notice" role="status" hidden></p>
     <div class="share-actions"><button class="text-button share-close">Cancel</button><button class="secondary-button share-retry" hidden>Try again</button><a class="secondary-button share-x" target="_blank" rel="noopener noreferrer" hidden>Share in X</a><button class="secondary-button share-system" aria-label="Open share tray" aria-controls="playback-share-tray" aria-expanded="false" hidden>Share…</button><button class="primary-button share-save" hidden>Save MP4</button></div>

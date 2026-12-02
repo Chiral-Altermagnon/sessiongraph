@@ -34,7 +34,7 @@ export function createSettings(callbacks: { publishing: () => void; change: (pat
         <div class="settings-note"><span>Selections apply when you import. History locations save separately. Previously saved history is kept.</span><button class="secondary-button settings-import" disabled>Import selected sources</button></div>
       </section>
       <section id="settings-search" role="tabpanel" aria-labelledby="settings-tab-search" hidden><h3>Search</h3><p class="settings-description">Keyword search is always on. Semantic search also finds sessions by meaning, across languages, and enables Similar sessions and Topic grouping.</p>
-        <label class="setting-row"><span><strong>Semantic search</strong><small>Runs a local embedding model (EmbeddingGemma 300M, about 331 MB, Gemma Terms of Use) on your saved prompts and titles. The model downloads once from Hugging Face without session content. Indexing and search stay on this computer.</small></span><input class="settings-semantic" type="checkbox" role="switch" aria-label="Semantic search"/></label>
+        <label class="setting-row"><span><strong>Semantic search</strong><small>Runs a local embedding model (EmbeddingGemma 300M, about 331 MB, Gemma Terms of Use) on your saved prompts and titles. The model downloads once from Hugging Face. Your sessions, indexing, and search stay on this computer.</small></span><input class="settings-semantic" type="checkbox" role="switch" aria-label="Semantic search"/></label>
         <progress class="settings-semantic-progress" max="1" value="0" hidden></progress>
         <div class="settings-note"><span class="settings-semantic-status" role="status">Checking…</span><button class="secondary-button settings-semantic-pause" hidden>Pause</button><button class="text-button settings-semantic-delete" hidden>Delete semantic data</button></div>
         <p class="settings-footnote">Indexing runs in the background while SessionGraph is open, newest sessions first, and resumes after restarts. Large libraries take a while on the first pass (roughly an hour for 5,000 sessions on a recent laptop); later updates take seconds. Deleting semantic data removes the model and vectors; imported history stays.</p>
@@ -49,7 +49,7 @@ export function createSettings(callbacks: { publishing: () => void; change: (pat
       <section id="settings-graphics" role="tabpanel" aria-labelledby="settings-tab-graphics" hidden><h3>Graphics</h3><p class="settings-description">Adjust rendering quality and graph appearance.</p>
         ${select('quality', 'Render quality', 'Performance uses 1× resolution and skips post-process effects.', [['performance', 'Performance'], ['balanced', 'Balanced'], ['high', 'High fidelity']])}
         ${range('bloom', 'Glow strength', 'Soft light around bright nodes; disabled in Performance.', 0, 75)}
-        ${range('nodeScale', 'Node size', 'Scale the lights without changing their positions.', 60, 180)}
+        ${range('nodeScale', 'Node size', 'Scale the lights in place.', 60, 180)}
         ${toggle('stars', 'Starfield', 'A faint field of stars behind the timeline.')}
         ${toggle('labels', 'Graph labels', 'Month labels, cluster names, and the selected session title.')}
         ${toggle('focusDimming', 'Focus dimming', 'Dim surrounding nodes when a session is selected.')}
@@ -63,15 +63,15 @@ export function createSettings(callbacks: { publishing: () => void; change: (pat
         ${select('constellations', 'Similarity constellations', 'Arcs between sessions with similar prompts; brighter means more similar. Highlights shows a few of the strongest when nothing is selected, then the selected session’s matches. Requires semantic search.', [['selected', 'Highlights'], ['all', 'All strong links'], ['off', 'Off']])}
         ${toggle('messageDots', 'Message dots', 'User and assistant messages, colored to match the selected session.')}
         ${range('playbackSpeed', 'Playback speed', '1× plays the full timeline in 15 seconds.', .25, 3, '×', .25)}
-        <p class="settings-footnote">Flow is decorative. Message dots reflect saved timestamps; visual settings never alter your history.</p>
+        <p class="settings-footnote">Message dots sit at their saved times. Flow is a visual effect.</p>
       </section>
       <section id="settings-privacy" role="tabpanel" aria-labelledby="settings-tab-privacy" hidden><h3>Privacy</h3><p class="settings-description">Local storage and network access.</p>
         <div class="settings-note"><span><strong>Public profile</strong><br>Choose which usage fields to share. Nothing uploads until you review a preview and publish.</span><button class="secondary-button settings-publishing">Publishing settings</button></div>
-        <div class="setting-row"><span><strong>Processed on this computer</strong><small>Importing, indexing, search, and visualization run locally. Imports read your selected sources without changing them or starting an AI agent.</small></span></div>
-        <div class="setting-row"><span><strong>Semantic search is opt-in</strong><small>When enabled, SessionGraph downloads its embedding model from Hugging Face once. That request contains no session content. Embedding and semantic search run locally.</small></span></div>
-        <div class="setting-row"><span><strong>Update checks use the internet</strong><small>Desktop update checks and downloads contact GitHub without session content. npm installation contacts its registry. These services receive ordinary connection metadata, including your public IP address.</small></span></div>
+        <div class="setting-row"><span><strong>Processed on this computer</strong><small>Importing, indexing, search, and visualization run locally. Imports only read your selected sources.</small></span></div>
+        <div class="setting-row"><span><strong>Semantic search is opt-in</strong><small>When enabled, SessionGraph downloads its embedding model from Hugging Face once. Your sessions stay on this computer, where embedding and semantic search run.</small></span></div>
+        <div class="setting-row"><span><strong>Update checks use the internet</strong><small>Desktop update checks and downloads contact GitHub, and npm installation contacts its registry. Your sessions stay on this computer. These services receive ordinary connection metadata, including your public IP address.</small></span></div>
         <div class="setting-row"><span><strong>Continuing a session is your choice</strong><small>Explicitly launching another harness lets it read the selected context. It may contact its model provider under its own privacy settings.</small></span></div>
-        <div class="setting-row"><span><strong>Local storage is not encrypted by SessionGraph</strong><small>Saved conversations, search text, and handoff files rely on your device's access controls. Disk encryption and backup or sync settings affect confidentiality. Deselecting a source keeps previously imported history.</small></span></div>
+        <div class="setting-row"><span><strong>Protected by your device's security</strong><small>Saved conversations, search text, and handoff files are stored as plain local files, protected by your device's access controls. Disk encryption and backup or sync settings affect confidentiality. Deselecting a source keeps previously imported history.</small></span></div>
       </section>
     </div></div><footer class="settings-footer"><span class="settings-save-status" role="status">Changes save automatically on this device.</span><button class="text-button settings-reset">Restore defaults</button><button class="primary-button settings-done">Done</button></footer>`;
   document.body.append(dialog);

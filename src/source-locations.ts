@@ -7,13 +7,13 @@ const escape = (value: string) => value.replace(/[&<>"']/g, c => ({ '&': '&amp;'
 interface LocationOptions { checked?: boolean; disabled?: boolean; settings?: boolean; desktop?: boolean }
 
 export function sourceLocationContents(source: SourceStatus, options: LocationOptions = {}) {
-  const hint = source.pathHint || 'Choose the harness history root, not its executable or project working directory.';
+  const hint = source.pathHint || 'Choose the folder where this harness keeps its history.';
   return `${sourceOption(source, options)}${source.pathSupported ? `<details class="source-location"><summary>History location <span>${source.path ? 'Custom' : 'Automatic'}</span></summary>
     <form class="source-location-form"><fieldset ${options.disabled ? 'disabled' : ''}>
       <p class="source-location-hint">${escape(hint)}</p>
       <label>History path<input class="source-path" aria-label="${escape(source.name)} history path" value="${escape(source.path || '')}" placeholder="Automatic — paste an absolute path to override" spellcheck="false" autocomplete="off"/></label>
       <div class="source-location-actions">${options.desktop ? '<button type="button" class="secondary-button source-browse">Browse…</button>' : ''}<button type="submit" class="secondary-button">Save path</button><button type="button" class="text-button source-automatic">Automatic</button></div>
-      <p class="source-location-note">Only this harness is affected. Automatic restores environment/default discovery. Saving does not start an import or grant filesystem access.</p>
+      <p class="source-location-note">Applies to this harness. Automatic restores default discovery. Takes effect on the next import.</p>
     </fieldset></form><p class="source-location-status" role="status"></p></details>` : ''}`;
 }
 
