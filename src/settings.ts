@@ -60,7 +60,7 @@ export function createSettings(callbacks: { publishing: () => void; change: (pat
         ${toggle('trailFlow', 'Flowing trails', 'A decorative pulse along each lifetime; respects Motion.')}
         ${range('trailSpeed', 'Flow speed', 'How quickly the light travels along the trails.', 10, 100)}
         ${toggle('relationships', 'Relationship links', 'Show recorded fork and child connections.')}
-        ${select('constellations', 'Similarity constellations', 'Arcs between sessions with similar prompts; brighter means more similar. Highlights shows a few of the strongest when nothing is selected, then the selected session’s matches. Requires semantic search. Similarity is never recorded ancestry.', [['selected', 'Highlights'], ['all', 'All strong links'], ['off', 'Off']])}
+        ${select('constellations', 'Similarity constellations', 'Arcs between sessions with similar prompts; brighter means more similar. Highlights shows a few of the strongest when nothing is selected, then the selected session’s matches. Requires semantic search.', [['selected', 'Highlights'], ['all', 'All strong links'], ['off', 'Off']])}
         ${toggle('messageDots', 'Message dots', 'User and assistant messages, colored to match the selected session.')}
         ${range('playbackSpeed', 'Playback speed', '1× plays the full timeline in 15 seconds.', .25, 3, '×', .25)}
         <p class="settings-footnote">Flow is decorative. Message dots reflect saved timestamps; visual settings never alter your history.</p>

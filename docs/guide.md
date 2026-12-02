@@ -245,7 +245,9 @@ to navigate; **All history / Current view** changes scope (**Alt+S**).
 - Meaning-only hits are labeled **Similar meaning**. Quoted phrases, `in:` fields,
   and session IDs remain keyword-only.
 - **Similar sessions**, topic grouping, and similarity constellations describe
-  prompt similarity, never recorded ancestry.
+  prompt similarity; fork and child links show recorded ancestry.
+- Hover a similarity arc in the graph to see its score; click it to compare the
+  two sessions in a small **Similarity** panel.
 - **Preview shortened. Full content is saved locally.** indicates read-time clipping,
   not missing source content. **Partial history** describes actual coverage gaps.
 

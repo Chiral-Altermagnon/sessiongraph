@@ -9,7 +9,7 @@ import { connectionPositions, hash, headPosition, orbPosition, progressX, timeX 
 import { monthTicks } from './month-ticks';
 import { cometTrails } from './comet-trails';
 import { ForkLinks, forkCurve } from './fork-links';
-import { Constellations } from './constellations';
+import { Constellations, type SimilarityLink } from './constellations';
 
 /** Similarity links shown on an idle graph in the default Highlights mode. */
 const HIGHLIGHTS = 32;
@@ -119,6 +119,9 @@ export class TimelineScene {
   private constellationFrame = 0;
   private strongLinks?: Constellations;
   private strongPairs: [string, string, number][] = [];
+  /** Pointer and click state for similarity arcs, by session pair so rebuilds keep it. */
+  private hoveredLink: SimilarityLink | null = null;
+  private activeLink: Pick<SimilarityLink, 'from' | 'to'> | null = null;
   private headDirection = new THREE.Vector3();
   private revealAttribute?: THREE.BufferAttribute;
   private revealsActive = false;
@@ -140,6 +143,8 @@ export class TimelineScene {
   private onHover: (node: GraphNode | null, x: number, y: number) => void;
   private onEvent: (id: string) => void;
   private onEventHover: (item: TimelineSummary | null, count: number, x: number, y: number) => void;
+  private onLinkHover?: (link: SimilarityLink | null, x: number, y: number) => void;
+  private onLink?: (link: SimilarityLink) => void;
 
   constructor(private container: HTMLElement, callbacks: {
     onSelect: (id: string | null) => void;
@@ -147,11 +152,16 @@ export class TimelineScene {
     onPlaybackInterrupt: () => void;
     onEvent: (id: string) => void;
     onEventHover: (item: TimelineSummary | null, count: number, x: number, y: number) => void;
+    /** Similarity arcs are interactive only when these are provided. */
+    onLinkHover?: (link: SimilarityLink | null, x: number, y: number) => void;
+    onLink?: (link: SimilarityLink) => void;
   }, private options: { manual?: boolean; panels?: HTMLElement[]; focusTop?: number } = {}) {
     this.onSelect = callbacks.onSelect;
     this.onHover = callbacks.onHover;
     this.onEvent = callbacks.onEvent;
     this.onEventHover = callbacks.onEventHover;
+    this.onLinkHover = callbacks.onLinkHover;
+    this.onLink = callbacks.onLink;
     // Only a fullscreen output triangle reaches the canvas; geometry AA is offscreen.
     this.renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance' });
     // Supersample thin filaments on 1x displays; cap retina rendering at 2x.
@@ -628,6 +638,7 @@ export class TimelineScene {
     this.constellation = new Constellations(items.map((item) => ({ from, to: item.to, score: item.score })),
       { uCutoff: this.lineUniforms.uCutoff, uPixelRatio: this.markerUniforms.uPixelRatio, uContextFocus: { value: 0 } }, 'selected');
     this.selectionGroup.add(this.constellation.group);
+    this.pickingDirty = true; this.highlightLinks();
     if (animate) this.constellationBorn = this.time;
     items.forEach((item, index) => {
       this.addLabel(`${Math.round(item.score * 100)}% · ${item.title}`, this.constellation!.targets[index].clone().add(new THREE.Vector3(0, -3.5, 0)), '#7dffc4');
@@ -664,6 +675,7 @@ export class TimelineScene {
     this.strongLinks = new Constellations(links, { uCutoff: this.lineUniforms.uCutoff, uPixelRatio: this.markerUniforms.uPixelRatio, uContextFocus: this.focusUniforms.uFocus }, mode === 'all' ? 'all' : 'highlights');
     this.strongLinks.group.visible = mode === 'all' || !this.selected;
     this.graphGroup.add(this.strongLinks.group);
+    this.pickingDirty = true; this.highlightLinks();
   }
 
   setEvents(items: TimelineSummary[], refocus = false) {
@@ -961,6 +973,7 @@ export class TimelineScene {
       const x = (point.x + 1) / 2 * this.width, y = (1 - point.y) / 2 * this.height;
       this.markerGrid.add({ index, x, y }, x, y, 22, this.width, this.height);
     });
+    if (this.onLink) for (const links of [this.constellation, this.strongLinks]) links?.project(this.camera, this.width, this.height);
     this.pickingDirty = false;
   }
 
@@ -984,6 +997,39 @@ export class TimelineScene {
       if (d < distance) { closest = node; distance = d; }
     }
     return hit || closest;
+  }
+
+  /** The similarity arc under the pointer; the selected session's own matches win ties. */
+  private pickLink(event: PointerEvent): SimilarityLink | null {
+    if (!this.onLink) return null;
+    this.updatePicking();
+    const rect = this.renderer.domElement.getBoundingClientRect(), x = event.clientX - rect.left, y = event.clientY - rect.top;
+    const radius = event.pointerType === 'touch' ? 14 : 6, cutoff = this.lineUniforms.uCutoff.value;
+    const own = this.selectionGroup.visible ? this.constellation?.nearest(x, y, radius, cutoff) : null;
+    const strong = this.strongLinks?.nearest(x, y, radius, cutoff);
+    if (own && (!strong || own.distance <= strong.distance + 2)) return this.constellation!.link(own.index) ?? null;
+    return strong ? this.strongLinks!.link(strong.index) ?? null : null;
+  }
+
+  private highlightLinks() {
+    for (const links of [this.constellation, this.strongLinks]) {
+      if (!links) continue;
+      const hover = this.hoveredLink ? links.indexOf(this.hoveredLink.from, this.hoveredLink.to) : -1;
+      const active = this.activeLink ? links.indexOf(this.activeLink.from, this.activeLink.to) : -1;
+      if (links.highlight(hover, active)) this.dirty = true;
+    }
+  }
+
+  /** Keep a similarity arc lit while its details are open; null releases it. */
+  setActiveLink(link: Pick<SimilarityLink, 'from' | 'to'> | null) {
+    this.activeLink = link;
+    this.highlightLinks();
+  }
+
+  private setHoveredLink(link: SimilarityLink | null) {
+    if (link?.from === this.hoveredLink?.from && link?.to === this.hoveredLink?.to) return;
+    this.hoveredLink = link;
+    this.highlightLinks();
   }
 
   private pointerStart = (event: PointerEvent) => {
@@ -1012,6 +1058,8 @@ export class TimelineScene {
     const marker = this.pickEvent(event);
     if (marker) { this.selectEvent(marker.item.id); this.onEvent(marker.item.id); this.focusEvent(marker.item); return; }
     const node = this.pick(event);
+    const link = node ? null : this.pickLink(event);
+    if (link) { this.setHoveredLink(null); this.setActiveLink(link); this.onLinkHover?.(null, 0, 0); this.onLink?.(link); return; }
     this.onSelect(node?.session.id || null);
   };
   private pointerMove = (event: PointerEvent) => {
@@ -1023,18 +1071,21 @@ export class TimelineScene {
     const marker = this.pickEvent(event);
     if (this.markerUniforms.uHovered.value !== (marker?.index ?? -1)) { this.markerUniforms.uHovered.value = marker?.index ?? -1; this.dirty = true; }
     const node = marker ? null : this.pick(event);
+    const link = marker || node ? null : this.pickLink(event);
+    this.setHoveredLink(link);
     const hovered = node?.session.id || null;
     if (hovered !== this.hovered) {
       this.hovered = hovered;
       this.focusUniforms.uHovered.value = hovered ? this.nodeIndices.get(hovered) ?? -1 : -1;
       this.dirty = true;
     }
-    this.renderer.domElement.style.cursor = node || marker ? 'pointer' : 'grab';
+    this.renderer.domElement.style.cursor = node || marker || link ? 'pointer' : 'grab';
     const rect = this.container.getBoundingClientRect();
     if (marker) this.onEventHover(marker.item, marker.count, event.clientX - rect.left, event.clientY - rect.top);
+    else if (link) this.onLinkHover?.(link, event.clientX - rect.left, event.clientY - rect.top);
     else this.onHover(node, event.clientX - rect.left, event.clientY - rect.top);
   };
-  private pointerLeave = () => { this.particles.leave(); this.hovered = null; this.focusUniforms.uHovered.value = -1; this.markerUniforms.uHovered.value = -1; this.dirty = true; this.onHover(null, 0, 0); };
+  private pointerLeave = () => { this.particles.leave(); this.setHoveredLink(null); this.hovered = null; this.focusUniforms.uHovered.value = -1; this.markerUniforms.uHovered.value = -1; this.dirty = true; this.onHover(null, 0, 0); };
 
   private resize() {
     this.dirty = true;

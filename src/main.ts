@@ -33,6 +33,7 @@ import { createPublishing } from './publishing';
 import { preloadPublishingAccount } from './publishing-account';
 import type { TimelineMarkers } from '@sessiongraph/core/timeline';
 import type { SessionGraphData, Graph, ImportStatus, Session, SessionDetail } from '@sessiongraph/core/types';
+import type { SimilarityLink } from '@sessiongraph/core/constellations';
 import './style.css';
 import './publishing.css';
 
@@ -126,7 +127,7 @@ $('#app').innerHTML = `
       </div>
       <nav class="session-list" id="session-list" aria-label="Sessions"><div class="list-loading">${[0, 1, 2, 3, 4].map(() => '<div class="skeleton"></div>').join('')}</div></nav>
   </aside>
-  <div class="inspector-stack floating-panel" id="inspector" hidden><aside class="inspector glass" id="session-inspector" aria-label="Session details"></aside></div>
+  <div class="inspector-stack floating-panel" id="inspector" hidden><aside class="similarity-panel glass" id="similarity-panel" aria-label="Similarity" hidden></aside><aside class="inspector glass" id="session-inspector" aria-label="Session details"></aside></div>
   <div class="timeline-dock floating-panel" id="timeline">
     <div class="playback-share"><button id="share-playback" class="primary-button" disabled>${icon('share-2')}Share SessionGraph</button></div>
     <section class="timeline-panel glass timeline-controls" aria-label="Timeline controls">
@@ -134,7 +135,7 @@ $('#app').innerHTML = `
     </section>
   </div>
   ${graphHelp('help-dialog', ['search', 'fit', 'panels', 'clear'], `
-    <p>Search also opens with ⌘/Ctrl K. Each trail follows a session to its latest saved message. Only fork and child links represent ancestry; dotted arcs connect similar sessions.</p>`)}
+    <p>Search also opens with ⌘/Ctrl K. Each trail follows a session to its latest saved message. Only fork and child links represent ancestry; dotted arcs connect similar sessions. Click an arc to compare the two.</p>`)}
   <div id="toast" class="toast" role="status" hidden></div>
   ${shortcutHints(['search', 'fit', 'panels', 'clear'], 'shortcut-hints')}
 `;
@@ -300,13 +301,14 @@ async function initializeScene() { try {
     onPlaybackInterrupt: stopPlayback,
     onEvent: (id) => { void audio.play('select'); openEvents(id); },
     onEventHover: (item, overlapping, x, y) => {
-      tooltipSession = undefined;
+      tooltipSession = undefined; $('#tooltip').classList.remove('link-tooltip');
       if (item && selectedID && selectedTimeline) eventHover.show(item, selectedID, selectedTimeline.revision, overlapping, x, y);
       else eventHover.clear();
     },
     onHover: (node, x, y) => {
       const tooltip = $('#tooltip');
       if (tooltip.classList.contains('message-tooltip')) { eventHover.clear(); tooltipSession = undefined; }
+      if (tooltip.classList.contains('link-tooltip')) { tooltip.classList.remove('link-tooltip'); tooltipSession = undefined; }
       if (tooltip.hidden !== !node) tooltip.hidden = !node;
       if (!node) return;
       if (tooltipSession !== node.session) {
@@ -316,6 +318,18 @@ async function initializeScene() { try {
       tooltip.style.left = `${Math.min(x + 18, $('#scene').clientWidth - 280)}px`;
       tooltip.style.top = `${Math.max(8, Math.min(y - 32, $('#scene').clientHeight - 110))}px`;
     },
+    onLinkHover: (link, x, y) => {
+      const tooltip = $('#tooltip');
+      if (tooltip.classList.contains('message-tooltip')) eventHover.clear();
+      tooltipSession = undefined;
+      tooltip.hidden = !link;
+      tooltip.classList.toggle('link-tooltip', Boolean(link));
+      if (!link) return;
+      tooltip.innerHTML = `<strong>${Math.round(link.score * 100)}% similar</strong><span>Click to compare</span>`;
+      tooltip.style.left = `${Math.min(x + 18, $('#scene').clientWidth - 280)}px`;
+      tooltip.style.top = `${Math.max(8, Math.min(y - 32, $('#scene').clientHeight - 110))}px`;
+    },
+    onLink: (link) => { void audio.play('select'); openSimilarity(link); },
   }, { panels: [$('#explorer'), $('#inspector'), $('#timeline')] });
   scene.applyPreferences(preferences);
   strongLinksKey = ''; void loadStrongLinks();
@@ -640,7 +654,37 @@ function animatePlayback(time: number) {
   else playFrame = requestAnimationFrame(animatePlayback);
 }
 
+/** A minimal comparison of two sessions joined by a similarity arc. Similarity is never ancestry. */
+function openSimilarity(link: SimilarityLink) {
+  const pair = [sessionsByID.get(link.from), sessionsByID.get(link.to)];
+  if (!pair[0] || !pair[1]) { scene?.setActiveLink(null); return; }
+  eventHover.clear(); stopPlayback();
+  const percent = Math.round(link.score * 100);
+  const row = (session: Session) => `<button class="relation" data-related="${escape(session.id)}" title="Open session">${sourceIcon(session.source)}<span><small>${escape(sourceName(session.source))} · ${date(sessionEnd(session), true)}</small><strong>${escape(session.title)}</strong></span>${icon('arrow-up-right')}</button>`;
+  const panel = $('#similarity-panel');
+  panel.innerHTML = `<div class="panel-heading"><span class="panel-title">Similarity</span><button class="icon-button" id="close-similarity" aria-label="Close similarity">${icon('x')}</button></div>
+    <div class="similarity-body">
+      <div class="similarity-score" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}" aria-label="Prompt similarity"><strong>${percent}%</strong><span class="similarity-meter"><span style="width:${percent}%"></span></span></div>
+      <div class="similarity-pair">${row(pair[0])}${row(pair[1])}</div>
+      <p class="similarity-note">Based on saved prompts.</p>
+    </div>`;
+  panel.hidden = false;
+  setPanel('inspector', true);
+  $('#close-similarity').addEventListener('click', () => closeSimilarity(true));
+  refreshIcons();
+}
+
+function closeSimilarity(focus = false) {
+  const panel = $('#similarity-panel');
+  if (panel.hidden) return;
+  panel.hidden = true; panel.replaceChildren();
+  scene?.setActiveLink(null);
+  if (!selectedID) setPanel('inspector', false);
+  if (focus) document.querySelector<HTMLCanvasElement>('#scene canvas')?.focus({ preventScroll: true });
+}
+
 function clearSelection() {
+  closeSimilarity();
   const previous = selectedID;
   detailController?.abort(); timelineController?.abort();
   detailRequest++;
@@ -696,7 +740,7 @@ async function loadSimilar(session: Session) {
     container.hidden = !value.available || !items.length;
     // Constellations draw the strongest of these on the graph, apart from recorded connections.
     scene?.setConstellations(session.id, items.filter((item) => item.score >= 0.65).map((item) => ({ ...item, title: sessionsByID.get(item.id)!.title.slice(0, 44) })));
-    container.innerHTML = `<div class="section-label">Similar sessions<span title="Similarity of saved prompts. Not a recorded relationship.">by meaning</span></div>${items.map((item) => {
+    container.innerHTML = `<div class="section-label">Similar sessions<span title="Similarity of saved prompts.">by meaning</span></div>${items.map((item) => {
       const similar = sessionsByID.get(item.id)!;
       return `<button class="relation" data-related="${escape(item.id)}">${icon('sparkles')}<span><small>${escape(sourceName(similar.source))} · ${Math.round(item.score * 100)}% similar</small><strong>${escape(similar.title)}</strong></span>${icon('arrow-up-right')}</button>`;
     }).join('')}`;
@@ -871,6 +915,7 @@ async function loadFiles(id: string) {
 function selectSession(id: string) {
   const session = sessionsByID.get(id);
   if (!session) return;
+  closeSimilarity();
   const previous = selectedID;
   eventExplorer.close(); eventHover.clear();
   if (!filteredIDs.has(id)) resetFilters(session);
@@ -957,7 +1002,8 @@ document.addEventListener('keydown', (event) => {
   if (playing && event.key === 'Escape') { event.preventDefault(); stopPlayback(); return; }
   if (eventExplorer.handleKey(event)) return;
   if (event.key === 'Escape') {
-    if (selectedID) clearSelection();
+    if (!$('#similarity-panel').hidden) closeSimilarity(true);
+    else if (selectedID) clearSelection();
     else setPanel('explorer', false);
     return;
   }
@@ -984,7 +1030,7 @@ document.addEventListener('keydown', (event) => {
     stopPlayback();
     const visible = (['explorer', 'timeline', 'inspector'] as const).filter((id) => !$(`#${id}`).hidden);
     if (visible.length) { hiddenPanels = visible; visible.forEach((id) => setPanel(id, false)); }
-    else { (hiddenPanels.length ? hiddenPanels : ['explorer', 'timeline'] as PanelID[]).forEach((id) => { if (id !== 'inspector' || selectedID) setPanel(id, true); }); }
+    else { (hiddenPanels.length ? hiddenPanels : ['explorer', 'timeline'] as PanelID[]).forEach((id) => { if (id !== 'inspector' || selectedID || !$('#similarity-panel').hidden) setPanel(id, true); }); }
   }
 });
 

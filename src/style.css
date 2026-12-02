@@ -185,6 +185,15 @@ summary::-webkit-details-marker { display: none; }
 .inspector-stack.has-events { height: calc(100dvh - 110px); max-height: calc(100dvh - 110px); }
 .inspector { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .has-events .inspector { flex: 0 1 220px; max-height: 32%; }
+.inspector:empty { display: none; }
+.similarity-panel { flex: none; }
+.similarity-body { padding: 0 20px 14px; }
+.similarity-score { display: flex; align-items: center; gap: 14px; padding-bottom: 6px; }
+.similarity-score strong { font-size: 26px; line-height: 1.2; font-weight: 420; letter-spacing: -.5px; color: #e2ede9; font-variant-numeric: tabular-nums; }
+.similarity-meter { flex: 1; height: 3px; border-radius: 3px; background: #d1f1df12; overflow: hidden; }
+.similarity-meter > span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #3a86e0, #4fdc96); }
+.similarity-pair .relation > .source-icon { width: 14px; height: 14px; flex-basis: 14px; }
+.similarity-note { margin: 10px 0 0; font-size: 11px; line-height: 1.6; color: #8ba597; }
 .has-events .detail-title h2 { font-size: 17px; }
 .detail-scroll { overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
 .detail-title { padding: 3px 20px 0; }
@@ -254,6 +263,8 @@ summary::-webkit-details-marker { display: none; }
 .node-tooltip { position: absolute; z-index: 30; width: 260px; padding: 14px; background: #101e1cf2; border: 1px solid #b0e9d62b; border-radius: var(--radius-10); box-shadow: 0 12px 32px #0006; pointer-events: none; backdrop-filter: blur(16px); }
 .node-tooltip strong { display: block; font-size: 13px; font-weight: 450; line-height: 1.5; color: #e1efec; margin-bottom: 7px; }
 .node-tooltip > span { font-size: 11px; color: #91af9d; }
+.link-tooltip { width: auto; padding: 9px 12px; }
+.link-tooltip strong { margin-bottom: 1px; }
 .message-tooltip { width: min(390px, calc(100vw - 24px)); border-color: color-mix(in srgb, var(--event-color) 35%, transparent); }
 .message-tooltip pre { margin: 10px 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.7 var(--mono); color: #d9e9e0; max-height: min(280px, 38dvh); overflow: hidden; }
 .message-tooltip > span { display: block; font-size: 10px; line-height: 1.6; }
