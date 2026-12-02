@@ -70,10 +70,9 @@ export class Constellations {
         void main() {
           vAlong = along; vSeed = seed; vGlow = glow; vAppear = appear;
           float phase = seed * 61.0 + along * 37.0;
-          // Beads hover gently like charged dust; reduced motion keeps them still.
-          vec3 drift = uMotion * vec3(sin(uTime * .35 + phase), cos(uTime * .45 + phase * 1.3), sin(uTime * .25 + phase * .7)) * .1;
+          // Beads stay on the trail vertices so the arc reads as one path; only their brightness shimmers.
           vTwinkle = mix(1.0, .75 + .25 * sin(uTime * (1.1 + seed) + phase * 3.1), uMotion);
-          vec4 mv = modelViewMatrix * vec4(position + drift, 1.0);
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
           float size = uSize * mix(1.1, 2.6, glow) * (1.0 + .35 * sin(along * 3.14159));
           gl_PointSize = clamp(size * uPixelRatio * 380.0 / max(8.0, -mv.z), 1.6 * uPixelRatio, 8.0 * uPixelRatio);
           gl_Position = projectionMatrix * mv;
