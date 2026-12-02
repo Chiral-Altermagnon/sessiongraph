@@ -4,7 +4,7 @@ import { sessionEnd } from '@sessiongraph/core/layout';
 import type { SessionGraphStore } from '../store';
 import type { SemanticHit, SemanticStatus } from '../../src/search/types';
 import { MODEL, MODEL_BYTES, MODEL_KEY, documentText, downloadModel, modelDirectory, modelReady, queryText } from './model';
-import { chunkPrompts, semanticVersion, sessionPrompts } from './text';
+import { chunkPrompts, semanticVersion, sessionPrompts, vectorsMatch } from './text';
 import { centroid, dot, fromBlob, nearestTopic, toBlob, topicCount } from './vectors';
 import { WorkerEngine, type SemanticEngine } from './engine';
 
@@ -173,12 +173,16 @@ export class SemanticService {
     const started = performance.now();
     this.progress = { state: pending.length ? 'indexing' : 'ready', indexed, total: sessions.length };
     while (next < pending.length && !signal.aborted) {
-      const window: { session: Session; chunks: string[]; prompts: number }[] = [];
+      const window: { session: Session; chunks: string[]; prompts: number }[] = [], rekey: typeof window = [];
       for (let size = 0; next < pending.length && size < WINDOW;) {
-        const session = pending[next++];
-        const item = chunkPrompts(session.title, sessionPrompts(this.store.db, session.id));
-        window.push({ session, ...item }); size += item.chunks.length;
+        const session = pending[next++], prompts = sessionPrompts(this.store.db, session.id);
+        const item = { session, ...chunkPrompts(session.title, prompts) };
+        // Re-imports that leave the title and prompts alone (app updates, new replies) reuse saved vectors.
+        if (vectorsMatch(this.store.db, session.id, session.title, prompts)) rekey.push(item);
+        else { window.push(item); size += item.chunks.length; }
       }
+      this.rekey(rekey);
+      indexed += rekey.length;
       const jobs = window.flatMap((item, at) => item.chunks.map((text, chunk) => ({ at, chunk, input: documentText(item.session.title, text) })))
         .sort((a, b) => a.input.length - b.input.length);
       const vectors = new Map<string, Float32Array>();
@@ -187,14 +191,27 @@ export class SemanticService {
         (await this.engineFor().embed(batch.map((job) => job.input))).forEach((vector, i) => vectors.set(`${batch[i].at}:${batch[i].chunk}`, vector));
       }
       if (signal.aborted) break;
-      changed.push(...this.write(window, vectors));
-      indexed += window.length;
+      if (window.length) { changed.push(...this.write(window, vectors)); indexed += window.length; }
       const elapsed = (performance.now() - started) / 1000;
       this.progress = { state: 'indexing', indexed, total: sessions.length, etaSeconds: Math.round((pending.length - next) * elapsed / next) };
     }
     this.progress = { state: signal.aborted ? this.progress.state : 'ready', indexed, total: sessions.length };
     this.coverageCache = undefined;
     return changed;
+  }
+  /** Record the current version for sessions whose embedded text is unchanged. */
+  private rekey(items: { session: Session; prompts: number }[]) {
+    if (!items.length) return;
+    const db = this.store.db;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const update = db.prepare('UPDATE semantic_sessions SET version=?, prompts=? WHERE session_id=?');
+      for (const { session, prompts } of items) {
+        const current = this.store.getSession(session.id);
+        if (current && semanticVersion(current) === semanticVersion(session)) update.run(semanticVersion(session), prompts, session.id);
+      }
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
   private write(window: { session: Session; chunks: string[]; prompts: number }[], vectors: Map<string, Float32Array>) {
     const db = this.store.db, written: string[] = [];

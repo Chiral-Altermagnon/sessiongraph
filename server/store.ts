@@ -18,6 +18,7 @@ import { COMMIT_SCHEMA, writeCommits, readCommits, pendingCommits } from './comm
 import { COMMIT_EXTRACTOR_VERSION } from './commit-extraction';
 import { IMPORT_METADATA_VERSION, mergeUsage, summarizeUsage, tokenCount } from './usage';
 import { iterate } from './sqlite';
+import { promptsFrom, vectorsMatch } from './semantic/text';
 
 /** Bump when normalized events or other history-derived rows change shape. */
 const HISTORY_REVISION_VERSION = 1;
@@ -314,6 +315,8 @@ export class SessionGraphStore {
         this.db.exec('COMMIT');
         return;
       }
+      const keepVectors = vectorsMatch(this.db, s.id, s.title,
+        promptsFrom(iterate(this.db, `SELECT data FROM staged_messages WHERE is_user=1 ORDER BY ordinal ${reverse ? 'DESC' : 'ASC'}`)));
       this.db.prepare('DELETE FROM messages WHERE session_id=?').run(s.id);
       this.db.prepare(`INSERT INTO messages (session_id,id,ordinal,data,time,is_user)
         SELECT ?,id,${reverse ? '(SELECT count(*)-1 FROM staged_messages)-ordinal' : 'ordinal'},data,time,is_user FROM staged_messages`).run(s.id);
@@ -325,7 +328,8 @@ export class SessionGraphStore {
       const activity = this.db.prepare(activitySQL).get(s.id);
       this.db.prepare('UPDATE sessions SET metadata=?, imported_revision=?, locator=? WHERE id=?').run(JSON.stringify({ ...s, activity, commits }), candidate.revision, JSON.stringify(candidate.locator), s.id);
       this.db.prepare('DELETE FROM search_cache WHERE id=?').run(s.id);
-      this.db.prepare('DELETE FROM semantic_sessions WHERE session_id=?').run(s.id);
+      // Vectors derive only from the title and prompts; history-only changes keep them and the indexer re-keys them.
+      if (!keepVectors) this.db.prepare('DELETE FROM semantic_sessions WHERE session_id=?').run(s.id);
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }

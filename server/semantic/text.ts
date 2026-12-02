@@ -36,15 +36,31 @@ export function chunkPrompts(title: string, prompts: string[]) {
   return { chunks, prompts: texts.length };
 }
 
-/** Embeddings follow saved history and the model; any change re-embeds the session. */
+/** Fast check that a session's vectors are current; on a mismatch the indexer compares the embedded text. */
 export const semanticVersion = (session: Session) => JSON.stringify([SEMANTIC_VERSION, MODEL_KEY, session.historyRevision ?? session.revision ?? '', session.importVersion ?? 0, session.title]);
 
-export function sessionPrompts(db: DatabaseSync, id: string) {
+/** Human prompt text from saved user message payloads, in order. */
+export function promptsFrom(rows: Iterable<Record<string, unknown>>) {
   const prompts: string[] = [];
-  for (const row of db.prepare('SELECT data FROM messages WHERE session_id=? AND is_user=1 ORDER BY ordinal').iterate(id)) {
+  for (const row of rows) {
     const message = JSON.parse(String(row.data)) as { fragments?: { kind: string; text: string }[] };
     for (const fragment of message.fragments || []) if (fragment.kind === 'You' && typeof fragment.text === 'string') prompts.push(fragment.text);
     if (prompts.length >= 400) break;
   }
   return prompts;
+}
+export const sessionPrompts = (db: DatabaseSync, id: string) => promptsFrom(db.prepare('SELECT data FROM messages WHERE session_id=? AND is_user=1 ORDER BY ordinal').iterate(id));
+
+/**
+ * Saved vectors stay valid when the model, title and chunk texts they were embedded
+ * from are unchanged, even if other history (replies, tools, metadata) changed.
+ */
+export function vectorsMatch(db: DatabaseSync, id: string, title: string, prompts: string[]) {
+  const saved = db.prepare('SELECT version, model FROM semantic_sessions WHERE session_id=?').get(id);
+  if (!saved || saved.model !== MODEL_KEY) return false;
+  const [version, model, , , savedTitle] = JSON.parse(String(saved.version)) as unknown[];
+  if (version !== SEMANTIC_VERSION || model !== MODEL_KEY || savedTitle !== title) return false;
+  const texts = db.prepare('SELECT text FROM semantic_chunks WHERE session_id=? ORDER BY chunk').all(id).map((row) => String(row.text));
+  const { chunks } = chunkPrompts(title, prompts);
+  return texts.length === chunks.length && texts.every((text, i) => text === chunks[i]);
 }

@@ -252,3 +252,33 @@ test('meaning indexes top-level conversations only and prunes sessions later cla
   assert.equal(Number(store.db.prepare('SELECT COUNT(*) AS n FROM messages WHERE session_id=?').get(run)!.n), 1, 'history is kept');
   assert.equal(semantic.status().total, 3, 'root, fork and the app thread');
 });
+
+test('re-imports that keep the title and prompts reuse saved vectors without re-embedding', async (t) => {
+  const store = new SessionGraphStore(':memory:');
+  t.after(() => store.close());
+  const id = save(store, 'one', 'Billing', ['Charge the saved card']);
+  const calls: string[][] = [];
+  const semantic = await indexed(store, calls);
+  const embedded = calls.length;
+  const rows = () => Number(store.db.prepare('SELECT COUNT(*) AS n FROM semantic_sessions').get()!.n);
+
+  // New replies and a new import format change history but not what was embedded.
+  const candidate = { session: { ...blankSession('codex', 'one', '/work/app'), title: 'Billing', created: at, updated: at }, revision: 'r2', locator: {} };
+  store.upsert(candidate);
+  store.replace(candidate, [
+    { ...blankMessage('m0', at, 'user'), fragments: [{ kind: 'You' as const, text: 'Charge the saved card', time: at }], events: [] },
+    { ...blankMessage('m1', at + 1, 'assistant'), fragments: [{ kind: 'Assistant' as const, text: 'Done.', time: at + 1 }], events: [] },
+  ], false);
+  store.db.prepare("UPDATE sessions SET metadata=json_set(metadata, '$.importVersion', 99) WHERE id=?").run(id);
+  assert.equal(rows(), 1, 'unchanged prompts keep vectors through a history rewrite');
+  assert.equal(semantic.status().indexed, 0, 'the version changed, so the session is pending');
+  semantic.configure({ enabled: true }); await semantic.idle();
+  assert.equal(calls.length, embedded, 'pending sessions with unchanged prompts are re-keyed, not re-embedded');
+  assert.deepEqual(semantic.status(), { ...semantic.status(), state: 'ready', indexed: 1, total: 1 });
+  assert.equal((await semantic.search('tarjeta guardada'))[0].id, id);
+
+  save(store, 'one', 'Billing', ['Now about invoices instead'], {}, 'r3');
+  assert.equal(rows(), 0, 'changed prompts drop vectors atomically');
+  semantic.configure({ enabled: true }); await semantic.idle();
+  assert.ok(calls.length > embedded, 'changed prompts are re-embedded');
+});
