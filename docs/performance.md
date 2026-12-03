@@ -50,7 +50,9 @@ the broad queries match every synthetic session, while `"session 1234"` is selec
 
 Schema migration and saved-history backfill are different operations: v11 converts
 session/project metadata, while v12 adds tables and queues derivation of saved
-messages. Backfill time includes per-session transactions. The app yields between
+messages. The runner measures backfill through the app's `HistoryIndexer`, including
+per-session transactions and yielding between sessions. Pending sessions are selected
+in bounded queues and rechecked under each transaction. The app yields between
 sessions, but an individual session still runs synchronously on the backend; very
 large sessions can delay requests. These fixtures have three short turns per session.
 

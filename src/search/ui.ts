@@ -21,7 +21,7 @@ export function highlight(text: string, terms: string[]): string {
   return html + escape(text.slice(last));
 }
 
-export function createSessionSearch(onChoose: (id: string) => void, onVisibility: (open: boolean) => void = () => {}, onOpen?: (session: Session) => void) {
+export function createSessionSearch(onChoose: (id: string) => void, onVisibility: (open: boolean) => void = () => {}, onOpen?: (session: Session) => void, onIndexStatus?: (status: IndexStatus) => void) {
   const worker = new SearchClient();
   const events = new AbortController();
   const options = { signal: events.signal };
@@ -199,7 +199,7 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
   }
   worker.onmessage = (event: { data: SearchResponse }) => {
     const message = event.data;
-    if (message.type === 'status') { status = message.status; updateStatus(); return; }
+    if (message.type === 'status') { status = message.status; updateStatus(); onIndexStatus?.(status); return; }
     if (message.type === 'error') { errorMessage = message.message; pending = false; input.setAttribute('aria-busy', 'false'); renderRows(); return; }
     if (message.request !== request) return;
     const selected = hits[active]?.id;

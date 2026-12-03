@@ -44,6 +44,27 @@ Use `npx sessiongraph <command>` for one-off execution. In a source checkout,
 run `pnpm build`, then `node bin/sessiongraph.mjs <command>`.
 Running `sessiongraph` alone opens the desktop app; `--browser` opens the local web app.
 
+## Upgrade
+
+For an npm installation, install the latest release and upgrade the saved library:
+
+```sh
+npm install --global sessiongraph@latest
+ssg upgrade
+```
+
+Desktop installations use the CLI bundled with the installed app version.
+`upgrade` applies library schema migrations and finishes derived facts and keyword
+indexing from saved history. It reports progress in an interactive terminal.
+Use `--json` for schema versions and indexed-session counts, or `--data-dir` to
+choose another library. Interrupted indexing resumes when you run it again.
+
+The app applies the same schema migrations on startup and indexes saved history
+while you browse. `ssg index` also finishes pending indexing. Run `ssg sync`
+separately to refresh native sources and recover newly supported source metadata.
+Earlier app versions cannot open an upgraded library; keep a pre-upgrade backup
+if you need to downgrade.
+
 ## Start
 
 ```sh

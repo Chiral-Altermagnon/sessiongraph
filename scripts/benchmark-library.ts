@@ -158,8 +158,11 @@ if (store.db.prepare("SELECT 1 FROM sqlite_master WHERE name='search_sessions'")
     store.db.prepare('SELECT session_id, active_ms FROM turns WHERE inherited=0 ORDER BY active_ms DESC LIMIT 1').get();
     store.db.prepare("SELECT model, sum(total) FROM usage_records WHERE scope='message' AND inherited=0 GROUP BY model").all();
   });
+  const { HistoryIndexer } = await import('../server/history-indexer');
   const started = performance.now(); store.rebuildDerived();
-  while (store.deriveStale(25)) { /* Timed saved-history backfill, no source reads. */ }
+  const indexer = new HistoryIndexer(store);
+  indexer.start(); await indexer.idle();
+  if (indexer.error) throw new Error(indexer.error);
   metrics.backfillMs = +(performance.now() - started).toFixed(2);
 }
 metrics.databaseBytes = Number(store.db.prepare('PRAGMA page_count').get()!.page_count) * Number(store.db.prepare('PRAGMA page_size').get()!.page_size);

@@ -41,7 +41,9 @@ const SEMANTIC_SCHEMA = `
 /** SessionGraph owns this database. No adapter opens or modifies a harness database. */
 export class SessionGraphStore {
   private owner = randomUUID();
+  private derivedQueue: string[] = [];
   readonly db: DatabaseSync;
+  readonly schemaUpgrade: { fromVersion: number; toVersion: number };
   constructor(readonly path = databasePath()) {
     let db: DatabaseSync | undefined;
     try {
@@ -53,6 +55,7 @@ export class SessionGraphStore {
       if (path !== ':memory:') chmodSync(path, 0o600);
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
       this.initialize(version);
+      this.schemaUpgrade = { fromVersion: version, toVersion: LIBRARY_VERSION };
     } catch (error) {
       try { db?.close(); } catch { /* Preserve the opening error. */ }
       throw storageFailure(error, true) ?? error;
@@ -589,9 +592,14 @@ export class SessionGraphStore {
    * Each session commits alone, so imports and readers interleave. Sources are never read.
    */
   deriveStale(limit = 1) {
-    const ids = this.db.prepare(`SELECT c.session_id AS id FROM timeline_coverage c JOIN sessions s ON s.id=c.session_id
-      WHERE c.derived_version IS NOT ? ORDER BY max(s.created, coalesce(s.last_message_at, 0)) DESC LIMIT ?`).all(DERIVED_VERSION, limit).map((row) => String(row.id));
-    for (const id of ids) {
+    // Select a bounded queue once, then keep yielding/committing one session at a
+    // time. Revalidate each entry under the write lock: another process may have
+    // imported, indexed or purged it since selection.
+    if (!this.derivedQueue.length) this.derivedQueue = statement(this.db, `SELECT c.session_id AS id FROM timeline_coverage c JOIN sessions s ON s.id=c.session_id
+      WHERE c.derived_version IS NOT ? ORDER BY max(s.created, coalesce(s.last_message_at, 0)) DESC, s.id LIMIT 128`).all(DERIVED_VERSION).map((row) => String(row.id));
+    let processed = 0;
+    while (processed < limit && this.derivedQueue.length) {
+      const id = this.derivedQueue[0];
       this.db.exec('BEGIN IMMEDIATE');
       try {
         const session = this.getSession(id), current = this.db.prepare('SELECT derived_version FROM timeline_coverage WHERE session_id=?').get(id);
@@ -600,10 +608,11 @@ export class SessionGraphStore {
           deriveHistory(this.db, session, iterate(this.db, 'SELECT rowid, ordinal, data FROM messages WHERE session_id=? ORDER BY ordinal', id), { events: false });
         this.db.exec('COMMIT');
       } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+      this.derivedQueue.shift(); processed++;
     }
-    return ids.length;
+    return processed;
   }
   /** Mark every session for re-derivation; the keyword index and facts rebuild in the background. History is untouched. */
-  rebuildDerived() { this.db.prepare('UPDATE timeline_coverage SET derived_version=NULL').run(); }
+  rebuildDerived() { this.db.prepare('UPDATE timeline_coverage SET derived_version=NULL').run(); this.derivedQueue = []; }
   close() { this.db.close(); }
 }

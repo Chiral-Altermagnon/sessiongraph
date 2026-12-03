@@ -1,5 +1,6 @@
 import type { Project, Session } from '@sessiongraph/core/types';
 import { basename, dirname, isAbsolute } from 'node:path';
+import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { annotateGitCheckouts } from './git-checkouts';
 import { makeGraph, sessionEnd } from '@sessiongraph/core/layout';
 import { SessionGraphStore } from './store';
@@ -206,10 +207,19 @@ export class LibraryService {
     });
   }
   /** Derive every stale session from saved history, one transaction each. Sources are never read. */
-  indexHistory() {
-    if (this.store.importActive()) throw new LibraryError('IMPORT_BUSY', 'An import is running. Run index when it finishes.');
-    while (this.store.deriveStale(25)) { /* Each batch commits; readers and imports interleave. */ }
-    return this.store.derivedStatus();
+  async indexHistory(options: { signal?: AbortSignal; progress?: (status: { indexed: number; total: number }) => void } = {}) {
+    let reportedAt = -Infinity;
+    while (true) {
+      if (options.signal?.aborted) throw new LibraryError('INTERRUPTED', 'Indexing interrupted. Run the command again to resume.', 130);
+      if (this.store.importActive()) throw new LibraryError('IMPORT_BUSY', 'An import is running. Retry when it finishes.');
+      // Counts scan coverage, so progress is bounded independently of session size.
+      if (options.progress && performance.now() - reportedAt >= 500) { options.progress(this.store.derivedStatus()); reportedAt = performance.now(); }
+      if (!this.store.deriveStale()) break;
+      await yieldToIO();
+    }
+    const status = this.store.derivedStatus();
+    options.progress?.(status);
+    return status;
   }
   attachmentStorage(store?: boolean) {
     if (store !== undefined && store !== this.store.storesAttachments()) {

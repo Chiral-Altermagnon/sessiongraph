@@ -107,3 +107,26 @@ test('background indexing waits for imports, stops between sessions, and resumes
   assert.deepEqual(resumed.status(), { indexed: 2, total: 2, active: false });
   assert.equal(store.messages('codex:one').messages[0].fragments[0].text, 'first saved history');
 });
+
+test('queued backfill rechecks concurrent indexing and deletion, then picks up newly stale history', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'sessiongraph-index-queue-'));
+  const store = new SessionGraphStore(join(directory, 'library.db')), writer = new SessionGraphStore(store.path);
+  try {
+    for (let i = 0; i < 140; i++) save(store, String(i).padStart(3, '0'), 'saved history');
+    store.rebuildDerived();
+    assert.equal(store.deriveStale(), 1);
+    const first = store.db.prepare('SELECT session_id FROM timeline_coverage WHERE derived_version IS NOT NULL').get()!.session_id;
+    assert.equal(writer.deriveStale(), 1);
+    writer.db.prepare('DELETE FROM sessions WHERE id=?').run('codex:002');
+    const revision = store.setting<number>('keywordRevision')!;
+    assert.equal(store.deriveStale(), 1, 'the other connection indexed the next queued session');
+    assert.equal(store.setting('keywordRevision'), revision, 'an already indexed queued session is not rewritten');
+    assert.equal(store.deriveStale(), 1, 'a deleted queued session is skipped');
+    assert.equal(store.setting('keywordRevision'), revision);
+    writer.db.prepare('UPDATE timeline_coverage SET derived_version=NULL WHERE session_id=?').run(first);
+    while (store.deriveStale()) { /* Drain cached work and refill from persisted coverage. */ }
+    assert.deepEqual(store.derivedStatus(), { indexed: 139, total: 139 });
+    assert.equal(store.db.prepare("SELECT count(*) AS n FROM search_messages WHERE search_messages MATCH 'saved'").get()!.n, 139);
+    assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally { writer.close(); store.close(); await rm(directory, { recursive: true, force: true }); }
+});

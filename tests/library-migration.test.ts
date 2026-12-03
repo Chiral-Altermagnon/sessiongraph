@@ -5,6 +5,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionGraphStore } from '../server/store';
+import { LibraryService } from '../server/library-service';
+import { runCli } from '../server/cli';
 import { Importer } from '../server/importer';
 import { blankMessage, blankSession } from '../server/adapters/common';
 import { messageEvent } from '../server/events';
@@ -39,7 +41,7 @@ function candidates(): Candidate[] {
 
 /** A v10 library: the same saved history, with sessions and projects stored as JSON documents. */
 async function v10Library() {
-  const dir = await mkdtemp(join(tmpdir(), 'sessiongraph-v11-')), path = join(dir, 'library.sqlite');
+  const dir = await mkdtemp(join(tmpdir(), 'sessiongraph-v11-')), path = join(dir, 'sessiongraph.sqlite');
   const store = new SessionGraphStore(path), seeded = candidates();
   seeded.forEach((c, i) => { store.upsert(c); store.replace(c, history(i), false); });
   store.saveProjects([{ id: 'codex:/synthetic/repo', name: 'repo', directory: '/synthetic/repo', worktrees: ['/synthetic/repo', '/synthetic/repo-wt'] }], 'codex');
@@ -155,6 +157,10 @@ test('a failed upgrade rolls back to the intact v10 library and succeeds on the 
       CREATE TRIGGER interrupt BEFORE INSERT ON linked_sessions BEGIN SELECT RAISE(ABORT, 'interrupted upgrade'); END;`);
     db.close();
     assert.throws(() => new SessionGraphStore(path), /interrupted upgrade/);
+    let output = '';
+    assert.equal(await runCli(['upgrade', '--data-dir', dir, '--json'], { stdout: text => output += text }), 1);
+    assert.equal(JSON.parse(output).error.code, 'OPERATION_FAILED');
+    assert.equal(JSON.parse(output).data, undefined);
     const after = new DatabaseSync(path);
     assert.equal(after.prepare('PRAGMA user_version').get()!.user_version, 10);
     assert.ok(columns(after, 'sessions').includes('metadata'), 'legacy documents are untouched');
@@ -178,4 +184,44 @@ test('new libraries start relational, and purge previews use the project index',
     const plan = store.db.prepare('EXPLAIN QUERY PLAN SELECT 1 FROM projects WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE sessions.project_id=projects.id)').all().map((row) => String(row.detail)).join(' ');
     assert.match(plan, /sessions_project/);
   } finally { store.close(); }
+});
+
+test('CLI upgrade migrates a selected v10 library, finishes indexing, and is repeatable without source access', async () => {
+  const { dir, path, sessions, children, seeded } = await v10Library();
+  const source: SessionAdapter = { id: 'codex', name: 'Codex', description: '', capabilities: { history: true, files: false, children: true, forks: true },
+    async detect() { throw new Error('Upgrade must use saved history'); },
+    async discover() { throw new Error('Upgrade must use saved history'); },
+    async read() { throw new Error('Upgrade must use saved history'); } };
+  const run = async (json = true) => {
+    let out = '', err = '';
+    const code = await runCli(['upgrade', '--data-dir', dir, ...(json ? ['--json'] : [])], {
+      stdout: text => out += text, stderr: text => err += text,
+      openLibrary: file => { assert.equal(file, path); return new LibraryService(new SessionGraphStore(file), [source]); },
+    });
+    return { code, out, err };
+  };
+  try {
+    const first = await run();
+    assert.equal(first.code, 0); assert.equal(first.err, '');
+    assert.deepEqual(JSON.parse(first.out), { schemaVersion: 1, command: 'upgrade',
+      data: { fromVersion: 10, toVersion: 12, indexed: seeded.length, total: seeded.length } });
+    const store = new SessionGraphStore(path);
+    let revision: unknown;
+    try {
+      for (const session of sessions) assert.deepEqual(store.getSession(session.id), session);
+      assert.deepEqual(counts(store.db), children);
+      assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), []);
+      assert.equal(store.db.prepare('PRAGMA integrity_check').get()!.integrity_check, 'ok');
+      assert.equal(Number(store.db.prepare("SELECT count(*) AS n FROM search_messages WHERE search_messages MATCH 'synthetic'").get()!.n), seeded.length * 2);
+      revision = store.setting('keywordRevision');
+    } finally { store.close(); }
+    const second = await run();
+    assert.equal(second.code, 0); assert.equal(second.err, '');
+    assert.deepEqual(JSON.parse(second.out).data, { fromVersion: 12, toVersion: 12, indexed: seeded.length, total: seeded.length });
+    const human = await run(false);
+    assert.equal(human.code, 0); assert.match(human.out, /Library schema 12 is current\.\n4 of 4 sessions indexed\./);
+    const current = new SessionGraphStore(path);
+    try { assert.equal(current.setting('keywordRevision'), revision, 'completed upgrades leave the index intact'); }
+    finally { current.close(); }
+  } finally { await rm(dir, { recursive: true }); }
 });

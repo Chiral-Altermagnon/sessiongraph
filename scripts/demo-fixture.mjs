@@ -65,6 +65,7 @@ export async function installDemoRoutes(page, options = {}) {
   }
   const data = { sourceID: 'synthetic-demo', onboarding: false, importing: false, loadedAt: end, warnings: [], projects: [{ id: 'demo', name: 'sessiongraph', directory: '/demo/sessiongraph', worktrees: lanes.slice(1).map(n => '/demo/' + n) }], sources: sources.map((id, i) => ({ id, name: names[i], description: 'Synthetic local history for this demo', available: true, selected: true, sessions: sessions.filter(s => s.source === id).length, capabilities: { history: true, forks: id !== 'cursor', children: true, files: id !== 'cursor' } })), sessions };
   if (options.preferences) data.preferences = options.preferences;
+  if (options.viewState) data.viewState = options.viewState;
   if (options.autoImport !== undefined) data.autoImport = options.autoImport;
   const events = (session) => Array.from({ length: 15 }, (_, i) => {
     const tool = i % 4 === 3;
@@ -77,6 +78,15 @@ export async function installDemoRoutes(page, options = {}) {
     let body;
     if (url.pathname === '/api/sessiongraph') body = data;
     else if (url.pathname === '/api/sessiongraph/settings') { Object.assign(data, route.request().postDataJSON()); body = { saved: true }; }
+    else if (url.pathname === '/api/sessiongraph/search/status') body = { indexed: sessions.length, total: sessions.length, active: false };
+    else if (url.pathname === '/api/sessiongraph/search') {
+      // UI fixtures use title matches; full-text semantics are tested against SQLite.
+      const { query = '', ids, limit = 80 } = route.request().postDataJSON();
+      const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+      const matches = sessions.filter(session => (!ids || ids.includes(session.id)) && terms.every(term => session.title.toLowerCase().includes(term)));
+      body = { hits: matches.slice(0, limit).map(session => ({ id: session.id, score: 1, source: 'Title', excerpt: session.title, terms })),
+        total: matches.length, elapsed: 0, status: { indexed: sessions.length, total: sessions.length } };
+    }
     else if (url.pathname.endsWith('/index')) body = { records: [], epoch: 0, saved: true };
     else if (session && url.pathname.endsWith('/event-markers')) { const items = events(session).filter(e => e.kind === 'message'); body = { sessionID: session.id, revision: 'demo', items, total: items.length, untimed: 0, outsideLifetime: 0, limited: false, partial: false }; }
     else if (session && url.pathname.endsWith('/events')) {
