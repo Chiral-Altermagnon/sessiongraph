@@ -119,14 +119,14 @@ test('CLI source output gives next steps for setup and retention details for rem
   assert.equal(JSON.parse(retained.out).data.id, 'codex:retained');
 });
 
-test('CLI upgrade interruption preserves committed indexing and resumes on the next invocation', async t => {
+test('CLI indexing interruption preserves committed work and resumes on the next invocation', async t => {
   const dir = await directory(t), path = join(dir, 'sessiongraph.sqlite'), store = new SessionGraphStore(path);
   for (const id of ['one', 'two', 'three']) save(store, id);
   store.rebuildDerived();
   const controller = new AbortController(), derive = store.deriveStale.bind(store);
   store.deriveStale = limit => { const result = derive(limit); controller.abort(); return result; };
   let out = '', err = '';
-  const code = await runCli(['upgrade', '--json'], { stdout: text => out += text, stderr: text => err += text, signal: controller.signal,
+  const code = await runCli(['index', '--json'], { stdout: text => out += text, stderr: text => err += text, signal: controller.signal,
     openLibrary: () => new LibraryService(store, []) });
   assert.equal(code, 130); assert.equal(err, '');
   assert.equal(JSON.parse(out).error.code, 'INTERRUPTED');
@@ -134,9 +134,9 @@ test('CLI upgrade interruption preserves committed indexing and resumes on the n
   const partial = new SessionGraphStore(path);
   try { assert.deepEqual(partial.derivedStatus(), { indexed: 1, total: 3 }); }
   finally { partial.close(); }
-  const resumed = await fixtureCli(path, ['upgrade', '--json']);
+  const resumed = await fixtureCli(path, ['index', '--json']);
   assert.equal(resumed.code, 0);
-  assert.deepEqual(JSON.parse(resumed.out).data, { fromVersion: 12, toVersion: 12, indexed: 3, total: 3 });
+  assert.deepEqual(JSON.parse(resumed.out).data, { indexed: 3, total: 3 });
 });
 
 test('clean Codex and Cursor sync is quiet and empty Hermes sessions preserve saved history', async t => {
@@ -511,9 +511,26 @@ test('standalone npm launcher loads the bundled CLI without native packages or n
     assert.equal(JSON.parse(result.stdout).data.commands.length, commands.length);
     const version = await exec(executable, ['--version', '--json'], installedOptions);
     assert.equal(JSON.parse(version.stdout).data.version, '9.8.7');
-    const upgrade = await exec(executable, ['upgrade', '--json'], installedOptions);
-    assert.deepEqual(JSON.parse(upgrade.stdout).data, { fromVersion: 12, toVersion: 12, indexed: 0, total: 0 });
   }
+  // Exercise the installed launcher's self-update with a local npm stub. It writes
+  // only this fixture package; the real npm registry and user's install are unused.
+  const npmStub = join(dir, 'npm-cli.js'), updateData = join(dir, 'update-library');
+  await writeFile(npmStub, `import { readFileSync, writeFileSync } from 'node:fs';
+const args = process.argv.slice(2), root = ${JSON.stringify(root)}, prefix = ${JSON.stringify(prefix)};
+if (args[0] === 'root') console.log(${JSON.stringify(join(prefix, ...(process.platform === 'win32' ? [] : ['lib']), 'node_modules'))});
+else if (args[0] === 'prefix') console.log(prefix);
+else if (args[0] === 'view') console.log(JSON.stringify('9.8.8'));
+else if (JSON.stringify(args) === JSON.stringify(['install', '--global', '--prefix', prefix, 'sessiongraph@9.8.8', '--no-audit', '--no-fund'])) {
+  const path = root + '/package.json', pkg = JSON.parse(readFileSync(path, 'utf8')); pkg.version = '9.8.8'; writeFileSync(path, JSON.stringify(pkg));
+} else process.exit(1);
+`);
+  const update = await exec(process.platform === 'win32' ? 'ssg.cmd' : 'ssg', ['update', '--json'], {
+    ...installedOptions, env: { ...installedOptions.env, npm_execpath: npmStub, SESSIONGRAPH_DATA_DIR: updateData },
+  });
+  assert.deepEqual(JSON.parse(update.stdout).data, { previousVersion: '9.8.7', version: '9.8.8', updated: true, method: 'npm' });
+  await assert.rejects(access(updateData), 'software updates do not open the library');
+  const updated = await exec(process.platform === 'win32' ? 'ssg.cmd' : 'ssg', ['--version', '--json'], installedOptions);
+  assert.equal(JSON.parse(updated.stdout).data.version, '9.8.8');
   await exec(npm, ['uninstall', '--global', '--prefix', prefix, '--offline', '--ignore-scripts', '--no-audit', '--no-fund', 'sessiongraph'], installedOptions);
   for (const name of ['sessiongraph', 'ssg']) await assert.rejects(access(join(globalBin, process.platform === 'win32' ? `${name}.cmd` : name)));
 });

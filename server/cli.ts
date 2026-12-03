@@ -6,6 +6,7 @@ import { storageFailure } from './local-errors';
 import { invalid, LibraryError, localPath, pageLimit, parseDate, type SessionFilters } from './library-query';
 import { commands, help, manifest, markdownDocs, parseCLI, resolveCommand } from './cli-schema';
 import type { AddressInfo } from 'node:net';
+import { updateCli, type CLIInstallation, type CLIUpdateResult } from './cli-update';
 
 interface CLIOptions {
   version?: string;
@@ -14,6 +15,8 @@ interface CLIOptions {
   openLibrary?: (path: string) => LibraryService | Promise<LibraryService>;
   confirm?: (message: string) => Promise<boolean>;
   signal?: AbortSignal;
+  installation?: CLIInstallation;
+  update?: (installation: CLIInstallation, version: string, progress: (message: string) => void) => Promise<CLIUpdateResult>;
   now?: number;
 }
 /** Escape recorded terminal control sequences in human output, preserving JSON data. */
@@ -55,7 +58,7 @@ function human(command: string, data: any): string {
   }
   if (command === 'messages') return `${data.messages.map((m: any) => `[${cell(m.id)}] ${cell(m.role)} · ${m.time ? new Date(m.time).toISOString() : 'time unknown'}\n${m.fragments.map((f: any) => `${cell(f.kind)}: ${cell(f.text)}${f.truncated ? ' [truncated]' : ''}`).join('\n')}`).join('\n\n')}${continuation(data)}${data.partial ? '\nPartial history or truncated text. Use events for details.' : ''}`;
   if (command === 'index') return `${data.indexed.toLocaleString('en')} of ${data.total.toLocaleString('en')} sessions indexed.`;
-  if (command === 'upgrade') return `${data.fromVersion === data.toVersion ? `Library schema ${data.toVersion} is current.` : `Library upgraded from schema ${data.fromVersion} to ${data.toVersion}.`}\n${human('index', data)}`;
+  if (command === 'update') return data.updated ? `Updated SessionGraph from ${cell(data.previousVersion)} to ${cell(data.version)}.` : `SessionGraph ${cell(data.version)} is up to date.`;
   if (command === 'attachments') return `Inline attachment storage: ${data.store ? 'on' : 'off'}\n${data.blobs} saved blobs; ${data.bytes} bytes. Run sync to apply the choice to available sources.`;
   if (command === 'doctor') return `${data.ok ? 'OK' : 'Needs attention'} — ${cell(data.database)}\n${table(['CHECK', 'STATUS', 'DETAIL'], data.checks.map((c: any) => [c.name, c.ok ? 'ok' : 'failed', c.message]))}${data.next ? `\n${data.next}` : ''}`;
   if (command === 'commands') return table(['COMMAND', 'EFFECT', 'DESCRIPTION'], commands.map(c => [c.name, c.effect, c.summary]));
@@ -83,6 +86,14 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
       const target = args.length ? resolveCommand(args.join(' ')) : undefined;
       if (args.length && !target) invalid('Unknown documentation topic. Use sessiongraph commands.');
       const markdown = markdownDocs(target); emit({ markdown }, markdown); return 0;
+    }
+    if (command === 'update') {
+      if (options['data-dir']) invalid('update installs SessionGraph itself. Use index --data-dir to upgrade and index a library.');
+      if (!io.installation) throw new LibraryError('UPDATE_INSTALLATION', 'Run ssg update from an installed SessionGraph CLI.');
+      const progress = (message: string) => { if (!json) stderr(cell(message) + '\n'); };
+      emit(await (io.update ? io.update(io.installation, io.version || 'development', progress)
+        : updateCli(io.installation, io.version || 'development', { progress })));
+      return 0;
     }
     if (command === 'sources purge') {
       if (options['dry-run'] && options.yes) invalid('Choose --dry-run or --yes, not both.');
@@ -136,7 +147,6 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
     };
     if (filters.since !== undefined && filters.until !== undefined && filters.since > filters.until) invalid('--since must not be later than --until.');
     const paging = { limit: text('limit') ? pageLimit(Number(text('limit'))) : undefined, cursor };
-    if (command === 'upgrade' && !json) stderr('Opening and upgrading the local library…\n');
     library = io.openLibrary ? await io.openLibrary(path) : new LibraryService(new SessionGraphStore(path), (await import('./adapters')).adapters);
     let data: unknown;
     switch (command) {
@@ -164,8 +174,7 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
         data = await library.importSessions(args); break;
       case 'sessions': data = library.listSessions(filters, paging); break;
       case 'search': data = await library.searchSessions(args[0], filters, { ...paging, mode: text('mode') as 'hybrid' | 'keyword' | undefined }); break;
-      case 'index':
-      case 'upgrade': {
+      case 'index': {
         if (!json) stderr('Indexing saved history…\n');
         const controller = new AbortController(), stop = () => controller.abort();
         process.once('SIGINT', stop); process.once('SIGTERM', stop);
@@ -174,7 +183,7 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
             signal: io.signal ? AbortSignal.any([io.signal, controller.signal]) : controller.signal,
             progress: !json && process.stderr.isTTY ? status => stderr(`${status.indexed.toLocaleString('en')} / ${status.total.toLocaleString('en')} sessions indexed\n`) : undefined,
           });
-          data = command === 'upgrade' ? { ...library.store.schemaUpgrade, ...status } : status;
+          data = status;
         } finally { process.off('SIGINT', stop); process.off('SIGTERM', stop); }
         break;
       }

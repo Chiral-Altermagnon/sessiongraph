@@ -24,7 +24,8 @@ See [CLI installation](cli.md#install) for desktop command/PATH setup.
 
 Updates must be signed for the exact release version and installed package format.
 The app downloads and verifies updates automatically; **Update** installs and
-restarts only after a user click. Downloads and failed installs/restarts can be retried.
+restarts only after a user click. `ssg update` also explicitly installs a signed
+desktop update and refreshes its bundled CLI. Downloads and failed installs/restarts can be retried.
 
 Updater configuration lives in [tauri.release.conf.json](../src-tauri/tauri.release.conf.json)
 and the [release scripts](../scripts/). Check these and the workflow before changing

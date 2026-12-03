@@ -43,7 +43,6 @@ export class SessionGraphStore {
   private owner = randomUUID();
   private derivedQueue: string[] = [];
   readonly db: DatabaseSync;
-  readonly schemaUpgrade: { fromVersion: number; toVersion: number };
   constructor(readonly path = databasePath()) {
     let db: DatabaseSync | undefined;
     try {
@@ -55,7 +54,6 @@ export class SessionGraphStore {
       if (path !== ':memory:') chmodSync(path, 0o600);
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
       this.initialize(version);
-      this.schemaUpgrade = { fromVersion: version, toVersion: LIBRARY_VERSION };
     } catch (error) {
       try { db?.close(); } catch { /* Preserve the opening error. */ }
       throw storageFailure(error, true) ?? error;

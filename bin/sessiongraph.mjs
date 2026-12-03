@@ -17,7 +17,7 @@ process.stdout.on('error', error => { if (error.code === 'EPIPE') process.exit(0
 if (argv.length && !(argv.length === 1 && argv[0] === '--browser')) {
   try {
     const { runCli } = await import('../dist-server/cli.mjs');
-    process.exitCode = await runCli(argv, { version: pkg.version });
+    process.exitCode = await runCli(argv, { version: pkg.version, installation: { root, desktopExecutable: pkg.sessionGraphDesktopExecutable } });
   } catch (error) {
     const message = error.code === 'ERR_MODULE_NOT_FOUND' ? 'CLI bundle missing. Run pnpm build in a source checkout, or reinstall sessiongraph.' : error.message;
     if (argv.includes('--json')) console.log(JSON.stringify({ schemaVersion: 1, command: 'cli', error: { code: 'STARTUP_FAILED', message } }));

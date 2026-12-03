@@ -168,7 +168,8 @@ versions then refuse to open that library instead of misreading it, so keep back
 if you might downgrade.
 The opening screen covers this startup work; saved-history indexing continues
 with progress in the session sidebar. To finish the library upgrade from a terminal,
-run `ssg upgrade` with the new version installed. See the [CLI upgrade guide](cli.md#upgrade).
+run `ssg index` with the new version installed. `ssg update` installs the latest
+SessionGraph version. See the [CLI update guide](cli.md#update).
 
 The normalized library stores session/project columns and derived message facts,
 turns, usage records, tool calls, file changes, and plans separately from conversation

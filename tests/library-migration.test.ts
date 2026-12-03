@@ -158,7 +158,7 @@ test('a failed upgrade rolls back to the intact v10 library and succeeds on the 
     db.close();
     assert.throws(() => new SessionGraphStore(path), /interrupted upgrade/);
     let output = '';
-    assert.equal(await runCli(['upgrade', '--data-dir', dir, '--json'], { stdout: text => output += text }), 1);
+    assert.equal(await runCli(['index', '--data-dir', dir, '--json'], { stdout: text => output += text }), 1);
     assert.equal(JSON.parse(output).error.code, 'OPERATION_FAILED');
     assert.equal(JSON.parse(output).data, undefined);
     const after = new DatabaseSync(path);
@@ -186,7 +186,7 @@ test('new libraries start relational, and purge previews use the project index',
   } finally { store.close(); }
 });
 
-test('CLI upgrade migrates a selected v10 library, finishes indexing, and is repeatable without source access', async () => {
+test('CLI index migrates a selected v10 library, finishes indexing, and is repeatable without source access', async () => {
   const { dir, path, sessions, children, seeded } = await v10Library();
   const source: SessionAdapter = { id: 'codex', name: 'Codex', description: '', capabilities: { history: true, files: false, children: true, forks: true },
     async detect() { throw new Error('Upgrade must use saved history'); },
@@ -194,7 +194,7 @@ test('CLI upgrade migrates a selected v10 library, finishes indexing, and is rep
     async read() { throw new Error('Upgrade must use saved history'); } };
   const run = async (json = true) => {
     let out = '', err = '';
-    const code = await runCli(['upgrade', '--data-dir', dir, ...(json ? ['--json'] : [])], {
+    const code = await runCli(['index', '--data-dir', dir, ...(json ? ['--json'] : [])], {
       stdout: text => out += text, stderr: text => err += text,
       openLibrary: file => { assert.equal(file, path); return new LibraryService(new SessionGraphStore(file), [source]); },
     });
@@ -203,8 +203,8 @@ test('CLI upgrade migrates a selected v10 library, finishes indexing, and is rep
   try {
     const first = await run();
     assert.equal(first.code, 0); assert.equal(first.err, '');
-    assert.deepEqual(JSON.parse(first.out), { schemaVersion: 1, command: 'upgrade',
-      data: { fromVersion: 10, toVersion: 12, indexed: seeded.length, total: seeded.length } });
+    assert.deepEqual(JSON.parse(first.out), { schemaVersion: 1, command: 'index',
+      data: { indexed: seeded.length, total: seeded.length } });
     const store = new SessionGraphStore(path);
     let revision: unknown;
     try {
@@ -217,9 +217,9 @@ test('CLI upgrade migrates a selected v10 library, finishes indexing, and is rep
     } finally { store.close(); }
     const second = await run();
     assert.equal(second.code, 0); assert.equal(second.err, '');
-    assert.deepEqual(JSON.parse(second.out).data, { fromVersion: 12, toVersion: 12, indexed: seeded.length, total: seeded.length });
+    assert.deepEqual(JSON.parse(second.out).data, { indexed: seeded.length, total: seeded.length });
     const human = await run(false);
-    assert.equal(human.code, 0); assert.match(human.out, /Library schema 12 is current\.\n4 of 4 sessions indexed\./);
+    assert.equal(human.code, 0); assert.match(human.out, /4 of 4 sessions indexed\./);
     const current = new SessionGraphStore(path);
     try { assert.equal(current.setting('keywordRevision'), revision, 'completed upgrades leave the index intact'); }
     finally { current.close(); }

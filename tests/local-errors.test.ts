@@ -25,7 +25,7 @@ test('startup and CLI report a newer library version without migrating it', asyn
     const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/sessiongraph`;
     const failure = { code: 'LIBRARY_VERSION', message: 'This library requires a newer version of SessionGraph.' };
     await assert.rejects(requestLocal(url, 'Could not load the library.'), { status: 409, ...failure });
-    for (const command of ['sessions', 'upgrade']) {
+    for (const command of ['sessions', 'index']) {
       let output = '';
       assert.equal(await runCli([command, '--data-dir', dir, '--json'], { stdout: text => { output += text; } }), 1);
       assert.deepEqual(JSON.parse(output).error, failure);

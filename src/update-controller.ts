@@ -17,7 +17,7 @@ export interface UpdateState {
 
 /** Compare verified SemVer metadata, ignoring build labels. Never replace a staged
  * update with an older manifest response (for example, a stale CDN response). */
-function newerVersion(candidate: string, current: string) {
+export function newerVersion(candidate: string, current: string) {
   const pattern = /^(\d+)\.(\d+)\.(\d+)(?:-([^+]+))?(?:\+.*)?$/;
   const next = pattern.exec(candidate), previous = pattern.exec(current);
   if (!next || !previous) return false;
