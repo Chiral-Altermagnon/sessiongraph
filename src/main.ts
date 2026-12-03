@@ -34,6 +34,7 @@ import { preloadPublishingAccount } from './publishing-account';
 import type { TimelineMarkers } from '@sessiongraph/core/timeline';
 import type { SessionGraphData, Graph, ImportStatus, Session, SessionDetail } from '@sessiongraph/core/types';
 import type { SimilarityLink } from '@sessiongraph/core/constellations';
+import { version } from '../package.json';
 import './style.css';
 import './publishing.css';
 
@@ -137,6 +138,7 @@ $('#app').innerHTML = `
   ${graphHelp('help-dialog', ['search', 'fit', 'panels', 'clear'], `
     <p>Search also opens with ⌘/Ctrl K. Each trail follows a session to its latest saved message. Fork and child links show where a session came from. Dotted arcs connect sessions with similar prompts; click one to compare the two.</p>`)}
   <div id="toast" class="toast" role="status" hidden></div>
+  <small class="app-version"><span class="sr-only">SessionGraph </span>v${escape(version)}</small>
   ${shortcutHints(['search', 'fit', 'panels', 'clear'], 'shortcut-hints')}
 `;
 refreshIcons();
