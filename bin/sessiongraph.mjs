@@ -11,8 +11,8 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const argv = process.argv.slice(2);
 if (argv.length === 1 && ['--version', '-v'].includes(argv[0])) { console.log(`SessionGraph ${pkg.version}`); process.exit(0); }
-const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);
-if (nodeMajor < 22 || (nodeMajor === 22 && nodeMinor < 15)) { console.error('SessionGraph requires Node.js 22.15.0 or later for its launcher (built-in SQLite and Zstandard support).'); process.exit(1); }
+const [nodeMajor] = process.versions.node.split('.').map(Number);
+if (nodeMajor < 24) { console.error('SessionGraph requires Node.js 24 or later for its launcher (built-in SQLite with full-text search, and Zstandard support).'); process.exit(1); }
 process.stdout.on('error', error => { if (error.code === 'EPIPE') process.exit(0); else throw error; });
 if (argv.length && !(argv.length === 1 && argv[0] === '--browser')) {
   try {

@@ -92,11 +92,36 @@ test('Claude subagents preserve explicit parent metadata and unknown timestamps'
   const messages = await read(candidate);
   assert.equal(messages.length, 2); assert.ok(messages.every(m => m.time === 0));
   assert.equal(candidate.session.parentID, `claude-code:${id}/agent/parent-agent`);
+  assert.equal(candidate.session.spawnCallID, 'toolu_spawn');
   assert.ok(messages.flatMap(m => m.events || []).every(event => event.parentID === 'toolu_spawn'));
   const before = candidate.revision;
   await writeFile(child.replace(/\.jsonl$/, '.meta.json'), JSON.stringify({ parentAgentId: 'another-parent', toolUseId: 'toolu_spawn' }));
   assert.notEqual(await claudeRevision(child), before);
   await assert.rejects(claudeAdapter.read(candidate), /changed during import/);
+}));
+
+test('Claude copied fork rows retain inheritance, native turns, attachments and structured child provenance', async () => fixture(async root => {
+  const parent = randomUUID(), id = randomUUID(), rows = conversation(id, 5, 'Copied prompt');
+  const saved = rows.map((row, index) => ({ ...row, turnPromptId: index < 2 ? 'parent-turn' : 'own-turn',
+    ...(index < 2 ? { forkedFrom: { sessionId: parent, messageUuid: `parent-${index}` } } : {}),
+    ...(index === 4 ? { toolUseResult: { agentId: 'child' } } : {}) }));
+  saved[2].message.content = [{ type: 'text', text: 'Continue with this diagram' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AQID' } }] as any;
+  saved[3].message.content = [{ type: 'tool_use', id: 'spawn', name: 'Agent', input: { prompt: 'Inspect' } }] as any;
+  saved[4].message.content = [{ type: 'tool_result', tool_use_id: 'spawn', content: 'Done' }] as any;
+  await put(root, `project/${id}.jsonl`, saved);
+  const store = new SessionGraphStore(':memory:');
+  try {
+    const importer = new Importer(store, [claudeAdapter]);
+    importer.start(['claude-code']); await importer.settled();
+    assert.deepEqual(importer.status.errors, []);
+    assert.equal(store.getSession(`claude-code:${id}`)?.forkID, `claude-code:${parent}`);
+    const facts = store.db.prepare('SELECT inherited, native_turn_id FROM message_facts ORDER BY ordinal').all();
+    assert.deepEqual(facts.map(row => row.inherited), [1, 1, 0, 0, 0]);
+    assert.deepEqual(facts.map(row => row.native_turn_id), ['parent-turn', 'parent-turn', 'own-turn', 'own-turn', 'own-turn']);
+    assert.equal(store.db.prepare('SELECT child_session_id FROM tool_calls').get()?.child_session_id, `claude-code:${id}/agent/child`);
+    assert.equal(store.db.prepare('SELECT bytes FROM attachments').get()?.bytes, 3);
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM blobs').get()?.n, 0);
+  } finally { store.close(); }
 }));
 
 test('Claude paginates repeated native messages and retains successful edits across page boundaries', async () => fixture(async root => {

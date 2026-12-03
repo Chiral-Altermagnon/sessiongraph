@@ -47,9 +47,9 @@ test('CLI help, catalog and docs are discoverable without opening a library or d
   }
   const catalog = JSON.parse(await capture(['commands', '--json']));
   const pkg = JSON.parse(await readFile('package.json', 'utf8'));
-  assert.equal(catalog.data.node, '>=22.15.0');
+  assert.equal(catalog.data.node, '>=24');
   assert.equal(catalog.data.node, pkg.engines.node);
-  assert.match(await capture(['docs']), /Node\.js 22\.15\.0\+/);
+  assert.match(await capture(['docs']), /Node\.js 24\+/);
   assert.deepEqual(catalog.data.executableAliases, ['ssg']);
   assert.deepEqual(catalog.data.commands.map((c: any) => c.name), commands.map(c => c.name));
   assert.ok(catalog.data.commands.every((c: any) => c.result && c.effect && c.examples.length));
@@ -89,6 +89,11 @@ async function fixtureCli(path: string, args: string[], sources = [adapter('code
     openLibrary: () => new LibraryService(new SessionGraphStore(path), sources) });
   return { code, out, err };
 }
+function withoutTimings(result: Awaited<ReturnType<typeof fixtureCli>>) {
+  const timings = /Elapsed: \d+\.\d{2} s\nSOURCE\tDISCOVERY ms\tREAD ms\tSTAGE ms\tCOMMIT ms\n(?:[\w-]+\t\d+\t\d+\t\d+\t\d+\n)+/;
+  assert.match(result.out, timings);
+  return { ...result, out: result.out.replace(timings, '') };
+}
 
 test('CLI source output gives next steps for setup and retention details for removal', async t => {
   const dir = await directory(t), path = join(dir, 'library.sqlite'), store = new SessionGraphStore(path);
@@ -101,7 +106,7 @@ test('CLI source output gives next steps for setup and retention details for rem
   assert.equal(sources.code, 0); assert.equal(sources.err, '');
   assert.match(sources.out, /codex\tyes\tyes/);
   assert.doesNotMatch(sources.out, /Use --json|Saved history/);
-  assert.deepEqual(await fixtureCli(path, ['sync']),
+  assert.deepEqual(withoutTimings(await fixtureCli(path, ['sync'])),
     { code: 0, out: 'Imported 0; unchanged 0; failed 0; discovered 0.\n', err: 'Syncing local sources…\n' });
   const setup = await fixtureCli(path, ['sources', 'setup', 'codex', '--json']);
   assert.equal(setup.code, 0); assert.equal(setup.err, '');
@@ -139,11 +144,11 @@ test('clean Codex and Cursor sync is quiet and empty Hermes sessions preserve sa
   assert.equal((await fixtureCli(path, ['sources', 'setup', 'codex', '--path', codex], adapters)).code, 0);
   assert.equal((await fixtureCli(path, ['sources', 'setup', 'cursor'], adapters)).code, 0);
   assert.equal((await fixtureCli(path, ['sources', 'setup', 'hermes', '--path', hermes], adapters)).code, 0);
-  assert.deepEqual(await fixtureCli(path, ['sync'], adapters), {
+  assert.deepEqual(withoutTimings(await fixtureCli(path, ['sync'], adapters)), {
     code: 0, out: 'Imported 3; unchanged 0; failed 0; discovered 3.\n', err: 'Syncing local sources…\n',
   });
   writeHermes(db => db.exec('DELETE FROM messages'));
-  assert.deepEqual(await fixtureCli(path, ['sync'], adapters), {
+  assert.deepEqual(withoutTimings(await fixtureCli(path, ['sync'], adapters)), {
     code: 0, out: 'Imported 0; unchanged 2; failed 0; discovered 2.\n', err: 'Syncing local sources…\n',
   });
   const doctor = await fixtureCli(path, ['doctor'], adapters);
@@ -160,7 +165,7 @@ test('sync deduplicates diagnostics and distinguishes coverage warnings from sou
   let errors: string[] = [];
   source.discover = async () => ({ sessions: [], projects: [], warnings: [warning, warning], errors });
   assert.equal((await fixtureCli(path, ['sources', 'setup', 'codex'], [source])).code, 0);
-  assert.deepEqual(await fixtureCli(path, ['sync'], [source]), {
+  assert.deepEqual(withoutTimings(await fixtureCli(path, ['sync'], [source])), {
     code: 0, out: `Imported 0; unchanged 0; failed 0; discovered 0.\nWarning: ${warning}\n`, err: 'Syncing local sources…\n',
   });
   assert.equal((await fixtureCli(path, ['doctor'], [source])).code, 0);
@@ -186,20 +191,23 @@ test('CLI keeps coverage and lifetime usage notes without repeating search guida
   const complete = await fixtureCli(path, ['search', 'OAuth']);
   assert.equal(complete.code, 0); assert.equal(complete.err, '');
   assert.match(complete.out, /1 matches\.\n$/);
-  assert.doesNotMatch(complete.out, /coverage|Search samples|messages\/events/);
+  assert.doesNotMatch(complete.out, /index in progress|messages\/events/);
   const empty = await fixtureCli(path, ['search', 'missing']);
   assert.equal(empty.code, 0); assert.match(empty.out, /0 matches\.\n$/);
-  assert.doesNotMatch(empty.out, /coverage|Search samples/);
+  assert.doesNotMatch(empty.out, /index in progress/);
   store = new SessionGraphStore(path);
-  save(store, 'long', { tokens: null, cost: null }, ['x'.repeat(90000)]); store.close();
+  save(store, 'long', { tokens: null, cost: null }, ['x'.repeat(90000)]); store.rebuildDerived(); store.close();
   const partial = await fixtureCli(path, ['search', 'OAuth']);
   assert.equal(partial.code, 0);
-  assert.match(partial.out, /Partial search coverage \(1\/2 sessions complete\)/);
-  assert.match(partial.out, /Narrow filters for more coverage/);
+  assert.match(partial.out, /Keyword index in progress \(0\/2 sessions indexed\)/);
+  assert.match(partial.out, /Run sessiongraph index to finish/);
   const json = await fixtureCli(path, ['search', 'OAuth', '--json']);
   assert.equal(json.code, 0); assert.equal(json.err, '');
   assert.equal(JSON.parse(json.out).data.coverage.limited, true);
-  assert.match(JSON.parse(json.out).data.note, /Search samples saved content/);
+  assert.match(JSON.parse(json.out).data.note, /still being indexed/);
+  const indexed = await fixtureCli(path, ['index']);
+  assert.equal(indexed.code, 0); assert.match(indexed.out, /2 of 2 sessions indexed/);
+  assert.doesNotMatch((await fixtureCli(path, ['search', 'OAuth'])).out, /index in progress/);
   const messages = await fixtureCli(path, ['messages', 'codex:long']);
   assert.equal(messages.code, 0);
   assert.match(messages.out, /\[truncated\]/);
@@ -402,7 +410,7 @@ test('list and ranked search pagination traverse more than 250 results and rejec
     for (let n = 0; n < 265; n++) save(store, String(n).padStart(3, '0'), { title: `OAuth ${n}` }, ['Matching callback']);
     let cursor: string | undefined; const listed: string[] = [], found: string[] = [];
     do { const result = service.listSessions({}, { cursor, limit: 100 }); listed.push(...result.items.map(s => s.id)); cursor = result.nextCursor || undefined; } while (cursor);
-    do { const result = await service.searchSessions('callback in:messages', {}, { cursor, limit: 100 }); found.push(...result.hits.map(s => s.id)); cursor = result.nextCursor || undefined; assert.equal(result.coverage.complete, 265); } while (cursor);
+    do { const result = await service.searchSessions('callback in:messages', {}, { cursor, limit: 100 }); found.push(...result.hits.map(s => s.id)); cursor = result.nextCursor || undefined; assert.equal(result.coverage.indexed, 265); } while (cursor);
     assert.equal(new Set(listed).size, 265); assert.equal(new Set(found).size, 265);
     const next = service.listSessions({}, { limit: 1 }).nextCursor!;
     assert.throws(() => service.listSessions({ archived: 'only' }, { cursor: next }), { code: 'STALE_CURSOR' });
@@ -453,7 +461,7 @@ test('standalone npm launcher loads the bundled CLI without native packages or n
   const pkg = JSON.parse(await readFile('package.json', 'utf8'));
   assert.deepEqual(pkg.bin, { sessiongraph: 'bin/sessiongraph.mjs', ssg: 'bin/sessiongraph.mjs' });
   await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'sessiongraph', version: '9.8.7', type: 'module', bin: pkg.bin }));
-  await build({ entryPoints: ['server/cli.ts'], bundle: true, platform: 'node', target: 'node22.15', format: 'esm', outfile: join(root, 'dist-server', 'cli.mjs'), banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" } });
+  await build({ entryPoints: ['server/cli.ts'], bundle: true, platform: 'node', target: 'node24', format: 'esm', outfile: join(root, 'dist-server', 'cli.mjs'), banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" } });
   const exec = promisify(execFile), bin = join(root, 'bin', 'sessiongraph.mjs');
   const options = { env: { ...process.env, SESSIONGRAPH_DATA_DIR: data }, cwd: dir, maxBuffer: 2_000_000 };
   const catalog = await exec(process.execPath, [bin, 'commands', '--json'], options);

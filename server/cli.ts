@@ -21,7 +21,7 @@ const table = (headers: string[], rows: unknown[][]) => [headers.join('\t'), ...
 function human(command: string, data: any): string {
   const continuation = (value: { nextCursor?: string | null }) => value.nextCursor ? `\nNext page: --cursor ${value.nextCursor}` : '';
   if (command === 'sessions') return `${table(['ID', 'SOURCE', 'TITLE', 'DIRECTORY'], data.items.map((s: any) => [s.id, s.source, s.title, s.directory]))}\n${data.total} sessions.${continuation(data)}`;
-  if (command === 'search') return `${table(['ID', 'MATCH', 'TITLE', 'EXCERPT'], data.hits.map((h: any) => [h.id, h.source, h.session.title, h.excerpt]))}\n${data.total} matches.${continuation(data)}${data.coverage.limited ? `\nPartial search coverage (${data.coverage.complete}/${data.coverage.sessions} sessions complete). ${data.note}` : ''}`;
+  if (command === 'search') return `${table(['ID', 'MATCH', 'TITLE', 'EXCERPT'], data.hits.map((h: any) => [h.id, h.source, h.session.title, h.excerpt]))}\n${data.total} matches.${continuation(data)}${data.coverage.limited ? `\nKeyword index in progress (${data.coverage.indexed}/${data.coverage.indexed + data.coverage.pending} sessions indexed); results may be incomplete. Run sessiongraph index to finish.` : ''}`;
   if (command === 'similar') return data.available ? `${table(['ID', 'SCORE', 'TITLE', 'DIRECTORY'], data.items.map((s: any) => [s.id, s.score.toFixed(3), s.title, s.directory]))}\n${data.total} similar sessions.${continuation(data)}\n${data.note}` : data.note;
   if (command === 'semantic status') return [
     `Semantic search: ${data.enabled ? data.state : 'off'}${data.paused ? ' (paused)' : ''}`,
@@ -37,6 +37,9 @@ function human(command: string, data: any): string {
   }
   if (command === 'sources sync') return [
     `Imported ${data.imported}; unchanged ${data.unchanged}; failed ${data.failed}; discovered ${data.discovered}.`,
+    ...(data.timings ? [`Elapsed: ${(data.timings.totalMs / 1000).toFixed(2)} s`,
+      table(['SOURCE', 'DISCOVERY ms', 'READ ms', 'STAGE ms', 'COMMIT ms'], Object.entries(data.timings.sources).map(([source, timing]) =>
+        [source, ...['discoveryMs', 'readMs', 'stageMs', 'commitMs'].map(key => Math.round((timing as Record<string, number>)[key]))]))] : []),
     ...data.errors.map(cell), ...(data.warnings || []).map((warning: string) => `Warning: ${cell(warning)}`),
   ].join('\n');
   if (command === 'sources purge') return [
@@ -50,6 +53,8 @@ function human(command: string, data: any): string {
     return `${data.totals.sessions} sessions\n${table([data.groupBy.toUpperCase(), 'SESSIONS', 'TOKENS', 'COST'], data.groups.items.map((g: any) => [g.key, g.sessions, metric(g.tokens), metric(g.cost)]))}${continuation(data.groups)}\n${data.note}`;
   }
   if (command === 'messages') return `${data.messages.map((m: any) => `[${cell(m.id)}] ${cell(m.role)} · ${m.time ? new Date(m.time).toISOString() : 'time unknown'}\n${m.fragments.map((f: any) => `${cell(f.kind)}: ${cell(f.text)}${f.truncated ? ' [truncated]' : ''}`).join('\n')}`).join('\n\n')}${continuation(data)}${data.partial ? '\nPartial history or truncated text. Use events for details.' : ''}`;
+  if (command === 'index') return `${data.indexed.toLocaleString('en')} of ${data.total.toLocaleString('en')} sessions indexed.`;
+  if (command === 'attachments') return `Inline attachment storage: ${data.store ? 'on' : 'off'}\n${data.blobs} saved blobs; ${data.bytes} bytes. Run sync to apply the choice to available sources.`;
   if (command === 'doctor') return `${data.ok ? 'OK' : 'Needs attention'} — ${cell(data.database)}\n${table(['CHECK', 'STATUS', 'DETAIL'], data.checks.map((c: any) => [c.name, c.ok ? 'ok' : 'failed', c.message]))}${data.next ? `\n${data.next}` : ''}`;
   if (command === 'commands') return table(['COMMAND', 'EFFECT', 'DESCRIPTION'], commands.map(c => [c.name, c.effect, c.summary]));
   return JSON.stringify(data, null, 2).replace(/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, cell);
@@ -156,6 +161,10 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
         data = await library.importSessions(args); break;
       case 'sessions': data = library.listSessions(filters, paging); break;
       case 'search': data = await library.searchSessions(args[0], filters, { ...paging, mode: text('mode') as 'hybrid' | 'keyword' | undefined }); break;
+      case 'index':
+        if (!json) stderr('Indexing saved history…\n');
+        data = library.indexHistory(); break;
+      case 'attachments': data = library.attachmentStorage(options.store === undefined ? undefined : options.store === 'on'); break;
       case 'similar': data = library.similarSessions(args[0], paging); break;
       case 'semantic status': data = library.semanticStatus(); break;
       case 'show': data = library.getSession(args[0]); break;

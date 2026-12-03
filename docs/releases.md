@@ -6,7 +6,7 @@ build matrix, bundled runtimes, signing, assets, and npm publication.
 
 Release outputs include native installers, signed desktop updates, the public
 `sessiongraph` launcher and `sessiongraph-app-*` npm packages, and checksums.
-The launcher requires Node.js 22.15.0+; native installers bundle their runtime.
+The launcher requires Node.js 24+; native installers bundle their runtime.
 See [CLI installation](cli.md#install) for desktop command/PATH setup.
 
 ## Versions and retries

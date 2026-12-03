@@ -34,6 +34,21 @@ export interface Session {
   tokens: number | null;
   usage?: import('./usage').SessionUsage;
   outcome?: string;
+  /** Source-recorded totals of the session's code changes. Null fields are unknown, never zero. */
+  diff?: SessionDiff;
+  /** Child-side record of the parent's call that started this session: that call's native ID in the parent's events. */
+  spawnCallID?: string;
+}
+
+export interface SessionDiff { additions: number | null; deletions: number | null; files: number | null }
+
+/** One entry of a recorded plan or todo list, normalized across harnesses. */
+export interface TodoItem {
+  content: string;
+  /** pending, in_progress, completed, cancelled, or the source's own value. */
+  status: string;
+  priority?: string;
+  id?: string;
 }
 
 export interface Project {
@@ -123,6 +138,8 @@ export interface ImportStatus {
   failed: number;
   errors: string[];
   warnings?: string[];
+  /** Wall-clock milliseconds spent discovering, reading source pages, staging, and committing history. */
+  timings?: { totalMs: number; sources: Record<string, { discoveryMs: number; readMs: number; stageMs: number; commitMs: number }> };
 }
 
 export interface GraphNode {

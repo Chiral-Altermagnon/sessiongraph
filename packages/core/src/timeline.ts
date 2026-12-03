@@ -21,6 +21,8 @@ export interface TimelineEvent {
   cwd?: string;
   exitCode?: number;
   gitCommit?: { sha: string; operation: import('./commits').CommitOperation };
+  /** Parent-side record of the session this call started (full session ID), when the source records it. */
+  spawnedSessionID?: string;
   partial?: boolean;
 }
 export interface TimelineItem extends TimelineEvent {

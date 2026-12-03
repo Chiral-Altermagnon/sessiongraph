@@ -35,7 +35,7 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22.15.0"
+    "node": ">=24"
   },
   "scripts": {
     "dev": "vite --configLoader runner",
@@ -44,6 +44,7 @@
     "benchmark:rendering": "node scripts/benchmark-rendering.mjs",
     "benchmark:navigation": "node scripts/benchmark-navigation.mjs",
     "benchmark:publishing": "tsx scripts/benchmark-publishing.ts",
+    "benchmark:library": "tsx scripts/benchmark-library.ts",
     "test:rendering": "node scripts/benchmark-rendering.mjs --verify",
     "test:navigation": "node scripts/benchmark-navigation.mjs --verify",
     "build": "tsc --noEmit && vite build --configLoader runner && node scripts/build-server.mjs",
@@ -76,7 +77,6 @@
     "@zag-js/vanilla": "^1.47.0",
     "esbuild": "^0.28.2",
     "mediabunny": "^1.65.0",
-    "minisearch": "^7.2.0",
     "onnxruntime-web": "1.31.1",
     "playwright": "^1.65.1",
     "three": "^0.180.0",

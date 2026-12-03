@@ -4,6 +4,7 @@ import type { SessionGraphData, Session } from '@sessiongraph/core/types';
 import { sourceName, sourceIcon } from '@sessiongraph/core/sources';
 import { contentVersion } from './persistence';
 import type { ContentPage, IndexStatus, SearchHit, SearchRequest, SearchResponse } from './types';
+import { SearchClient } from './client';
 import { describeSemantic, semanticApi } from '../semantic';
 
 const escape = (text: string) => text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -21,7 +22,7 @@ export function highlight(text: string, terms: string[]): string {
 }
 
 export function createSessionSearch(onChoose: (id: string) => void, onVisibility: (open: boolean) => void = () => {}, onOpen?: (session: Session) => void) {
-  const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
+  const worker = new SearchClient();
   const events = new AbortController();
   const options = { signal: events.signal };
   const dialog = document.createElement('dialog');
@@ -31,7 +32,7 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
     <div class="search-command"><span class="search-command-icon" aria-hidden="true">${icon('search')}</span><input id="session-query" type="search" placeholder="Search sessions, messages, files…" autocomplete="off" spellcheck="false" role="combobox" aria-label="Search all sessions" aria-autocomplete="list" aria-expanded="true" aria-controls="search-results"/><button class="icon-button search-close" aria-label="Close search" title="Close (Esc)">${icon('x')}</button></div>
     <div class="search-options"><select id="search-scope" aria-label="Search scope" title="Switch scope (Alt+S)"><option value="all">All history</option><option value="view">Current view</option></select><span class="search-indexes"><span id="search-index-state" role="status">Keywords · loading…</span><span id="search-semantic-state" hidden></span></span></div>
     <div class="search-body"><div id="search-results" class="search-results" role="listbox" aria-label="Matching sessions"><div class="search-results-inner"></div></div><aside id="search-preview" class="search-preview" aria-label="Session preview"></aside></div>
-    <div class="search-footer"><span id="search-result-status" role="status">Loading sessions…</span><button id="search-more" hidden>More results</button><details class="search-syntax"><summary title="Search filters and cache">Filters</summary><div><code>project:sessiongraph</code><code>model:claude</code><code>in:files package.json</code><code>is:fork</code><code>after:2026-09-01</code><code>"exact phrase"</code><button id="search-clear-cache" title="Clear saved keyword search text and rebuild it from your library. Imported sessions and the semantic index are kept.">Clear saved index</button></div></details><span class="search-keys"><kbd>↑↓</kbd> navigate <kbd>↵</kbd> open</span></div>`;
+    <div class="search-footer"><span id="search-result-status" role="status">Loading sessions…</span><button id="search-more" hidden>More results</button><details class="search-syntax"><summary title="Search filters and cache">Filters</summary><div><code>project:sessiongraph</code><code>model:claude</code><code>in:files package.json</code><code>is:fork</code><code>after:2026-09-01</code><code>"exact phrase"</code><button id="search-clear-cache" title="Rebuild the keyword index from your saved history. Imported sessions and the semantic index are kept.">Rebuild index</button></div></details><span class="search-keys"><kbd>↑↓</kbd> navigate <kbd>↵</kbd> open</span></div>`;
   document.body.append(dialog);
   const $ = <T extends HTMLElement = HTMLElement>(selector: string) => dialog.querySelector<T>(selector)!;
   const input = $<HTMLInputElement>('#session-query');
@@ -72,9 +73,10 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
   function updateStatus() {
     if (!status) return;
     const state = $('#search-index-state');
-    // Keyword indexing always runs in the background; this only reports its coverage.
-    state.textContent = status.storage === 'restoring' ? 'Keywords · restoring…' : status.complete === status.total && status.total ? 'Keywords · ready' : `Keywords · ${status.indexed.toLocaleString()} / ${status.total.toLocaleString()}${status.active ? ' · indexing' : status.limited ? ' · sampled' : ''}`;
-    state.title = `Titles and metadata cover all ${status.total.toLocaleString()} imported sessions. ${status.complete.toLocaleString()} conversations have all supported text indexed. ${status.failed ? `${status.failed} unavailable; reopen search to retry. ` : ''}${status.limited ? 'Large histories are sampled; missing matches may be in unindexed text. ' : ''}${status.storage === 'memory' ? 'Saving unavailable; search continues in memory.' : `Saved in local SQLite. ${status.restored.toLocaleString()} conversations restored; unchanged pages are reused. Clear saved index under Filters. Imported sessions remain saved.`}`;
+    // Older sessions are indexed from saved history in the background; this reports coverage.
+    const remaining = status.total - status.indexed;
+    state.textContent = status.error ? 'Keywords · paused' : remaining <= 0 ? 'Keywords · ready' : `Keywords · ${status.indexed.toLocaleString()} / ${status.total.toLocaleString()}${status.active ? ' · indexing' : ''}`;
+    state.title = `Full-text index of every saved prompt, reply, file path and tool name in your library; tool output is indexed up to 4,000 characters per result. ${remaining > 0 ? `${remaining.toLocaleString()} sessions are still being indexed from saved history; titles already match. ` : ''}${status.error ? `${status.error} ` : ''}Rebuild it under Filters. Imported sessions are kept.`;
   }
   function renderRows() {
     cancelAnimationFrame(rowsFrame); rowsFrame = 0;
@@ -195,7 +197,7 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
     send({ type: 'warm', enabled: true });
     void updateSemantic();
   }
-  worker.onmessage = (event: MessageEvent<SearchResponse>) => {
+  worker.onmessage = (event: { data: SearchResponse }) => {
     const message = event.data;
     if (message.type === 'status') { status = message.status; updateStatus(); return; }
     if (message.type === 'error') { errorMessage = message.message; pending = false; input.setAttribute('aria-busy', 'false'); renderRows(); return; }
@@ -209,7 +211,7 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
     $('#search-more').hidden = hits.length >= total || limit >= 250;
     if (dialog.open) { renderRows(); schedulePreview(); }
   };
-  worker.onerror = () => { errorMessage = 'Search could not start. Reload to retry.'; pending = false; renderRows(); };
+  worker.onerror = () => { errorMessage = 'Search is unavailable. Reload to retry.'; pending = false; renderRows(); };
   input.addEventListener('input', () => { if (!composing) changeQuery(); }, options);
   input.addEventListener('compositionstart', () => { composing = true; }, options);
   input.addEventListener('compositionend', () => { composing = false; changeQuery(); }, options);

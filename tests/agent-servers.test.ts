@@ -53,7 +53,7 @@ function seed(store: SessionGraphStore, name: string) {
   return candidate.session.id;
 }
 
-test('long-lived search reuses content until a second connection updates the library', async t => {
+test('long-lived search reads the shared index, so a second connection\'s imports are searchable at once', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'ssg-index-'));
   const path = join(dir, 'test.sqlite'), reader = new SessionGraphStore(path), writer = new SessionGraphStore(path);
   t.after(async () => { reader.close(); writer.close(); await rm(dir, { recursive: true, force: true }); });
@@ -61,12 +61,10 @@ test('long-lived search reuses content until a second connection updates the lib
   const read = t.mock.method(reader, 'content');
   const service = new LibraryService(reader, []);
   assert.equal((await service.searchSessions('moonstone')).total, 1);
-  const reads = read.mock.callCount();
-  assert.ok(reads > 0);
   assert.equal((await service.searchSessions('Investigate')).total, 1);
-  assert.equal(read.mock.callCount(), reads);
   seed(writer, 'two');
   assert.equal((await service.searchSessions('moonstone')).total, 2);
+  assert.equal(read.mock.callCount(), 0, 'no message pages are read to search');
 });
 
 test('installed launcher serves authenticated REST and real MCP clients over the same saved database', { timeout: 45_000 }, async t => {
@@ -75,7 +73,7 @@ test('installed launcher serves authenticated REST and real MCP clients over the
   await mkdir(join(dir, 'bin'));
   await copyFile('bin/sessiongraph.mjs', bin);
   await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'sessiongraph', version: '1.2.3', type: 'module' }));
-  await build({ entryPoints: ['server/cli.ts'], outfile: join(dir, 'dist-server', 'cli.mjs'), platform: 'node', target: 'node22.15', bundle: true,
+  await build({ entryPoints: ['server/cli.ts'], outfile: join(dir, 'dist-server', 'cli.mjs'), platform: 'node', target: 'node24', bundle: true,
     format: 'esm', banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" } });
   const store = new SessionGraphStore(join(lib, 'sessiongraph.sqlite'));
   const id = seed(store, 'alpha/child'); seed(store, 'beta'); store.close();

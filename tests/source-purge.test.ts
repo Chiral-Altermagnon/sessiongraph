@@ -10,7 +10,6 @@ import type { SessionAdapter } from '../server/adapters/types';
 import { eventFor } from '../server/events';
 import { saveHandoff } from '../server/handoff';
 import { removePurgeHandoffs } from '../server/purge-handoffs';
-import { contentVersion } from '../src/search/persistence';
 import { agentQueries } from '../server/agent-queries';
 import { runCli } from '../server/cli';
 import { codexAdapter } from '../server/adapters/codex';
@@ -35,17 +34,14 @@ function seed(store: SessionGraphStore, source: string, nativeID = 'one', projec
   execution.events = [eventFor(execution, 'execution', 'tool_result', 'command execution', '', {
     nativeType: 'command_execution', input: 'git commit -m Save', output: '[main abc1234] Save', cwd: '/synthetic/project', status: 'completed', exitCode: 0,
   })];
-  store.db.prepare('INSERT OR IGNORE INTO projects VALUES (?,?,?)').run(projectID, source, JSON.stringify({ id: projectID, name: source }));
+  store.db.prepare("INSERT OR IGNORE INTO projects (id, source, name, directory) VALUES (?,?,?,'')").run(projectID, source, source);
   store.upsert(candidate); store.replace(candidate, [prompt, execution], false);
   store.recordSource(source);
-  const record = { id: candidate.session.id, version: contentVersion(store.getSession(candidate.session.id)!), fragments: [{ kind: 'You' as const, text: 'moonstone', time: 200 }],
-    pages: 1, characters: 9, partial: false, complete: true, capped: false };
-  assert.equal(store.saveCheckpoint(record, store.setting<number>('indexEpoch') || 0), true);
-  return { id: candidate.session.id, candidate, record };
+  return { id: candidate.session.id, candidate };
 }
 
 function snapshot(store: SessionGraphStore) {
-  return Object.fromEntries(['settings', 'sources', 'projects', 'sessions', 'messages', 'timeline_items', 'timeline_coverage', 'session_commits', 'session_pull_requests', 'search_cache', 'import_lock']
+  return Object.fromEntries(['settings', 'sources', 'projects', 'project_worktrees', 'sessions', 'linked_sessions', 'messages', 'timeline_items', 'timeline_coverage', 'session_commits', 'session_pull_requests', 'message_facts', 'usage_records', 'tool_calls', 'file_changes', 'turns', 'todos', 'attachments', 'import_lock']
     .map(table => [table, store.db.prepare(`SELECT * FROM ${table} ORDER BY 1`).all()]));
 }
 
@@ -55,14 +51,14 @@ test('source purge previews then atomically deletes only native-owned history an
   store.setting('sourcePaths', { codex: '/synthetic/codex', 'claude-code': '/synthetic/claude' });
   store.setting('preferences', { muted: true }); store.setting('publishing', { timestamps: false });
   const codex = seed(store, 'codex'), claude = seed(store, 'claude-code'), t3 = seed(store, 't3-code');
-  const t3Session = store.getSession(t3.id)!; t3Session.linkedSessionIDs = [codex.id];
-  store.db.prepare('UPDATE sessions SET metadata=? WHERE id=?').run(JSON.stringify(t3Session), t3.id);
+  store.db.prepare('INSERT INTO linked_sessions (session_id, linked_session_id, position) VALUES (?,?,0)').run(t3.id, codex.id);
+  const t3Session = store.getSession(t3.id)!; assert.deepEqual(t3Session.linkedSessionIDs, [codex.id]);
   const handoff = await saveHandoff(store.handoff(codex.id), directory);
   const otherHandoff = await saveHandoff(store.handoff(claude.id), directory);
   const before = snapshot(store);
   const preview = service.purgeSources(['codex', 'codex'], { dryRun: true });
   assert.deepEqual(preview.sources, ['codex']); assert.equal(preview.dryRun, true); assert.deepEqual(preview.warnings, []);
-  assert.deepEqual(preview.deleted, { sessions: 1, messages: 2, events: 2, commits: 1, pullRequests: 1, searchCheckpoints: 1, semanticSessions: 0, projects: 1, handoffFiles: 1 });
+  assert.deepEqual(preview.deleted, { sessions: 1, messages: 2, events: 2, commits: 1, pullRequests: 1, toolCalls: 1, turns: 1, attachments: 0, semanticSessions: 0, projects: 1, handoffFiles: 1 });
   assert.deepEqual(snapshot(store), before);
   assert.ok(await readFile(handoff.path, 'utf8'));
   // Query-only readers must observe deletion and invalidate their in-memory index.
@@ -80,7 +76,7 @@ test('source purge previews then atomically deletes only native-owned history an
   assert.equal(store.getSession(codex.id), undefined);
   assert.deepEqual(store.getSession(t3.id), t3Session, 'provider linkage does not authorize deleting T3 history');
   assert.ok(store.getSession(claude.id));
-  for (const [table, column] of [['messages', 'session_id'], ['timeline_items', 'session_id'], ['timeline_coverage', 'session_id'], ['session_commits', 'session_id'], ['session_pull_requests', 'session_id'], ['search_cache', 'id']]) {
+  for (const [table, column] of [['messages', 'session_id'], ['timeline_items', 'session_id'], ['timeline_coverage', 'session_id'], ['session_commits', 'session_id'], ['session_pull_requests', 'session_id'], ['message_facts', 'session_id'], ['tool_calls', 'session_id']]) {
     assert.equal(store.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column}=?`).get(codex.id)!.n, 0);
   }
   assert.equal(store.db.prepare('SELECT * FROM sources WHERE id=?').get('codex'), undefined);
@@ -89,7 +85,8 @@ test('source purge previews then atomically deletes only native-owned history an
   assert.equal((await queries.searchSessions('moonstone', { raw: true })).hits.some(hit => hit.id === codex.id), false);
   assert.throws(() => agentQueries.find(query => query.name === 'list_messages')!.call(queries, { id: codex.id }), { code: 'NOT_FOUND' });
   await assert.rejects(service.importSessions(['codex']), { code: 'INVALID_ARGUMENT' });
-  assert.equal(store.saveCheckpoint(codex.record, 0), false);
+  for (const table of ['message_facts', 'tool_calls', 'turns', 'usage_records']) assert.equal(store.db.prepare(`SELECT count(*) AS n FROM ${table} WHERE session_id=?`).get(codex.id)!.n, 0, `${table} cascades`);
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM search_messages WHERE search_messages MATCH 'moonstone'").get()!.n, 2, 'only the remaining sources stay indexed');
   assert.equal(service.purgeSources(['codex'], { confirmed: true }).deleted.sessions, 0, 'retry is idempotent');
 });
 
@@ -196,14 +193,13 @@ test('native Codex history stays byte-identical and re-enabling imports restores
   const service = new LibraryService(store, [codexAdapter]);
   await service.setupSources(['codex'], { path: home });
   assert.equal((await service.importSessions()).imported, 1);
-  const checkpoint = { id: 'codex:native-fixture', version: contentVersion(store.getSession('codex:native-fixture')!), fragments: [], pages: 1, characters: 0, complete: true, partial: false, capped: false };
-  assert.equal(store.saveCheckpoint(checkpoint, 0), true);
+  const epoch = store.setting<number>('indexEpoch') || 0;
   service.purgeSources(['codex'], { confirmed: true });
+  assert.equal(store.setting<number>('indexEpoch'), epoch + 1, 'in-flight handoffs from before the purge are rejected');
   assert.equal(await readFile(native, 'utf8'), text); assert.deepEqual(store.setting('sourcePaths'), {});
   await service.setupSources(['codex'], { path: home });
   assert.equal((await service.importSessions()).imported, 1);
-  assert.equal(store.saveCheckpoint(checkpoint, 0), false, 'a pre-purge client cannot repopulate checkpoints after reimport');
-  assert.equal(store.saveCheckpoint(checkpoint, store.setting<number>('indexEpoch')!), true);
+  assert.deepEqual((await service.searchSessions('synthetic native request', {}, { mode: 'keyword' })).hits.map(hit => hit.id), ['codex:native-fixture'], 'the reimport is indexed once');
 });
 
 test('retired-source handoff cleanup remains retryable after its database rows are gone', async t => {

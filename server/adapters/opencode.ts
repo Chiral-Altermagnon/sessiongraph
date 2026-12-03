@@ -1,4 +1,5 @@
 import { lstat, readdir } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Project } from '@sessiongraph/core/types';
@@ -7,7 +8,9 @@ import { extractContent } from '../search';
 import { blankSession, digest, identity, project } from './common';
 import type { Candidate, ImportedMessage, SessionAdapter } from './types';
 import { opencodeEvents } from './opencode-events';
-import { messageMetadata, openCodeUsage, sessionUsage } from '../usage';
+import { messageMetadata, openCodeUsage, sessionUsage, tokenCount } from '../usage';
+import { recordedAttachments } from './attachments';
+import { todoInput } from '../todos';
 import { dataPath } from './harness-paths';
 import { sourcePath } from '../source-paths';
 import { columns, historyRows, optionalJSON, sqliteJSON } from './sqlite-histories';
@@ -22,6 +25,7 @@ export function openCodeMessage(raw: RawMessage, sessionID: string): ImportedMes
   const message: ImportedMessage = { id: raw.id, time: raw.time?.created || 0, role: raw.type === 'user' ? 'user' : raw.type === 'assistant' ? 'assistant' : 'system',
     fragments: content.fragments, files: detail.files, tools: detail.tools.map(tool => tool.name), snapshots: detail.snapshotSteps, partial: content.truncated };
   message.metadata = messageMetadata({ ...raw, stopReason: raw.finish });
+  message.attachments = recordedAttachments(((raw as any).files || []).map((file: Raw) => ({ type: 'file', ...file })));
   if (raw.type === 'assistant') message.usage = openCodeUsage(raw.tokens, raw.cost, raw.id);
   if (detail.locations.length) message.locations = detail.locations;
   message.events = opencodeEvents(raw, message);
@@ -33,7 +37,8 @@ const PAGE_TARGET_BYTES = 8_000_000;
 const MAX_JSON = HISTORY_RECORD_BYTES;
 type Schema = { version: '1' | '2'; session: string; message: string; part?: string };
 const sessionFields = ['id', 'project_id', 'parent_id', 'fork_session_id', 'directory', 'title', 'time_created', 'time_updated', 'time_archived',
-  'model', 'agent', 'cost', 'tokens_input', 'tokens_output', 'tokens_reasoning', 'tokens_cache_read', 'tokens_cache_write', 'idle_outcome'];
+  'model', 'agent', 'cost', 'tokens_input', 'tokens_output', 'tokens_reasoning', 'tokens_cache_read', 'tokens_cache_write', 'idle_outcome',
+  'fork_boundary', 'summary_additions', 'summary_deletions', 'summary_files'];
 
 /** OpenCode uses XDG data paths on every OS, including macOS and Windows. */
 export async function openCodeDatabases(): Promise<string[]> {
@@ -150,11 +155,22 @@ function discoverDatabase(db: DatabaseSync, path: string, snapshot: string) {
             cache: { read: row.tokens_cache_read, write: row.tokens_cache_write } }, row.cost));
           session.tokens = session.usage?.total ?? null; session.cost = session.usage?.cost ?? null;
         }
+        const diff = { additions: tokenCount(row.summary_additions), deletions: tokenCount(row.summary_deletions), files: tokenCount(row.summary_files) };
+        if (Object.values(diff).some(value => value !== null)) Object.assign(session, { diff });
+        const todoTable = schema.version === '2' && hasTable(db, 'todo_v2') ? 'todo_v2' : 'todo';
+        const todos = hasTable(db, todoTable) && ['session_id', 'content', 'status', 'position'].every(name => columns(db, todoTable).has(name))
+          ? todoInput(JSON.stringify({ todos: [...historyRows(db, todoTable, ['content', 'status', 'priority'], ['session_id', nativeID], 'position')] }))?.items : undefined;
+        const boundary = object(optionalJSON(row.fork_boundary));
+        let inheritedThrough: number | undefined;
+        if (schema.version === '2' && row.fork_session_id && ['before', 'through'].includes(boundary.type) && text(boundary.messageID)) {
+          const parent = db.prepare('SELECT seq FROM session_message WHERE session_id=? AND id=?').get(text(row.fork_session_id), boundary.messageID);
+          if (typeof parent?.seq === 'number') inheritedThrough = parent.seq - (boundary.type === 'before' ? 1 : 0);
+        }
         const nativeProject = identity('opencode', text(row.project_id));
         const p = projects.get(nativeProject) || project('opencode', session.directory);
         session.projectID = p.id; projects.set(p.id, p);
-        sessions.set(id, { session, revision: digest([7, schema.version, row, revision(nativeID)]),
-          locator: { path, snapshot, version: schema.version } });
+        sessions.set(id, { session, todos, revision: digest([8, schema.version, row, revision(nativeID), todos]),
+          locator: { path, snapshot, version: schema.version, ...(inheritedThrough !== undefined ? { inheritedThrough: String(inheritedThrough), forkBoundary: JSON.stringify(boundary) } : {}) } });
       } catch { errors.push('OpenCode: Skipped unreadable session metadata.'); }
     }
   }
@@ -202,7 +218,7 @@ export const opencodeAdapter: SessionAdapter = {
       const data = `CASE WHEN length(CAST(data AS BLOB))<=${MAX_JSON} THEN data END AS data`;
       const messages: ImportedMessage[] = [];
       let bytes = 0, more = false;
-      for (const row of iterate(db, `SELECT id, time_created, ${schema.version === '2' ? 'type' : 'NULL AS type'}, ${data}
+      for (const row of iterate(db, `SELECT id, time_created, ${schema.version === '2' ? 'type, seq' : 'NULL AS type'}, ${data}
         FROM "${schema.message}" WHERE session_id=? ORDER BY ${schema.version === '2' ? 'seq DESC, id DESC' : 'time_created DESC, id DESC'} LIMIT ${PAGE + 1} OFFSET ?`,
       candidate.session.nativeID!, offset)) {
         if (messages.length >= PAGE || bytes >= PAGE_TARGET_BYTES) { more = true; break; }
@@ -216,6 +232,23 @@ export const opencodeAdapter: SessionAdapter = {
         const raw = schema.version === '1' ? openCodeV1Message(body, parts)
           : { ...body, type: row.type, content: [...parts, ...(Array.isArray(body.content) ? body.content : [])] };
         const message = openCodeMessage({ ...raw, id: text(row.id), time: { ...object(raw.time), created: time(raw.time?.created) || time(row.time_created) } } as RawMessage, candidate.session.id);
+        if (candidate.locator.inheritedThrough !== undefined && typeof row.seq === 'number') message.inherited = row.seq <= Number(candidate.locator.inheritedThrough);
+        if (hasTable(db, 'blob_ref') && hasTable(db, 'blob')) {
+          const refs = db.prepare(`SELECT b.hash, b.mime, b.bytes,
+            ${candidate.storeAttachments ? `CASE WHEN b.bytes<=${MAX_JSON} THEN b.data END` : 'NULL'} AS data
+            FROM blob_ref r JOIN blob b ON b.hash=r.hash WHERE r.session_id=? AND r.message_id=? ORDER BY r.seq, b.hash`)
+            .all(candidate.session.nativeID!, message.id);
+          for (const ref of refs) {
+            if (ref.data instanceof Uint8Array) budget.bytes += ref.data.byteLength;
+            if (budget.bytes > HISTORY_SNAPSHOT_BYTES) throw new Error('OpenCode attachments exceed the 512 MB page safety limit.');
+            if (candidate.storeAttachments && Number(ref.bytes) > MAX_JSON) throw new Error('OpenCode attachment exceeds the 64 MB safety limit.');
+            const existing = message.attachments?.find(file => file.sha256 === ref.hash || file.data !== undefined
+              && createHash('sha256').update(typeof file.data === 'string' ? Buffer.from(file.data, 'base64') : file.data).digest('hex') === ref.hash);
+            const attachment = { sha256: text(ref.hash), mime: text(ref.mime), bytes: Number(ref.bytes),
+              ...(ref.data instanceof Uint8Array ? { data: ref.data } : {}) };
+            if (existing) Object.assign(existing, attachment); else (message.attachments ??= []).push(attachment);
+          }
+        }
         if (schema.version === '1' && candidate.session.model === 'Unknown model' && message.metadata?.model) {
           candidate.session.model = message.metadata?.model || candidate.session.model;
           candidate.session.provider = message.metadata?.provider || candidate.session.provider;

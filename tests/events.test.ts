@@ -65,13 +65,14 @@ test('v3 migration reconstructs honest legacy coverage and keeps snapshots and c
   try {
     const old = new SessionGraphStore(path); old.upsert(candidate);
     const msg = blankMessage('legacy', 0, 'assistant'); msg.fragments = [{ text: 'Saved reply', time: 0, kind: 'Assistant' }, { text: 'Unpaired tool text', time: 0, kind: 'Tool' }];
-    old.replace(candidate, [msg], false); old.db.prepare('INSERT INTO search_cache VALUES (?,?,?)').run(candidate.session.id, '{"keep":true}', 10);
+    old.replace(candidate, [msg], false);
     old.db.exec('DROP TABLE timeline_items; DROP TABLE timeline_coverage; PRAGMA user_version=3;'); old.close();
     const current = new SessionGraphStore(path);
     const page = current.events(candidate.session.id);
     assert.equal(page.total, 2); assert.equal(page.partial, true); assert.match(page.note!, /older flattened import/);
     assert.equal(page.items[1].kind, 'event'); assert.equal(page.items[1].time, null);
-    assert.equal(current.db.prepare('SELECT data FROM search_cache').get()!.data, '{"keep":true}'); current.close();
+    assert.deepEqual(current.derivedStatus(), { indexed: 0, total: 1 }, 'rebuilt events queue derived facts');
+    assert.equal(current.deriveStale(5), 1); assert.equal(current.events(candidate.session.id).revision, page.revision, 'deriving keeps events'); current.close();
     const reopened = new SessionGraphStore(path); assert.equal(reopened.events(candidate.session.id).revision, page.revision); reopened.close();
   } finally { await rm(dir, { recursive: true }); }
 });

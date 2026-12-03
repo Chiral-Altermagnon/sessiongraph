@@ -163,7 +163,8 @@ export function createCursorAdapter(options: { home?: string; userData?: string 
             session.projectID = project('cursor', session.directory).id;
             if (session.directory) delete locator.directoryNote;
           }
-          const candidate = { session, locator, revision: digest([5, kind, path, before, session.created, session.directory, session.parentID]) };
+          if (composer?.session.diff) session.diff = composer.session.diff;
+          const candidate = { session, locator, todos: composer?.todos, revision: digest([6, kind, path, before, session.created, session.directory, session.parentID, composer?.todos, session.diff]) };
           if (!previous || rank(candidate) > rank(previous) || (rank(candidate) === rank(previous) && session.updated > previous.session.updated)) found.set(session.id, candidate);
         } catch (error) {
           if (error instanceof SqliteSnapshotFileError) errors.push(`Cursor: ${error.message}`);

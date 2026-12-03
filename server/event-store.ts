@@ -20,24 +20,39 @@ export const EVENT_SCHEMA = `CREATE TABLE IF NOT EXISTS timeline_items (
   CREATE INDEX IF NOT EXISTS timeline_order ON timeline_items(session_id,ordinal);
   CREATE INDEX IF NOT EXISTS timeline_time ON timeline_items(session_id,time);
   CREATE INDEX IF NOT EXISTS timeline_calls ON timeline_items(session_id,call_id);
-  CREATE TABLE IF NOT EXISTS timeline_coverage (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, partial INTEGER NOT NULL, note TEXT, revision TEXT NOT NULL);`;
+  CREATE TABLE IF NOT EXISTS timeline_coverage (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, partial INTEGER NOT NULL, note TEXT, revision TEXT NOT NULL,
+    derived_version INTEGER);`;
 
-export function writeEvents(db: DatabaseSync, id: string, rows: Iterable<Record<string, unknown>>) {
+/** Replaces a session's events. Callers add items in order, then finish to record coverage. */
+export function eventWriter(db: DatabaseSync, id: string) {
   db.prepare('DELETE FROM timeline_items WHERE session_id=?').run(id);
   const insert = db.prepare('INSERT OR IGNORE INTO timeline_items VALUES (?,?,?,?,?,?,?,?,?,?,?)');
-  let ordinal = 0, partial = false, legacy = false;
-  for (const row of rows) {
-    const message = JSON.parse(String(row.data)) as ImportedMessage;
-    legacy ||= !message.events;
-    for (const event of normalizedEvents(message, id)) {
-      const item: TimelineItem = { ...event, ordinal: ordinal++ }, data = JSON.stringify(item);
+  let partial = false, legacy = false;
+  return {
+    message(message: ImportedMessage) { legacy ||= !message.events; },
+    add(item: TimelineItem) {
       partial ||= Boolean(item.partial);
       const preview = (item.text || item.input || item.output || item.name).replace(/\s+/g, ' ').slice(0, 180);
-      insert.run(id, item.id, item.messageID, item.ordinal, item.kind, item.role || null, item.time, item.callID || null, item.name, preview, data);
-    }
+      insert.run(id, item.id, item.messageID, item.ordinal, item.kind, item.role || null, item.time, item.callID || null, item.name, preview, JSON.stringify(item));
+    },
+    /** `derivedVersion` marks the session's derived tables as current; null leaves them pending. */
+    finish(derivedVersion: number | null = null) {
+      const note = [legacy ? 'Some items were reconstructed from an older flattened import; tool inputs/results cannot be paired there. Refresh sources to import structured events.' : '', partial ? 'Some event content is missing, unsupported, redacted, or source-truncated.' : ''].filter(Boolean).join(' ');
+      db.prepare('INSERT OR REPLACE INTO timeline_coverage (session_id, partial, note, revision, derived_version) VALUES (?,?,?,?,?)')
+        .run(id, Number(partial || legacy), note || null, randomUUID(), derivedVersion);
+    },
+  };
+}
+/** Events only (legacy migrations); derived tables are filled later from saved history. */
+export function writeEvents(db: DatabaseSync, id: string, rows: Iterable<Record<string, unknown>>) {
+  const writer = eventWriter(db, id);
+  let ordinal = 0;
+  for (const row of rows) {
+    const message = JSON.parse(String(row.data)) as ImportedMessage;
+    writer.message(message);
+    for (const event of normalizedEvents(message, id)) writer.add({ ...event, ordinal: ordinal++ });
   }
-  const note = [legacy ? 'Some items were reconstructed from an older flattened import; tool inputs/results cannot be paired there. Refresh sources to import structured events.' : '', partial ? 'Some event content is missing, unsupported, redacted, or source-truncated.' : ''].filter(Boolean).join(' ');
-  db.prepare('INSERT OR REPLACE INTO timeline_coverage VALUES (?,?,?,?)').run(id, Number(partial || legacy), note || null, randomUUID());
+  writer.finish();
 }
 
 export const summaryColumns = "id,kind,role,name,time,ordinal,preview,json_extract(data,'$.timeSource') AS timeSource,json_extract(data,'$.status') AS status,json_extract(data,'$.partial') AS partial";

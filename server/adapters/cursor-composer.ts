@@ -7,6 +7,8 @@ import { hasTable, sqliteRevision, withSqliteSnapshot } from './sqlite-snapshot'
 import type { Candidate, ImportedMessage } from './types';
 import { iterate } from '../sqlite';
 import { HISTORY_RECORD_BYTES, HISTORY_SNAPSHOT_BYTES } from '../history-limits';
+import { tokenCount } from '../usage';
+import { todoInput } from '../todos';
 
 const MAX_VALUE = HISTORY_RECORD_BYTES, MAX_BUBBLE = HISTORY_RECORD_BYTES;
 function decode(value: unknown) {
@@ -52,7 +54,10 @@ function scanComposers(path: string, workspace: string, snapshot: string) {
           session.archived = data.isArchived === true;
           // Only explicit subagent membership establishes child relationships.
           const children = Array.isArray(data.subagentComposerIds) ? data.subagentComposerIds.filter((id: unknown) => typeof id === 'string') : [];
-          sessions.push({ session, revision: digest([2, snapshot, table, nativeID]), locator: { path, kind: 'composer', table, snapshot, nativeID, children: JSON.stringify(children) } });
+          const todos = todoInput(JSON.stringify({ todos: data.todos }))?.items;
+          const diff = { additions: tokenCount(data.totalLinesAdded), deletions: tokenCount(data.totalLinesRemoved), files: null };
+          if (Object.values(diff).some(value => value !== null)) session.diff = diff;
+          sessions.push({ session, todos, revision: digest([3, snapshot, table, nativeID]), locator: { path, kind: 'composer', table, snapshot, nativeID, children: JSON.stringify(children) } });
         } catch { failed++; }
       }
       if (failed) warnings.push(`Cursor Composer: Skipped ${failed} unreadable or oversized ${failed === 1 ? 'record' : 'records'}.`);
@@ -101,7 +106,7 @@ export function readComposer(candidate: Candidate) {
         if (typeof raw.text !== 'string') { partial = true; continue; }
         const content: unknown[] = [{ type: 'text', text: raw.text }];
         if (typeof raw.thinking?.text === 'string') content.push({ type: 'thinking', thinking: raw.thinking.text });
-        const message = cursorMessage({ id: id || `bubble:${index}`, role: raw.type === 1 ? 'user' : 'assistant', timestamp: cursorTime(raw.createdAt) || cursorTime(raw.timingInfo?.clientStartTime), content }, `bubble:${index}`);
+        const message = cursorMessage({ ...raw, id: id || `bubble:${index}`, role: raw.type === 1 ? 'user' : 'assistant', timestamp: cursorTime(raw.createdAt) || cursorTime(raw.timingInfo?.clientStartTime), content }, `bubble:${index}`);
         if (message) messages.push(message);
       } catch { partial = true; }
     }

@@ -13,6 +13,8 @@ import { executionFields } from '../commit-extraction';
 import { messageMetadata, messageUsage } from '../usage';
 import { iterate } from '../sqlite';
 import { HISTORY_RECORD_BYTES } from '../history-limits';
+import { columns } from './sqlite-histories';
+import { recordedAttachments } from './attachments';
 
 type Row = Record<string, unknown>;
 const SOURCE = 't3-code';
@@ -159,7 +161,7 @@ function discoverV2(db: DatabaseSync, path: string, databaseRevision: string) {
       linkedSessionIDs: links.get(nativeID) || [] });
     // Reprocess saved V2 activity after fixing tool labels misread as file paths.
     const prs = readPullRequests?.(nativeID);
-    const revisionParts = [4, row.updated_at, counts.get(nativeID), items.get(nativeID), links.get(nativeID)];
+    const revisionParts = [5, row.updated_at, counts.get(nativeID), items.get(nativeID), links.get(nativeID)];
     // Link mutations need not advance the thread timestamp.
     const revision = digest(prs ? [...revisionParts, prs] : revisionParts);
     sessions.push({ session, revision, pullRequests: prs, locator: { path, databaseRevision, threadID: nativeID, format: 'v2', metadataPartial: row.valid_payload ? '' : '1' } });
@@ -197,6 +199,9 @@ function v2Message(row: Row, directory: string): ImportedMessage {
   const parsed = parsedObject(row.payload_json), item = parsed || {}, type = string(row.type), id = string(row.turn_item_id);
   const role = type === 'user_message' ? 'user' : type === 'assistant_message' ? 'assistant' : type === 'reasoning' ? 'assistant' : 'tool';
   const message = blankMessage(`item:${id}`, time(item.startedAt || item.createdAt), role);
+  message.turnID = string(row.run_id || item.runId) || undefined;
+  if (item.visibility === 'inherited') message.inherited = true;
+  else if (item.visibility === 'local') message.inherited = false;
   message.metadata = messageMetadata(item);
   if (type === 'assistant_message') message.usage = messageUsage(item);
   const recorded = Boolean(message.time), name = string(item.title || item.toolName) || type.replaceAll('_', ' ');
@@ -211,11 +216,23 @@ function v2Message(row: Row, directory: string): ImportedMessage {
     const body = string(item.text);
     if (body) addText(message, body, role === 'user' ? 'You' : 'Assistant');
     message.events = [{ ...messageEvent(message, body, id), ...fields }];
+    message.attachments = recordedAttachments(item.attachments);
     if (Array.isArray(item.attachments) && item.attachments.length) message.partial = true;
     return message;
   }
   if (type === 'reasoning') {
     message.events = [eventFor(message, id, 'reasoning', 'Recorded reasoning', string(item.text), fields)];
+    return message;
+  }
+  if (type === 'subagent') {
+    message.tools.push('subagent');
+    message.events = [eventFor(message, id, 'tool_call', 'subagent', '', { ...fields, callID: id,
+      input: eventText(item.prompt), output: eventText(item.result),
+      spawnedSessionID: string(item.childThreadId) ? identity(SOURCE, string(item.childThreadId)) : undefined })];
+    return message;
+  }
+  if (type === 'todo_list') {
+    message.events = [eventFor(message, id, 'tool_call', 'update_plan', '', { ...fields, callID: id, input: eventText({ plan: item.steps }) })];
     return message;
   }
   if (type === 'file_change') {
@@ -258,8 +275,9 @@ function readV2(db: DatabaseSync, candidate: Candidate, cursor?: string) {
     if (separator < 1 || !Number.isSafeInteger(ordinal) || !id) throw new Error('Invalid T3 Code history cursor.');
   }
   const rows: Row[] = [];
+  const names = columns(db, 'orchestration_v2_projection_turn_items');
   let bytes = 0;
-  for (const row of iterate(db, `SELECT turn_item_id, ordinal, type, status, length(CAST(payload_json AS BLOB)) AS payloadBytes,
+  for (const row of iterate(db, `SELECT turn_item_id, ordinal, type, status, ${names.has('run_id') ? 'run_id' : 'NULL AS run_id'}, length(CAST(payload_json AS BLOB)) AS payloadBytes,
     CASE WHEN length(CAST(payload_json AS BLOB))<=? THEN payload_json END AS payload_json
     FROM orchestration_v2_projection_turn_items
     WHERE thread_id=? AND (ordinal>? OR (ordinal=? AND turn_item_id>?))

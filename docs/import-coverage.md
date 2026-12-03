@@ -16,7 +16,7 @@ forks/children, not Git branches, similarity, or chronological proximity.
 | Harness | Messages | Tool calls/results | Changed files | Commit index | Workspace directory | Session links |
 | --- | --- | --- | --- | --- | --- | --- |
 | OpenCode V1 / V2 SQLite | ✅ | ✅ | ✅ snapshots / edits | ⚠️ confirmed executions | ✅; V2 move events | ✅ recorded parents; V2 explicit forks |
-| Claude Code | ⚠️ SDK-visible chain | ✅ | ⚠️ successful edits | ⚠️ executions / native Git result | ✅ recorded cwd | ⚠️ children |
+| Claude Code | ⚠️ SDK-visible chain | ✅ | ⚠️ successful edits | ⚠️ executions / native Git result | ✅ recorded cwd | ⚠️ recorded forks / children |
 | Codex | ✅ local rollouts | ✅ | ✅ completed patches | ⚠️ confirmed executions | ✅ header / turn cwd | ✅ forks / children |
 | T3 Code | ⚠️ V2 activity; V1 text | ⚠️ V2 only | ⚠️ actual-path changes | ⚠️ V2 executions | ✅ thread/worktree; per-command cwd conditional | ✅ explicit links + provider bindings |
 | Cursor | ⚠️ representation-dependent | ⚠️ missing results in exports | ❌ | ❌ | ⚠️ metadata / verified workspace | ⚠️ explicit native fields |
@@ -77,7 +77,7 @@ forks/children, not Git branches, similarity, or chronological proximity.
 ## Coverage limitations
 
 - This is not a byte-for-byte backup. Compacted/deleted text, encrypted reasoning,
-  unsupported blocks, binary attachments, and cloud-only stores may be unavailable.
+  unsupported blocks, unavailable attachment bytes, and cloud-only stores may be absent.
 - **Metadata only** means session identities and dates without conversation messages.
   Usage-only inputs that cannot establish sessions are not import sources.
 - Missing message times, workspace paths, usage, and relationships stay unknown.
@@ -90,6 +90,44 @@ forks/children, not Git branches, similarity, or chronological proximity.
   transcript. Unavailable snapshots are disclosed as partial history.
 - T3 and explicitly linked provider sessions remain saved separately, even when
   grouped into one visible conversation. Their usage and commits are not silently summed.
+
+## Normalized history
+
+Every adapter feeds the same derived tables for message facts, human-prompt turns,
+usage records, paired tool calls, confirmed file changes, plans, and attachments.
+Fields are populated only when the saved representation supports them:
+
+| Source | Additional native metadata |
+| --- | --- |
+| OpenCode | V2 fork sequence boundaries and copied-message attribution; diff totals; native todos; tool-to-child IDs; inline files and blob references |
+| Claude Code | Per-row `forkedFrom` attribution; native prompt IDs; subagent call IDs and structured child results; supported media blocks |
+| Codex | Native turn IDs; supported media blocks alongside recorded usage and execution metadata |
+| T3 Code | V2 run IDs, explicit inherited/local visibility, subagent call records, todo lists, and attachment metadata |
+| Cursor | Request/turn IDs where recorded; Composer plans and added/removed-line totals; media blocks in supported message representations |
+| Copilot CLI | Recorded turn IDs and per-message model/usage metadata |
+| Cline / Roo / Kilo extension | Saved task todos plus recognized shared message blocks |
+| Other readable formats | Shared normalization of retained events, usage, todo-tool updates, and Claude/OpenAI/Pi/Google media blocks where supplied |
+
+- Turns begin with saved human prompts. Native run IDs keep late results attached
+  to their recorded turn. Active duration ends at the first gap longer than 30
+  minutes; explicit tool end times can extend a recorded execution across that gap.
+  Untimed or prompt-only turns have unknown duration, not zero.
+- Usage records deduplicate native response identities. Cumulative session usage
+  is kept separately and is not added as per-turn usage. Missing usage is counted.
+- Inherited messages are excluded only when a recorded boundary identifies them.
+  Fork inheritance without a boundary is unknown; similarity never establishes it.
+- Tool requests and results pair by native call ID. Unknown status, timing,
+  exit code, and child identity stay unknown. Plans use native lists or successful
+  recognized todo-tool writes.
+- File changes remain confirmed historical evidence. Diff totals are recorded
+  summaries, not reconstructed Git diffs or before/after snapshots.
+- Attachments retain metadata and available hashes. Saving inline bytes is opt-in
+  with `ssg attachments --store on`; references are never fetched.
+
+The schema and derivation rules are defined in
+[history-derive.ts](../server/history-derive.ts) and
+[session-rows.ts](../server/session-rows.ts). Existing libraries backfill from saved
+messages; Refresh is needed to obtain newly supported native fields.
 
 ## Recorded commits
 
@@ -141,8 +179,9 @@ Imports are read-only. SQLite sources use private database/WAL snapshots; full
 copies need enough temporary disk space. Resource guards and unsupported formats
 can prevent imports, with warnings. Failed updates retain saved history.
 
-Saved history is not truncated to search or preview limits. Search can sample
-only part of it; shortened previews are distinct from missing source content.
+Saved history is not truncated to search or preview limits. Keyword search indexes
+all saved prompts, replies, and paths, with a 4,000-character limit per tool-text
+fragment. Pending indexing and shortened previews are distinct from missing source content.
 Differing payloads with the same native message ID can be retained as source
 variants, not extra turns or ancestry.
 

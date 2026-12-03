@@ -3,6 +3,7 @@ import { messageTime } from '../activity';
 import type { ImportedMessage } from './types';
 import type { TimelineEvent } from '@sessiongraph/core/timeline';
 import { executionFields } from '../commit-extraction';
+import { identity } from './common';
 
 /** OpenCode V2 content, including normalized V1 database parts. */
 export function opencodeEvents(raw: any, message: ImportedMessage): TimelineEvent[] {
@@ -23,7 +24,8 @@ export function opencodeEvents(raw: any, message: ImportedMessage): TimelineEven
     else if (part.type === 'tool') {
       const state = part.state || {}, endTime = messageTime(part.time?.completed);
       const status = state.status === 'error' ? 'failed' : state.status === 'streaming' ? 'pending' : ['running', 'completed'].includes(state.status) ? state.status : 'unknown';
-      const common = { ...native, callID: part.callID || part.id, status, endTime, ...executionFields(state.input, state.metadata), partial: Boolean(state.metadata?.truncated) };
+      const common = { ...native, callID: part.callID || part.id, status, endTime, ...executionFields(state.input, state.metadata),
+        spawnedSessionID: typeof state.metadata?.sessionID === 'string' ? identity('opencode', state.metadata.sessionID) : undefined, partial: Boolean(state.metadata?.truncated) };
       events.push(eventFor(message, `${id}:call`, 'tool_call', part.name || 'Tool call', '', { ...common, ...timing, input: eventText(state.input) }));
       if (['completed', 'error'].includes(state.status)) events.push(eventFor(message, `${id}:result`, 'tool_result', part.name || 'Tool result', '', { ...common, role: 'tool', ...(endTime ? { time: endTime, timeSource: 'recorded' as const } : {}), output: eventText(state.error ?? state.content) }));
     } else events.push(eventFor(message, id, 'event', `${part.type || 'Unknown'} content`, 'Unsupported content.', { ...native, ...timing, partial: true }));

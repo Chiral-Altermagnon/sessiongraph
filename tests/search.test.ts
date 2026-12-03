@@ -1,73 +1,154 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SessionSearchIndex, parseQuery } from '../src/search/engine';
+import { parseQuery } from '../src/search/engine';
 import { extractContent } from '../server/search';
+import { searchLibrary } from '../server/search-index';
+import { SessionGraphStore } from '../server/store';
+import { blankMessage, blankSession } from '../server/adapters/common';
+import type { Fragment } from '../src/search/types';
+import type { ImportedMessage } from '../server/adapters/types';
 import type { Session } from '@sessiongraph/core/types';
 
-const session = (id: string, title: string, extra: Partial<Session> = {}): Session => ({ id, title, projectID: 'p', directory: '/work/app', model: 'claude', provider: 'test', agent: 'build', tokens: 0, cost: 0, archived: false, created: Date.parse('2026-09-15'), updated: Date.parse('2026-09-15'), ...extra });
+const at = Date.parse('2026-09-15');
 const projects = [{ id: 'p', name: 'Payments', directory: '/work/app', worktrees: [] }];
+const session = (id: string, title: string, extra: Partial<Session> = {}): Session => ({ ...blankSession('test', id, '/work/app'), title, projectID: 'p', model: 'claude', created: at, updated: at, ...extra });
+const message = (id: string, fragments: Fragment[]): ImportedMessage => ({ ...blankMessage(id, at, 'user'), fragments });
+/** A real library: every session imported, derived and indexed exactly as the importer does. */
+function library(entries: [Session, Fragment[]?][]) {
+  const store = new SessionGraphStore(':memory:');
+  for (const [s, fragments] of entries) {
+    const candidate = { session: s, revision: 'r1', locator: {} };
+    store.upsert(candidate); store.replace(candidate, fragments ? [message(`${s.nativeID}-m`, fragments)] : [], false);
+  }
+  const search = (query: string, scope?: string[], semantic?: Parameters<typeof searchLibrary>[1]['semantic']) => {
+    const sessions = store.allSessions().filter((s) => !scope || scope.includes(s.id));
+    return searchLibrary(store.db, { query, sessions, projects, limit: 80, semantic });
+  };
+  return { store, search, ids: (query: string, scope?: string[]) => search(query, scope).hits.map((hit) => hit.id) };
+}
+const id = (native: string) => `test:${native}`;
 
 test('search ranks exact titles above transcript hits, handles typos, accents, and conjunctive terms', () => {
-  const index = new SessionSearchIndex();
-  index.setData([session('title', 'GitLab pipeline optimization'), session('body', 'Investigating deployment'), session('accent', 'Corregir depósito duplicado'), session('unrelated', 'GitLab settings')], projects);
-  index.addContent('body', [{ kind: 'You', time: 1, text: 'GitLab pipeline optimization failed during deployment.' }]);
-  assert.equal(index.search('gitlab pipeline').hits[0].id, 'title');
-  assert.equal(index.search('gitlab pipelne').hits[0].id, 'title');
-  assert.deepEqual(index.search('deposito duplicado').hits.map((h) => h.id), ['accent']);
-  assert.equal(index.search('gitlab pipeline').hits.some((h) => h.id === 'unrelated'), false);
-  assert.equal(index.search('deployment in:messages').hits[0].source, 'Message');
+  const { store, search, ids } = library([[session('title', 'GitLab pipeline optimization')],
+    [session('body', 'Investigating deployment'), [{ kind: 'You', time: 1, text: 'GitLab pipeline optimization failed during deployment.' }]],
+    [session('accent', 'Corregir depósito duplicado')], [session('unrelated', 'GitLab settings')]]);
+  try {
+    assert.equal(ids('gitlab pipeline')[0], id('title'));
+    assert.equal(ids('gitlab pipelne')[0], id('title'), 'one typo still matches');
+    assert.deepEqual(ids('deposito duplicado'), [id('accent')]);
+    assert.equal(ids('gitlab pipeline').includes(id('unrelated')), false);
+    const body = search('deployment in:messages').hits[0];
+    assert.equal(body.source, 'Message'); assert.match(body.excerpt, /deployment/);
+    assert.deepEqual(ids('optimizat'), [id('title'), id('body')], 'words match by prefix');
+  } finally { store.close(); }
+});
+
+test('every saved message is searchable, not a sample of each session', () => {
+  const long = Array.from({ length: 400 }, (_, i) => message(`m${i}`, [{ kind: i % 2 ? 'Assistant' : 'You', time: 1, text: `${'filler text '.repeat(80)} marker${i}` }]));
+  const store = new SessionGraphStore(':memory:'), s = session('long', 'Long session'), candidate = { session: s, revision: 'r1', locator: {} };
+  try {
+    store.upsert(candidate); store.replace(candidate, long, false);
+    const hit = searchLibrary(store.db, { query: 'marker399', sessions: store.allSessions(), projects, limit: 10 }).hits[0];
+    assert.equal(hit?.id, s.id); assert.match(hit.excerpt, /marker399/);
+  } finally { store.close(); }
 });
 
 test('field filters, quotes, ancestry, dates and view scope do not leak other results', () => {
-  const index = new SessionSearchIndex();
-  index.setData([session('root', 'Payment webhook retry'), session('fork', 'Webhook payment retry', { forkID: 'root', parentID: 'root' }), session('child', 'Payment webhook audit', { parentID: 'root' })], projects);
-  index.addContent('root', [{ kind: 'File', time: 1, text: 'src/billing/invoice-handler.ts' }]);
-  assert.deepEqual(index.search('is:fork').hits.map((h) => h.id), ['fork']);
-  assert.deepEqual(index.search('is:child').hits.map((h) => h.id), ['child']);
-  assert.deepEqual(index.search('"payment webhook" in:title').hits.map((h) => h.id).sort(), ['child', 'root']);
-  assert.deepEqual(index.search('in:files invoice-handler').hits.map((h) => h.id), ['root']);
-  assert.equal(index.search('invoice in:title').total, 0);
-  assert.equal(index.search('project:other').total, 0);
-  assert.equal(index.search('after:2026-10-01').total, 0);
-  index.setScope(['child']);
-  assert.deepEqual(index.search('payment', true).hits.map((h) => h.id), ['child']);
-  assert.ok(parseQuery('in:unknown').error);
-  assert.ok(parseQuery('after:nope').error);
-  assert.ok(parseQuery('after:2026-02-30').error);
-  assert.equal(parseQuery('after:2024-02-29').error, undefined);
+  const { store, search, ids } = library([[session('root', 'Payment webhook retry'), [{ kind: 'File', time: 1, text: 'src/billing/invoice-handler.ts' }]],
+    [session('fork', 'Webhook payment retry', { forkID: id('root'), parentID: id('root') })], [session('child', 'Payment webhook audit', { parentID: id('root') })]]);
+  try {
+    assert.deepEqual(ids('is:fork'), [id('fork')]);
+    assert.deepEqual(ids('is:child'), [id('child')]);
+    assert.deepEqual(ids('"payment webhook" in:title').sort(), [id('child'), id('root')]);
+    assert.equal(search('"payment web" in:title').total, 0, 'quoted words do not prefix-match');
+    assert.deepEqual(ids('in:files invoice-handler'), [id('root')]);
+    assert.equal(search('in:files invoice-handler').hits[0].source, 'File');
+    assert.equal(search('invoice in:title').total, 0);
+    assert.equal(search('project:other').total, 0);
+    assert.equal(search('after:2026-10-01').total, 0);
+    assert.deepEqual(ids('payment', [id('child')]), [id('child')]);
+    assert.ok(parseQuery('in:unknown').error);
+    assert.ok(parseQuery('after:nope').error);
+    assert.ok(parseQuery('after:2026-02-30').error);
+    assert.equal(parseQuery('after:2024-02-29').error, undefined);
+  } finally { store.close(); }
+});
+
+test('terms can span messages and metadata, but quoted phrases cannot span messages or fields', () => {
+  const store = new SessionGraphStore(':memory:'), s = session('split', 'Satellite'),
+    candidate = { session: s, revision: 'r1', locator: {} };
+  try {
+    store.upsert(candidate);
+    store.replace(candidate, [
+      message('first', [{ kind: 'You', time: 1, text: 'violet' }]),
+      message('second', [{ kind: 'Assistant', time: 2, text: 'comet trajectory' }, { kind: 'File', time: 2, text: 'observatory.ts' }]),
+    ], false);
+    const search = (query: string) => searchLibrary(store.db, { query, sessions: store.allSessions(), projects, limit: 10 });
+    assert.equal(search('violet comet').total, 1);
+    assert.equal(search('satellite comet').total, 1);
+    assert.equal(search('"violet comet"').total, 0);
+    assert.equal(search('"trajectory observatory"').total, 0);
+    assert.equal(search('"comet trajectory" in:messages').hits[0]?.source, 'Message');
+    assert.equal(search('comet in:files').total, 0);
+    const hits = () => search('violet comet').hits.map(({ score, ...hit }) => hit);
+    const before = hits();
+    store.rebuildDerived(); store.deriveStale();
+    assert.deepEqual(hits(), before, 'backfill keeps the same matches and snippets');
+    for (const table of ['search_sessions', 'search_messages'])
+      assert.equal(store.db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n, 2, 'backfill keeps one index row per message');
+    store.db.prepare('DELETE FROM sessions WHERE id=?').run(s.id);
+    for (const table of ['search_sessions', 'search_messages'])
+      assert.equal(store.db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${table} MATCH 'comet'`).get()!.n, 0);
+  } finally { store.close(); }
 });
 
 test('source filters include T3 threads explicitly bound to that provider', () => {
-  const index = new SessionSearchIndex();
-  index.setData([session('t3-code:app', 'T3 task', { source: 't3-code', linkedSessionIDs: ['codex:native'] })], projects);
-  assert.deepEqual(index.search('source:codex').hits.map((hit) => hit.id), ['t3-code:app']);
-  assert.deepEqual(index.search('source:claude').hits, []);
+  const { store, ids } = library([[{ ...session('app', 'T3 task'), source: 't3-code', id: 't3-code:app', nativeID: 'app', linkedSessionIDs: ['codex:native'] }]]);
+  try {
+    assert.deepEqual(ids('source:codex'), ['t3-code:app']);
+    assert.deepEqual(ids('source:claude'), []);
+  } finally { store.close(); }
 });
 
-test('refresh invalidates changed/deleted transcript evidence while keeping unchanged entries', () => {
-  const index = new SessionSearchIndex();
+test('re-imports replace indexed text and deleted sessions leave the index', () => {
   const a = session('a', 'First'), b = session('b', 'Second');
-  index.setData([a, b], projects);
-  index.addContent('a', [{ kind: 'You', time: 1, text: 'orion unique passage' }]);
-  index.addContent('b', [{ kind: 'You', time: 1, text: 'nebula retained passage' }]);
-  index.setData([{ ...a, updated: a.updated + 1 }, b], projects);
-  assert.equal(index.search('orion').total, 0);
-  assert.equal(index.search('nebula').total, 1);
-  index.setData([a], projects);
-  assert.equal(index.search('nebula').total, 0);
+  const { store, search } = library([[a, [{ kind: 'You', time: 1, text: 'orion unique passage' }]], [b, [{ kind: 'You', time: 1, text: 'nebula retained passage' }]]]);
+  try {
+    store.replace({ session: { ...a, updated: at + 1 }, revision: 'r2', locator: {} }, [message('a-new', [{ kind: 'You', time: 1, text: 'replacement text' }])], false);
+    assert.equal(search('orion').total, 0);
+    assert.equal(search('replacement').total, 1);
+    assert.equal(search('nebula').total, 1);
+    store.db.prepare('DELETE FROM sessions WHERE id=?').run(b.id);
+    assert.equal(search('nebula').total, 0);
+    assert.equal(store.db.prepare("SELECT count(*) AS n FROM search_messages WHERE search_messages MATCH 'nebula'").get()!.n, 0, 'triggers remove message rows');
+  } finally { store.close(); }
 });
 
-test('unchanged search documents still refresh filter metadata and changed titles or project names', () => {
-  const index = new SessionSearchIndex(), original = session('kept', 'Original title');
-  index.setData([original], projects);
-  index.addContent(original.id, [{ kind: 'You', time: 1, text: 'nebula retained passage' }]);
-  assert.equal(index.search('is:archived').total, 0);
-  index.setData([{ ...original, archived: true }], projects);
-  assert.equal(index.search('is:archived nebula').total, 1);
-  index.setData([{ ...original, title: 'Updated title' }], [{ ...projects[0], name: 'Accounting' }]);
-  assert.equal(index.search('original in:title').total, 0);
-  assert.equal(index.search('updated in:title').total, 1);
-  assert.equal(index.search('project:accounting nebula').total, 1);
+test('metadata changes apply without re-indexing saved text', () => {
+  const original = session('kept', 'Original title');
+  const { store, search } = library([[original, [{ kind: 'You', time: 1, text: 'nebula retained passage' }]]]);
+  try {
+    assert.equal(search('is:archived').total, 0);
+    store.upsert({ session: { ...original, archived: true, title: 'Updated title' }, revision: 'r1', locator: {} });
+    assert.equal(search('is:archived nebula').total, 1);
+    assert.equal(search('original in:title').total, 0);
+    assert.equal(search('updated in:title').total, 1);
+    const renamed = searchLibrary(store.db, { query: 'project:accounting nebula', sessions: store.allSessions(), projects: [{ ...projects[0], name: 'Accounting' }], limit: 10 });
+    assert.equal(renamed.total, 1);
+    const sessions = store.allSessions();
+    const metadata = (name: string) => searchLibrary(store.db, { query: 'accounting nebula', sessions, projects: [{ ...projects[0], name }], limit: 10 });
+    assert.equal(metadata('Payments').total, 0);
+    assert.equal(metadata('Accounting').total, 1, 'project changes invalidate cached metadata words');
+  } finally { store.close(); }
+});
+
+test('rank fusion keeps exact titles first and labels meaning-only hits', () => {
+  const { store, search } = library([[session('exact', 'Saved card billing')], [session('meaning', 'Monthly domiciliation')], [session('child', 'Other', { parentID: id('exact') })]]);
+  try {
+    const semantic = [{ id: id('meaning'), score: 0.62, excerpt: 'cobrar con tarjeta' }, { id: id('child'), score: 0.5, excerpt: 'x' }, { id: id('exact'), score: 0.2, excerpt: '' }, { id: 'missing', score: 0.9, excerpt: '' }];
+    assert.deepEqual(search('saved card billing', undefined, semantic).hits.map((hit) => [hit.id, hit.source]), [[id('exact'), 'Title'], [id('meaning'), 'Similar meaning'], [id('child'), 'Similar meaning']]);
+    assert.deepEqual(search('saved card billing is:root', undefined, semantic).hits.map((hit) => hit.id), [id('exact'), id('meaning')]);
+  } finally { store.close(); }
 });
 
 test('content extraction includes conversation, files and tools with bounded output', () => {

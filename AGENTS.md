@@ -2,7 +2,7 @@
 
 ## Development
 
-- Node.js 22.15.0+ and the pnpm version in `package.json`; the website uses Node.js 24.
+- Node.js 24+ and the pnpm version in `package.json`.
 - Dev: `portless sessiongraph pnpm dev` (or `pnpm dev`). Vite includes the API; no separate backend.
 - Validate: `pnpm typecheck && pnpm test && pnpm build`.
 - Single test file: `pnpm exec tsx --test tests/import.test.ts`. Tests use temporary/in-memory stores, not live harnesses.

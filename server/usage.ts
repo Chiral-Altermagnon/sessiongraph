@@ -2,7 +2,7 @@ import type { Session } from '@sessiongraph/core/types';
 import type { MessageMetadata, RecordedUsage, SessionUsage } from '@sessiongraph/core/usage';
 import type { ImportedMessage } from './adapters/types';
 
-export const IMPORT_METADATA_VERSION = 3;
+export const IMPORT_METADATA_VERSION = 4;
 type Raw = Record<string, any>;
 type Usage = NonNullable<ImportedMessage['usage']>;
 const object = (value: unknown): Raw => value && typeof value === 'object' && !Array.isArray(value) ? value as Raw : {};

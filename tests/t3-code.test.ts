@@ -27,6 +27,26 @@ async function fixture(run: (path: string, db: DatabaseSync) => Promise<void>) {
   }
 }
 
+test('T3 run identity, subagent provenance, plans and attachment metadata reach normalized tables', async () => fixture(async (_path, db) => {
+  db.exec(`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, default_provider TEXT, created_at TEXT, updated_at TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT, run_id TEXT);`);
+  db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,NULL,NULL,?)').run('parent', 'p', 'Work', 'codex', at, at, '{}');
+  const put = (id: string, ordinal: number, type: string, payload: object) => db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?,?,?)')
+    .run(id, 'parent', ordinal, type, 'completed', at, JSON.stringify({ startedAt: at, ...payload }), 'run-1');
+  put('u', 1, 'user_message', { text: 'Go', attachments: [{ type: 'image', name: 'a.png', mimeType: 'image/png', sizeBytes: 123 }] });
+  put('child', 2, 'subagent', { childThreadId: 'child-thread', prompt: 'Do it', completedAt: '2026-11-03T12:01:00.000Z' });
+  put('plan', 3, 'todo_list', { steps: [{ id: 'one', text: 'Ship', status: 'completed' }] });
+  const store = new SessionGraphStore(':memory:');
+  try {
+    const importer = new Importer(store, [t3CodeAdapter]); importer.sync(['t3-code']); await importer.settled();
+    assert.deepEqual(importer.status.errors, []);
+    assert.equal(store.db.prepare('SELECT native_id FROM turns').get()?.native_id, 'run-1');
+    assert.equal(store.db.prepare("SELECT child_session_id FROM tool_calls WHERE name='subagent'").get()?.child_session_id, 't3-code:child-thread');
+    assert.equal(store.db.prepare('SELECT content FROM todos').get()?.content, 'Ship');
+    assert.equal(store.db.prepare('SELECT bytes FROM attachments').get()?.bytes, 123);
+  } finally { store.close(); }
+}));
+
 test('T3 preserves multi-megabyte native items and resumes byte-targeted pages without dropping records', async () => fixture(async (_path, db) => {
   db.exec(`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, default_provider TEXT, created_at TEXT, updated_at TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT);
     CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT);`);

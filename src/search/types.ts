@@ -9,7 +9,8 @@ export interface ContentPage {
   truncated: boolean;
 }
 export interface SearchHit { id: string; score: number; source: string; excerpt: string; terms: string[] }
-export interface IndexStatus { indexed: number; complete: number; total: number; characters: number; active: boolean; limited: boolean; failed: number; restored: number; storage: 'restoring' | 'local' | 'memory' }
+/** Sessions whose saved history is in the keyword index, of those with imported history. */
+export interface IndexStatus { indexed: number; total: number; active: boolean; error?: string }
 export type SearchRequest =
   | { type: 'data'; sessions: Session[]; projects: Project[]; sourceID?: string }
   | { type: 'scope'; ids: string[] }
