@@ -10,12 +10,13 @@ import { digest } from './adapters/common';
 import { mergeUsage } from './usage';
 import { statement } from './session-rows';
 import { applyTodos, isTodoTool, todoInput, todoStatus } from './todos';
+import { normalize } from '../src/search/engine';
 
 /**
  * Bump when anything derived from saved messages changes. Stale sessions are
  * re-derived from saved history in the background; sources are never re-read.
  */
-export const DERIVED_VERSION = 2;
+export const DERIVED_VERSION = 3;
 /** A turn's active run ends at the first idle gap longer than this. */
 export const TURN_IDLE_MS = 30 * 60_000;
 /** Tool output indexed per fragment for keyword search. Prompts, replies and paths are indexed in full. */
@@ -195,6 +196,12 @@ const STATUSES = new Set(['pending', 'running', 'completed', 'failed', 'unknown'
 const known = (status?: string) => status && STATUSES.has(status) && status !== 'unknown' ? status : undefined;
 const sum = (values: (number | null)[]) => values.some((value) => value !== null) ? values.reduce<number>((total, value) => total + (value ?? 0), 0) : null;
 
+/** Search ordering can change independently of session metadata during backfill. Call inside the index write transaction. */
+export function advanceKeywordRevision(db: DatabaseSync) {
+  statement(db, `INSERT INTO settings (key, value) VALUES ('keywordRevision', '1')
+    ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT)`).run();
+}
+
 /** Remove a session's derived rows. Facts and attachments cascade when messages are replaced. */
 function clear(db: DatabaseSync, id: string, messagesKept: boolean) {
   for (const table of ['usage_records', 'tool_calls', 'file_changes', 'turns']) statement(db, `DELETE FROM ${table} WHERE session_id=?`).run(id);
@@ -297,9 +304,10 @@ export function deriveHistory(db: DatabaseSync, session: Pick<Session, 'id' | 'f
     for (const tool of message.tools) { parts.push(tool); index.tools.push(tool); }
     for (const file of message.files) { parts.push(file.path); index.files.push(file.path); }
     for (const file of message.attachments || []) if (file.name) { parts.push(file.name); index.files.push(file.name); }
-    if (parts.length) messageText.run(Number(row.rowid), parts.join('\n'));
+    // FTS's unicode61 tokenizer does not perform the query parser's NFKD normalization.
+    if (parts.length) messageText.run(Number(row.rowid), normalize(parts.join('\n')));
     if (Object.values(index).some(parts => parts.length)) fieldsText.run(Number(row.rowid),
-      index.prompts.join('\n'), index.replies.join('\n'), index.tools.join('\n'), index.files.join('\n'));
+      normalize(index.prompts.join('\n')), normalize(index.replies.join('\n')), normalize(index.tools.join('\n')), normalize(index.files.join('\n')));
     turn = latestTurn;
   }
   writer?.finish(DERIVED_VERSION);
@@ -352,6 +360,7 @@ export function deriveHistory(db: DatabaseSync, session: Pick<Session, 'id' | 'f
       toolsByTurn.get(t.ordinal) ?? 0, failures.get(t.ordinal) ?? 0, t.files, t.errors, t.compactions, t.reasoning,
       sum(records.map((u) => u.total)), sum(records.map((u) => u.cost)), records.length, t.missingUsage);
   }
+  advanceKeywordRevision(db);
 }
 
 /** The source's own latest todo list. Undefined leaves the saved list; [] records an empty one. */

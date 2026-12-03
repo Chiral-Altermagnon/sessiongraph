@@ -4,6 +4,7 @@ import { parseQuery } from '../src/search/engine';
 import { extractContent } from '../server/search';
 import { searchLibrary } from '../server/search-index';
 import { SessionGraphStore } from '../server/store';
+import { DERIVED_VERSION } from '../server/history-derive';
 import { blankMessage, blankSession } from '../server/adapters/common';
 import type { Fragment } from '../src/search/types';
 import type { ImportedMessage } from '../server/adapters/types';
@@ -50,6 +51,36 @@ test('every saved message is searchable, not a sample of each session', () => {
     store.upsert(candidate); store.replace(candidate, long, false);
     const hit = searchLibrary(store.db, { query: 'marker399', sessions: store.allSessions(), projects, limit: 10 }).hits[0];
     assert.equal(hit?.id, s.id); assert.match(hit.excerpt, /marker399/);
+  } finally { store.close(); }
+});
+
+test('Unicode queries and FTS use the same normalization while saved text and excerpts retain original spelling', () => {
+  const fragments: Fragment[] = [
+    { kind: 'You', time: at, text: '안녕하세요 세계' },
+    { kind: 'Assistant', time: at, text: 'ガイド を読む' },
+    { kind: 'File', time: at, text: '資料/Ｆｉｌｅ.ts' },
+    { kind: 'Tool', time: at, text: 'résumé ﬁnish' },
+  ];
+  const { store, search } = library([[session('unicode', 'Example'), fragments]]);
+  try {
+    const queries = ['안녕하세요 in:messages', '안녕 in:messages', '"안녕하세요 세계" in:messages',
+      'ガイド in:messages', '"ガイド を読む" in:messages', 'file in:files', 'resume finish in:tools'];
+    const check = () => {
+      for (const query of queries) assert.deepEqual(search(query).hits.map(hit => hit.id), [id('unicode')], query);
+      assert.equal(search('ガイド in:messages').hits[0].excerpt, 'ガイド を読む');
+      assert.equal(search('file in:files').hits[0].excerpt, '資料/Ｆｉｌｅ.ts');
+    };
+    check();
+    const saved = store.db.prepare('SELECT data FROM messages').get()!.data;
+    // Emulate the preceding derived version, which put original spelling directly into FTS.
+    const rowid = store.db.prepare('SELECT rowid FROM messages').get()!.rowid;
+    store.db.exec('DELETE FROM search_sessions; DELETE FROM search_messages;');
+    store.db.prepare('INSERT INTO search_sessions (rowid, prompts) VALUES (?,?)').run(rowid, fragments[0].text);
+    store.db.prepare('INSERT INTO search_messages (rowid, text) VALUES (?,?)').run(rowid, fragments[0].text);
+    store.db.prepare('UPDATE timeline_coverage SET derived_version=?').run(DERIVED_VERSION - 1);
+    assert.equal(store.deriveStale(), 1);
+    check();
+    assert.equal(store.db.prepare('SELECT data FROM messages').get()!.data, saved, 'backfill only changes the index and derived facts');
   } finally { store.close(); }
 });
 

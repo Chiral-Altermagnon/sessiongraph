@@ -209,9 +209,10 @@ test('derived facts and the keyword index rebuild from saved history, and identi
     store.rebuildDerived(); assert.deepEqual(store.derivedStatus(), { indexed: 0, total: 1 });
     assert.equal(store.deriveStale(5), 1); assert.equal(store.deriveStale(5), 0);
     assert.deepEqual(store.derivedStatus(), { indexed: 1, total: 1 }); assert.equal(matches('alpha'), 1, 'rebuilding never duplicates rows');
-    const events = store.events(c.session.id).revision;
+    const events = store.events(c.session.id).revision, keywordRevision = store.setting('keywordRevision');
     store.replace({ ...c, revision: 'r2' }, prompt('alpha'), false);
     assert.equal(store.events(c.session.id).revision, events, 'identical history keeps events and derived rows');
+    assert.equal(store.setting('keywordRevision'), keywordRevision, 'identical history keeps search cursors valid');
     store.replace({ ...c, revision: 'r3' }, prompt('changed'), false);
     assert.equal(matches('alpha'), 0); assert.equal(matches('changed'), 1);
   } finally { store.close(); }

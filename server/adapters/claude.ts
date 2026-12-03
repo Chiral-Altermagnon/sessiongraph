@@ -16,9 +16,11 @@ import { anthropicUsage, messageMetadata, summarizeUsage } from '../usage';
 import { activeClaudeHome, claudeLocations, type ClaudeLocations } from './claude-locations';
 import { recordedAttachments } from './attachments';
 
-export function claudeMessages(rows: SessionMessage[], candidate: Candidate, times?: Map<string, number>, entries?: Map<string, SessionStoreEntry>): ImportedMessage[] {
+// Keep only edit paths across pages. The shared locator survives representation wrappers;
+// its weak key isolates concurrent imports and releases state with the candidate.
+const editCalls = new WeakMap<Candidate['locator'], { revision: string; calls: Map<string, string> }>();
+export function claudeMessages(rows: SessionMessage[], candidate: Candidate, times?: Map<string, number>, entries?: Map<string, SessionStoreEntry>, calls = new Map<string, string>()): ImportedMessage[] {
   // Match tool results explicitly; a requested edit alone is not file evidence.
-  const calls = new Map<string, { name: string; input: any }>();
   return rows.map((row) => {
     const raw = row.message as any;
     const msg = blankMessage(row.uuid, times?.get(row.uuid) ?? (Number.isFinite(Date.parse(raw?.timestamp)) ? Date.parse(raw.timestamp) : 0), row.type);
@@ -36,16 +38,17 @@ export function claudeMessages(rows: SessionMessage[], candidate: Candidate, tim
     for (const part of Array.isArray(raw?.content) ? raw.content : []) {
       if (part.type === 'text') addText(msg, part.text, row.type === 'user' ? 'You' : 'Assistant');
       if (part.type === 'tool_use') {
-        calls.set(part.id, { name: part.name, input: part.input });
+        const path = part.input?.file_path || part.input?.notebook_path;
+        if (typeof part.id === 'string') {
+          if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(part.name) && typeof path === 'string') calls.set(part.id, path);
+          else calls.delete(part.id);
+        }
         msg.tools.push(part.name); addText(msg, part.name, 'Tool'); toolText(msg, part.input);
       }
       if (part.type === 'tool_result') {
         toolText(msg, part.content);
-        const call = calls.get(part.tool_use_id);
-        if (!part.is_error && call && ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(call.name)) {
-          const path = call.input?.file_path || call.input?.notebook_path;
-          if (typeof path === 'string') msg.files.push({ path, source: 'edit tool', steps: 1 });
-        }
+        const path = calls.get(part.tool_use_id);
+        if (!part.is_error && path !== undefined) msg.files.push({ path, source: 'edit tool', steps: 1 });
       }
     }
     const entry = entries?.get(row.uuid), structured = (entry?.tool_use_result ?? entry?.toolUseResult) as any;
@@ -153,7 +156,13 @@ const sdkClaudeAdapter: SessionAdapter = {
         candidate.session.usage = { ...usage, source: 'session' };
       }
     }
-    // Overlap one message to retain tool-use/result evidence across page boundaries.
+    // Retain edit paths for arbitrarily delayed results, including parallel calls.
+    let edits = editCalls.get(candidate.locator);
+    if (!offset || edits?.revision !== candidate.revision) {
+      edits = { revision: candidate.revision, calls: new Map() };
+      editCalls.set(candidate.locator, edits);
+    }
+    // The overlap also supports an adjacent result when reading a cursor directly.
     const start = Math.max(0, offset - 1), count = 120 + offset - start;
     const sessionId = candidate.locator.parent || candidate.session.nativeID!;
     const options = { dir: candidate.locator.dir || undefined, offset: start, limit: count + 1, sessionStore: claudeTranscriptStore(transcript, sessionId, candidate.locator.agent) };
@@ -161,7 +170,7 @@ const sdkClaudeAdapter: SessionAdapter = {
       ? await getSubagentMessages(candidate.locator.parent, candidate.locator.agent, options)
       : await getSessionMessages(candidate.session.nativeID!, options);
     const more = rows.length > count;
-    const messages = claudeMessages(rows.slice(0, count), candidate, transcript.times, transcript.byID).slice(offset - start);
+    const messages = claudeMessages(rows.slice(0, count), candidate, transcript.times, transcript.byID, edits.calls).slice(offset - start);
     if (!offset && !messages.length && transcript.size > 100) throw new Error('SDK returned no readable conversation for this transcript.');
     if (!more && await revision(candidate.locator.path) !== candidate.revision) throw new Error('Session changed during import; import again to capture the latest messages.');
     return { messages, cursor: more ? String(offset + 120) : undefined, partial: transcript.partial, note: transcript.partial ? 'Some transcript or subagent records could not be read.' : undefined };

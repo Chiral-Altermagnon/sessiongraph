@@ -20,10 +20,10 @@ import { IMPORT_METADATA_VERSION, mergeUsage, summarizeUsage, tokenCount } from 
 import { iterate } from './sqlite';
 import { promptsFrom, vectorsMatch } from './semantic/text';
 import { LIBRARY_INDEXES, LIBRARY_TABLES, SESSION_V12_COLUMNS, convertLegacyLibrary, legacyLibrary, readProjects, readSession, readSessions, sessionUnchanged, statement, writeProject, writeSession } from './session-rows';
-import { DERIVED_INDEXES, DERIVED_TABLES, DERIVED_VERSION, deriveHistory, writeNativeTodos } from './history-derive';
+import { DERIVED_INDEXES, DERIVED_TABLES, DERIVED_VERSION, advanceKeywordRevision, deriveHistory, writeNativeTodos } from './history-derive';
 
 /** Bump when normalized events or other history-derived rows change shape. */
-const HISTORY_REVISION_VERSION = 2;
+const HISTORY_REVISION_VERSION = 3;
 /** Schema version in PRAGMA user_version. Older apps refuse newer libraries instead of misreading them. */
 const LIBRARY_VERSION = 12;
 
@@ -243,6 +243,7 @@ export class SessionGraphStore {
       this.db.prepare(`DELETE FROM projects WHERE ${orphanProjects}`).run(ids, ids);
       this.db.prepare(`DELETE FROM sources WHERE id IN (${selected})`).run(ids);
       this.db.exec('DELETE FROM blobs WHERE NOT EXISTS (SELECT 1 FROM attachments WHERE attachments.sha256 = blobs.sha256)');
+      if (deleted.messages) advanceKeywordRevision(this.db);
       // Reject in-flight handoffs read before the purge, even if an identical
       // native session is explicitly re-enabled and imported again.
       this.setting('indexEpoch', (this.setting<number>('indexEpoch') || 0) + 1);
@@ -280,10 +281,14 @@ export class SessionGraphStore {
   }
   upsert(candidate: Candidate) {
     const s = candidate.session, saved = readSession(this.db, s.id), previous = saved?.session;
+    const sameRevision = previous?.revision === candidate.revision;
     const metadata: Session = { ...s, model: s.model === 'Unknown model' ? previous?.model || s.model : s.model,
-      tokens: previous?.revision === candidate.revision ? previous.tokens : s.tokens,
-      cost: previous?.revision === candidate.revision ? previous.cost : s.cost,
-      usage: previous?.revision === candidate.revision ? previous.usage : s.usage, importVersion: previous?.importVersion,
+      tokens: sameRevision ? previous!.tokens : s.tokens,
+      cost: sameRevision ? previous!.cost : s.cost,
+      usage: sameRevision ? previous!.usage : s.usage, importVersion: previous?.importVersion,
+      // Some adapters learn provenance while reading history, after discovery.
+      forkID: s.forkID ?? (sameRevision ? previous?.forkID : undefined),
+      spawnCallID: s.spawnCallID ?? (sameRevision ? previous?.spawnCallID : undefined),
       parentID: previous?.parentID && candidate.locator.agent ? previous.parentID : s.parentID,
       activity: previous?.activity, commits: previous?.commits || pendingCommits(), revision: previous?.revision || '', historyRevision: previous?.historyRevision, coverage: previous?.coverage || { history: 'pending' } };
     // An unchanged sync must not rewrite thousands of identical rows (one commit each).

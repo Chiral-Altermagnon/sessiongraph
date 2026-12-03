@@ -94,6 +94,16 @@ test('Claude subagents preserve explicit parent metadata and unknown timestamps'
   assert.equal(candidate.session.parentID, `claude-code:${id}/agent/parent-agent`);
   assert.equal(candidate.session.spawnCallID, 'toolu_spawn');
   assert.ok(messages.flatMap(m => m.events || []).every(event => event.parentID === 'toolu_spawn'));
+  const store = new SessionGraphStore(':memory:');
+  try {
+    const importer = new Importer(store, [claudeAdapter]);
+    importer.start(['claude-code']); await importer.settled();
+    const saved = store.getSession(candidate.session.id)!;
+    importer.start(); await importer.settled();
+    assert.equal(importer.status.unchanged, 2);
+    assert.equal(store.getSession(candidate.session.id)?.spawnCallID, saved.spawnCallID);
+    assert.equal(store.getSession(candidate.session.id)?.parentID, saved.parentID);
+  } finally { store.close(); }
   const before = candidate.revision;
   await writeFile(child.replace(/\.jsonl$/, '.meta.json'), JSON.stringify({ parentAgentId: 'another-parent', toolUseId: 'toolu_spawn' }));
   assert.notEqual(await claudeRevision(child), before);
@@ -121,6 +131,13 @@ test('Claude copied fork rows retain inheritance, native turns, attachments and 
     assert.equal(store.db.prepare('SELECT child_session_id FROM tool_calls').get()?.child_session_id, `claude-code:${id}/agent/child`);
     assert.equal(store.db.prepare('SELECT bytes FROM attachments').get()?.bytes, 3);
     assert.equal(store.db.prepare('SELECT count(*) AS n FROM blobs').get()?.n, 0);
+    importer.start(); await importer.settled();
+    assert.equal(importer.status.unchanged, 1);
+    assert.equal(store.getSession(`claude-code:${id}`)?.forkID, `claude-code:${parent}`, 'unchanged discovery keeps provenance learned while reading');
+    await put(root, `project/${id}.jsonl`, saved.map(({ forkedFrom: _, ...row }) => row));
+    importer.start(); await importer.settled();
+    assert.equal(importer.status.imported, 1);
+    assert.equal(store.getSession(`claude-code:${id}`)?.forkID, undefined, 'changed source history can clear the fork');
   } finally { store.close(); }
 }));
 
@@ -137,6 +154,40 @@ test('Claude paginates repeated native messages and retains successful edits acr
   await assert.rejects(claudeAdapter.read(candidate, '-1'), /Invalid history cursor/);
   await writeFile(file, (await readFile(file, 'utf8')) + JSON.stringify({ type: 'summary', summary: 'Changed' }) + '\n');
   await assert.rejects(claudeAdapter.read(candidate, '120'), /changed during import/);
+}));
+
+test('Claude pairs delayed parallel edits across pages, isolates sessions, and keeps failed requests out of file evidence', async () => fixture(async root => {
+  const id = randomUUID(), otherID = randomUUID(), rows = conversation(id, 245);
+  rows[117].message.content = [
+    { type: 'tool_use', id: 'edit', name: 'Edit', input: { file_path: '/fixture/changed.ts' } },
+    { type: 'tool_use', id: 'failed', name: 'Write', input: { file_path: '/fixture/failed.ts' } },
+    { type: 'tool_use', id: 'unanswered', name: 'Edit', input: { file_path: '/fixture/pending.ts' } },
+    { type: 'tool_use', id: 'read', name: 'Read', input: { file_path: '/fixture/read.ts' } },
+  ] as any;
+  rows[240].message.content = [
+    { type: 'tool_result', tool_use_id: 'edit', content: 'Changed' },
+    { type: 'tool_result', tool_use_id: 'failed', content: 'Failed', is_error: true },
+    { type: 'tool_result', tool_use_id: 'read', content: 'Read' },
+  ] as any;
+  const other = conversation(otherID, 2);
+  other[0].message.content = [{ type: 'tool_result', tool_use_id: 'edit', content: 'Unrelated result' }] as any;
+  await put(root, `project/${id}.jsonl`, rows); await put(root, `project/${otherID}.jsonl`, other);
+  const candidates = (await claudeAdapter.discover()).sessions;
+  const candidate = candidates.find(c => c.session.nativeID === id)!;
+  const first = await claudeAdapter.read(candidate);
+  assert.equal(first.cursor, '120');
+  assert.deepEqual((await read(candidates.find(c => c.session.nativeID === otherID)!)).flatMap(m => m.files), []);
+  const second = await claudeAdapter.read(candidate, first.cursor), third = await claudeAdapter.read(candidate, second.cursor);
+  assert.deepEqual(third.messages.flatMap(m => m.files), [{ path: '/fixture/changed.ts', source: 'edit tool', steps: 1 }]);
+  assert.deepEqual((await claudeAdapter.read(candidate, second.cursor)).messages, third.messages, 'page retries retain the same evidence');
+  const store = new SessionGraphStore(':memory:');
+  try {
+    const importer = new Importer(store, [claudeAdapter]);
+    importer.start(['claude-code']); await importer.settled();
+    assert.deepEqual(importer.status.errors, []);
+    assert.deepEqual(store.detail(candidate.session.id).files.map(file => file.path), ['/fixture/changed.ts']);
+    assert.deepEqual(store.db.prepare('SELECT path FROM file_changes WHERE session_id=?').all(candidate.session.id).map(row => row.path), ['/fixture/changed.ts']);
+  } finally { store.close(); }
 }));
 
 test('Claude skips non-session files and sidechains, discloses malformed records, and bounds snapshots', async () => fixture(async root => {

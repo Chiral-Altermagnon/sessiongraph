@@ -169,7 +169,7 @@ function discoverDatabase(db: DatabaseSync, path: string, snapshot: string) {
         const nativeProject = identity('opencode', text(row.project_id));
         const p = projects.get(nativeProject) || project('opencode', session.directory);
         session.projectID = p.id; projects.set(p.id, p);
-        sessions.set(id, { session, todos, revision: digest([8, schema.version, row, revision(nativeID), todos]),
+        sessions.set(id, { session, todos, revision: digest([9, schema.version, row, revision(nativeID), todos]),
           locator: { path, snapshot, version: schema.version, ...(inheritedThrough !== undefined ? { inheritedThrough: String(inheritedThrough), forkBoundary: JSON.stringify(boundary) } : {}) } });
       } catch { errors.push('OpenCode: Skipped unreadable session metadata.'); }
     }

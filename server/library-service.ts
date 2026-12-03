@@ -195,7 +195,8 @@ export class LibraryService {
     const semantic = options.mode !== 'keyword' && semanticEligible(plan) && this.semantic.ready() ? await this.semantic.search(plan.query) : undefined;
     return this.snapshot(() => {
       const { sessions, projects } = this.sessions(filters);
-      const key = this.key('search', sessions, [query, filters, projects, Boolean(semantic)]), offset = pageOffset(options.cursor, key), limit = pageLimit(options.limit);
+      const key = this.key('search', sessions, [query, filters, projects, Boolean(semantic), this.store.setting<number>('keywordRevision') ?? 0]),
+        offset = pageOffset(options.cursor, key), limit = pageLimit(options.limit);
       const result = searchLibrary(this.store.db, { query, sessions, projects, limit, offset, semantic }), byID = new Map(sessions.map(s => [s.id, s]));
       const status = this.store.derivedStatus();
       return { query, mode: semantic ? 'hybrid' : 'keyword', hits: result.hits.map(hit => ({ ...hit, session: byID.get(hit.id)! })), total: result.total,

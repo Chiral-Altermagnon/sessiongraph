@@ -15,7 +15,7 @@ export function recordedAttachments(content: unknown): ImportedAttachment[] | un
       name: text(part.filename ?? part.name ?? part.title),
       mime: text(part.mime ?? part.mimeType ?? part.mediaType ?? source.media_type ?? part.media_type ?? inline.mimeType ?? inline.mime_type ?? file.mimeType),
     };
-    const uri = text(part.url ?? (typeof part.image_url === 'string' ? part.image_url : part.image_url?.url) ?? source.url ?? file.fileUri ?? file.file_uri ?? part.file_url);
+    const uri = text(part.url ?? part.uri ?? (typeof part.image_url === 'string' ? part.image_url : part.image_url?.url) ?? source.url ?? file.fileUri ?? file.file_uri ?? part.file_url);
     const data = text(source.type === 'base64' ? source.data : inline.data ?? part.data ?? part.file_data);
     const encoded = uri?.startsWith('data:') ? uri : data?.startsWith('data:') ? data : undefined;
     if (encoded) {

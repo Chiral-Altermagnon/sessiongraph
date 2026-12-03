@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { SessionGraphStore } from '../server/store';
 import { LibraryService } from '../server/library-service';
 import { HistoryIndexer } from '../server/history-indexer';
@@ -57,6 +60,32 @@ test('one index serves every filter set', async (t) => {
   const filtered = await service.searchSessions('invoice reminders', { since: at + 30 * 86_400_000 }, { mode: 'keyword' });
   assert.deepEqual(filtered.hits.map((hit) => hit.id), [recent], 'filters narrow results from the shared index');
   assert.equal(filtered.coverage.sessions, 1);
+});
+
+test('search cursors reject ranking changes from another connection backfilling history', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'sessiongraph-search-cursor-'));
+  const store = new SessionGraphStore(join(directory, 'library.db'));
+  let reader: LibraryService | undefined;
+  try {
+    for (const name of ['a', 'b', 'c']) save(store, name, 'needle');
+    for (const table of ['search_sessions', 'search_messages'])
+      store.db.prepare(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM messages WHERE session_id=?)`).run('codex:a');
+    store.db.prepare('UPDATE timeline_coverage SET derived_version=NULL WHERE session_id=?').run('codex:a');
+    reader = new LibraryService(new SessionGraphStore(store.path), []);
+    reader.store.db.exec('PRAGMA query_only=ON');
+    const first = await reader.searchSessions('needle', {}, { mode: 'keyword', limit: 1 });
+    assert.equal(first.hits[0].id, 'codex:b'); assert.ok(first.nextCursor);
+    const options = { mode: 'keyword' as const, limit: 1, cursor: first.nextCursor! };
+    store.setting('preferences', { muted: true });
+    assert.equal((await reader.searchSessions('needle', {}, options)).hits[0].id, 'codex:c', 'unrelated writes keep search cursors usable');
+    const metadata = store.allSessions();
+    assert.equal(store.deriveStale(), 1);
+    assert.deepEqual(store.allSessions(), metadata);
+    await assert.rejects(reader.searchSessions('needle', {}, options), { code: 'STALE_CURSOR' });
+    const restarted = await reader.searchSessions('needle', {}, { mode: 'keyword', limit: 1 });
+    assert.equal(restarted.hits[0].id, 'codex:a');
+    assert.equal((await reader.searchSessions('needle', {}, { ...options, cursor: restarted.nextCursor! })).hits[0].id, 'codex:b');
+  } finally { reader?.close(); store.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
 test('background indexing waits for imports, stops between sessions, and resumes saved progress', async (t) => {

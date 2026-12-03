@@ -121,6 +121,36 @@ test('OpenCode blob references deduplicate file metadata and read bytes only wit
   } finally { store.close(); }
 }));
 
+test('OpenCode V1 media retains inline hashes, reference metadata, and opt-in bytes across refreshes', async () => fixture(async (_root, _path, db, adapter) => {
+  schema(db, 1); session(db, 1);
+  message(db, 1, 'attached', { role: 'user' }, [
+    { type: 'text', text: 'Inspect these files' },
+    { type: 'file', filename: 'picture.png', mime: 'image/png', url: 'data:image/png;base64,AQID' },
+    { type: 'file', filename: 'notes.pdf', mime: 'application/pdf', url: 'https://example.org/notes.pdf' },
+  ]);
+  const { store, importer } = await importAll(adapter);
+  try {
+    assert.deepEqual(importer.status.errors, []);
+    const sha = createHash('sha256').update(Buffer.from([1, 2, 3])).digest('hex');
+    const files = () => store.db.prepare('SELECT name, mime, bytes, sha256, uri FROM attachments ORDER BY position').all().map(row => ({ ...row }));
+    const expected = [
+      { name: 'picture.png', mime: 'image/png', bytes: 3, sha256: sha, uri: null },
+      { name: 'notes.pdf', mime: 'application/pdf', bytes: null, sha256: null, uri: 'https://example.org/notes.pdf' },
+    ];
+    assert.deepEqual(files(), expected);
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM blobs').get()!.n, 0);
+    assert.doesNotMatch(String(store.db.prepare("SELECT data FROM messages WHERE id='attached'").get()!.data), /AQID/);
+    new LibraryService(store, []).attachmentStorage(true);
+    importer.start(); await importer.settled();
+    assert.deepEqual(importer.status.errors, []);
+    assert.deepEqual(files(), expected);
+    assert.deepEqual(Buffer.from(store.db.prepare('SELECT data FROM blobs').get()!.data as Uint8Array), Buffer.from([1, 2, 3]));
+    importer.start(); await importer.settled();
+    assert.equal(importer.status.unchanged, 1);
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM blobs').get()!.n, 1);
+  } finally { store.close(); }
+}));
+
 test('large snapshots remain valid when the live source changes during discovery on the verified copy', async () => fixture(async (_root, path, db) => {
   schema(db, 2); session(db, 2);
   const revision = await withLargeSqliteSnapshot(path, (copy, revision) => {

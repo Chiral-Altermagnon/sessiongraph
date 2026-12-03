@@ -18,7 +18,7 @@ async function metadataState(path: string) {
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
 }
 export async function claudeRevision(path: string) {
-  return digest([8, (await state(path)).signature, (await metadataState(path))?.signature]);
+  return digest([9, (await state(path)).signature, (await metadataState(path))?.signature]);
 }
 async function bytes(path: string, max: number) {
   const before = await state(path);
