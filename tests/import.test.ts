@@ -9,7 +9,6 @@ import { blankSession, blankMessage } from '../server/adapters/common';
 import { readJSONL } from '../server/adapters/jsonl';
 import { codexRecord, codexUserText } from '../server/adapters/codex';
 import { claudeMessages } from '../server/adapters/claude';
-import { contentVersion, type CachedContent } from '../src/search/persistence';
 import type { Candidate, SessionAdapter } from '../server/adapters/types';
 
 test('import progress uses the current source’s deduplicated total and counts failed sessions as processed', { timeout: 5000 }, async () => {
@@ -200,19 +199,22 @@ test('refresh retries previously capped snapshots and accepts a session past the
   } finally { store.close(); }
 });
 
-test('SQLite index persists checkpoints, rejects stale versions, and clear prevents older tabs resurrecting it', () => {
+test('derived facts and the keyword index rebuild from saved history, and identical refreshes keep them', () => {
   const store = new SessionGraphStore(':memory:');
   try {
-    const c = { session: blankSession('test', 'id'), revision: 'r1', locator: {} }; store.upsert(c); store.replace(c, [], false);
-    const record: CachedContent = { id: c.session.id, version: contentVersion(store.getSession(c.session.id)!), fragments: [], characters: 0, pages: 1, complete: true, partial: false, capped: false };
-    assert.equal(store.saveCheckpoint(record, 0), true); assert.equal(store.checkpoints().records.length, 1);
-    store.clearIndex(); assert.equal(store.saveCheckpoint(record, 0), false); assert.equal(store.checkpoints().records.length, 0);
-    assert.equal(store.saveCheckpoint(record, 1), true);
-    // A new source revision with identical saved history keeps the checkpoint valid.
-    store.replace({ ...c, revision: 'r2' }, [], false); assert.equal(store.saveCheckpoint(record, 1), true);
-    store.replace({ ...c, revision: 'r3' }, [{ ...blankMessage('m', 1, 'user'), fragments: [{ kind: 'You', text: 'changed', time: 1 }] }], false);
-    assert.equal(store.saveCheckpoint(record, 1), false);
-    assert.equal(store.checkpoints().records.length, 0);
+    const c = { session: blankSession('test', 'id'), revision: 'r1', locator: {} }, prompt = (text: string) => [{ ...blankMessage('m', 1, 'user'), fragments: [{ kind: 'You' as const, text, time: 1 }] }];
+    const matches = (text: string) => Number(store.db.prepare('SELECT count(*) AS n FROM search_messages WHERE search_messages MATCH ?').get(text)!.n);
+    store.upsert(c); store.replace(c, prompt('alpha'), false);
+    assert.deepEqual(store.derivedStatus(), { indexed: 1, total: 1 }); assert.equal(matches('alpha'), 1);
+    store.rebuildDerived(); assert.deepEqual(store.derivedStatus(), { indexed: 0, total: 1 });
+    assert.equal(store.deriveStale(5), 1); assert.equal(store.deriveStale(5), 0);
+    assert.deepEqual(store.derivedStatus(), { indexed: 1, total: 1 }); assert.equal(matches('alpha'), 1, 'rebuilding never duplicates rows');
+    const events = store.events(c.session.id).revision, keywordRevision = store.setting('keywordRevision');
+    store.replace({ ...c, revision: 'r2' }, prompt('alpha'), false);
+    assert.equal(store.events(c.session.id).revision, events, 'identical history keeps events and derived rows');
+    assert.equal(store.setting('keywordRevision'), keywordRevision, 'identical history keeps search cursors valid');
+    store.replace({ ...c, revision: 'r3' }, prompt('changed'), false);
+    assert.equal(matches('alpha'), 0); assert.equal(matches('changed'), 1);
   } finally { store.close(); }
 });
 

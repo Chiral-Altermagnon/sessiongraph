@@ -31,12 +31,14 @@ export class Importer {
     if (ids && save) {
       this.store.setting('selected', [...new Set(ids)]);
     }
-    this.status = { running: true, discovered: 0, imported: 0, unchanged: 0, failed: 0, errors: [], warnings: [] };
+    const started = performance.now();
+    this.status = { running: true, discovered: 0, imported: 0, unchanged: 0, failed: 0, errors: [], warnings: [], timings: { totalMs: 0, sources: {} } };
     const heartbeat = setInterval(() => this.store.heartbeat(), 5000);
     this.job = this.run(ids || this.store.selected()).catch(error => { this.status.failed++; this.report('errors', storageFailure(error)?.message ?? 'Import failed. Try again.'); }).finally(() => {
       clearInterval(heartbeat);
       try { this.store.releaseImport(); } catch (error) { this.status.failed++; this.report('errors', storageFailure(error)?.message ?? 'Could not release the import lock.'); }
       this.status.running = false; this.status.source = undefined; this.status.progress = undefined; this.job = undefined;
+      this.status.timings!.totalMs = performance.now() - started;
     });
     return this.status;
   }
@@ -48,12 +50,18 @@ export class Importer {
   private async run(ids: string[]) {
     const selected = this.adapters.filter((a) => ids.includes(a.id));
     for (const [index, adapter] of selected.entries()) {
+      const timing = this.status.timings!.sources[adapter.id] = { discoveryMs: 0, readMs: 0, stageMs: 0, commitMs: 0 };
       this.status.source = adapter.id;
       const progress: NonNullable<ImportStatus['progress']> = { sourceNumber: index + 1, sourceCount: selected.length, processed: 0 };
       this.status.progress = progress;
       try {
-        if (!await adapter.detect()) throw new Error('Source unavailable.');
-        const discovery = await adapter.discover();
+        const started = performance.now();
+        const discovery = await (async () => {
+          try {
+            if (!await adapter.detect()) throw new Error('Source unavailable.');
+            return await adapter.discover();
+          } finally { timing.discoveryMs += performance.now() - started; }
+        })();
         const failedBefore = this.status.failed;
         const discoveryErrors = [...new Set(discovery.errors)];
         const seen = new Map(discovery.sessions.map((candidate) => [candidate.session.id, candidate]));
@@ -65,7 +73,7 @@ export class Importer {
           discoveryErrors.push(`${adapter.name}: History unavailable.`);
           this.report('errors', discoveryErrors[0]);
         }
-        for (const project of discovery.projects) this.store.db.prepare('INSERT INTO projects VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(project.id, adapter.id, JSON.stringify(project));
+        this.store.saveProjects(discovery.projects, adapter.id);
         for (const candidate of seen.values()) {
           const saved = this.store.getSession(candidate.session.id);
           // A failed update or an older inconsistent metadata snapshot must be
@@ -81,15 +89,19 @@ export class Importer {
           // metadata and locator until replacement commits with their history.
           if (!saved) this.store.upsert(candidate);
           try {
+            candidate.storeAttachments = this.store.storesAttachments();
             this.store.beginHistory();
             const cursors = new Set<string>();
             let cursor: string | undefined, partial = false, count = 0, conversation = false, note: string | undefined;
             do {
-              const page = await adapter.read(candidate, cursor);
+              const readStarted = performance.now();
+              const page = await adapter.read(candidate, cursor).finally(() => { timing.readMs += performance.now() - readStarted; });
               partial ||= Boolean(page.partial); note = page.note || note;
               partial ||= page.messages.some(message => Boolean(message.partial));
               conversation ||= page.messages.some(message => Boolean(message.id) && message.role !== 'system');
-              count = this.store.stageHistory(page.messages, count);
+              const stageStarted = performance.now();
+              try { count = this.store.stageHistory(page.messages, count); }
+              finally { timing.stageMs += performance.now() - stageStarted; }
               cursor = page.cursor;
               if (cursor && cursors.has(cursor)) throw new Error('Source returned a repeated history cursor.');
               if (cursor) cursors.add(cursor);
@@ -100,7 +112,9 @@ export class Importer {
             // A lifecycle-only export can describe an initially failed turn,
             // but must never erase a previously imported conversation.
             if (saved?.activity?.userMessages && !conversation) throw new Error('No readable conversation.');
-            this.store.finishHistory(candidate, partial, note, adapter.id === 'opencode');
+            const commitStarted = performance.now();
+            try { this.store.finishHistory(candidate, partial, note, adapter.id === 'opencode'); }
+            finally { timing.commitMs += performance.now() - commitStarted; }
             this.status.imported++;
           } catch (error) {
             this.status.failed++;

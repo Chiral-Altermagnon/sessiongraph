@@ -14,14 +14,23 @@ import { executionFields, nativeCommit } from '../commit-extraction';
 import type { SessionStoreEntry } from '@anthropic-ai/claude-agent-sdk';
 import { anthropicUsage, messageMetadata, summarizeUsage } from '../usage';
 import { activeClaudeHome, claudeLocations, type ClaudeLocations } from './claude-locations';
+import { recordedAttachments } from './attachments';
 
-export function claudeMessages(rows: SessionMessage[], candidate: Candidate, times?: Map<string, number>, entries?: Map<string, SessionStoreEntry>): ImportedMessage[] {
+// Keep only edit paths across pages. The shared locator survives representation wrappers;
+// its weak key isolates concurrent imports and releases state with the candidate.
+const editCalls = new WeakMap<Candidate['locator'], { revision: string; calls: Map<string, string> }>();
+export function claudeMessages(rows: SessionMessage[], candidate: Candidate, times?: Map<string, number>, entries?: Map<string, SessionStoreEntry>, calls = new Map<string, string>()): ImportedMessage[] {
   // Match tool results explicitly; a requested edit alone is not file evidence.
-  const calls = new Map<string, { name: string; input: any }>();
   return rows.map((row) => {
     const raw = row.message as any;
     const msg = blankMessage(row.uuid, times?.get(row.uuid) ?? (Number.isFinite(Date.parse(raw?.timestamp)) ? Date.parse(raw.timestamp) : 0), row.type);
     msg.metadata = messageMetadata({ ...raw, cwd: entries?.get(row.uuid)?.cwd });
+    const provenance = entries?.get(row.uuid);
+    const fork = provenance?.forkedFrom as { sessionId?: string } | undefined;
+    if (fork?.sessionId) msg.inherited = true;
+    else if (candidate.session.forkID) msg.inherited = false;
+    msg.turnID = typeof provenance?.turnPromptId === 'string' ? provenance.turnPromptId : undefined;
+    msg.attachments = recordedAttachments(raw?.content);
     if (row.type === 'assistant') msg.usage = anthropicUsage(raw?.usage, raw?.id);
     if (raw?.model) candidate.session.model = raw.model;
     if (row.parent_agent_id && candidate.locator.parent) candidate.session.parentID = identity('claude-code', `${candidate.locator.parent}/agent/${row.parent_agent_id}`);
@@ -29,16 +38,17 @@ export function claudeMessages(rows: SessionMessage[], candidate: Candidate, tim
     for (const part of Array.isArray(raw?.content) ? raw.content : []) {
       if (part.type === 'text') addText(msg, part.text, row.type === 'user' ? 'You' : 'Assistant');
       if (part.type === 'tool_use') {
-        calls.set(part.id, { name: part.name, input: part.input });
+        const path = part.input?.file_path || part.input?.notebook_path;
+        if (typeof part.id === 'string') {
+          if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(part.name) && typeof path === 'string') calls.set(part.id, path);
+          else calls.delete(part.id);
+        }
         msg.tools.push(part.name); addText(msg, part.name, 'Tool'); toolText(msg, part.input);
       }
       if (part.type === 'tool_result') {
         toolText(msg, part.content);
-        const call = calls.get(part.tool_use_id);
-        if (!part.is_error && call && ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(call.name)) {
-          const path = call.input?.file_path || call.input?.notebook_path;
-          if (typeof path === 'string') msg.files.push({ path, source: 'edit tool', steps: 1 });
-        }
+        const path = calls.get(part.tool_use_id);
+        if (!part.is_error && path !== undefined) msg.files.push({ path, source: 'edit tool', steps: 1 });
       }
     }
     const entry = entries?.get(row.uuid), structured = (entry?.tool_use_result ?? entry?.toolUseResult) as any;
@@ -48,6 +58,7 @@ export function claudeMessages(rows: SessionMessage[], candidate: Candidate, tim
       // block. Never attach it to all parallel calls in an ambiguous envelope.
       const result = event.kind === 'tool_result' && results.length === 1 ? structured : undefined;
       return { ...event, parentID: row.parent_tool_use_id || undefined,
+        spawnedSessionID: typeof result?.agentId === 'string' ? identity('claude-code', `${candidate.locator.parent || candidate.session.nativeID}/agent/${result.agentId}`) : undefined,
         ...executionFields({}, { ...result, cwd: entry?.cwd }),
         gitCommit: nativeCommit(result?.gitOperation?.commit),
         partial: Boolean(event.partial || result?.interrupted || result?.backgroundTaskId || result?.backgroundedByUser || result?.timedOutAfterMs || entry?.sessionId && entry.sessionId !== (candidate.locator.parent || candidate.session.nativeID)) };
@@ -64,7 +75,7 @@ const activeHome = () => context.getStore()?.activeHome || activeClaudeHome();
 const metadata = new Map<string, { revision: string; info?: SDKSessionInfo; partial: boolean }>();
 const sdkClaudeAdapter: SessionAdapter = {
   id: 'claude-code', name: 'Claude Code', description: 'Computer-wide local CLI and VS Code history · all projects and subagent transcripts',
-  capabilities: { history: true, forks: false, children: true, files: true },
+  capabilities: { history: true, forks: true, children: true, files: true },
   async detect() { for (const home of homes()) if ((await lstat(join(home, 'projects')).catch(() => undefined))?.isDirectory()) return true; return false; },
   async discover() {
     const sessions: Candidate[] = [], warnings: string[] = [];
@@ -122,6 +133,13 @@ const sdkClaudeAdapter: SessionAdapter = {
     if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid history cursor.');
     const transcript = await claudeTranscript(candidate.locator.path, candidate.revision);
     if (!offset) {
+      const parents = new Set(transcript.entries.flatMap(entry => {
+        const fork = entry.forkedFrom as { sessionId?: string } | undefined;
+        return typeof fork?.sessionId === 'string' ? [fork.sessionId] : [];
+      }));
+      if (parents.size === 1) candidate.session.forkID = identity('claude-code', [...parents][0]);
+      const spawn = transcript.entries.find(entry => typeof entry.parentToolUseId === 'string' || entry.type === 'agent_metadata' && typeof entry.toolUseId === 'string');
+      if (spawn) candidate.session.spawnCallID = String(spawn.parentToolUseId ?? spawn.toolUseId);
       // Usage can survive outside the SDK's active context chain after compaction.
       // Count each native API identity once, but never borrow a subagent's usage.
       const owner = candidate.locator.parent || candidate.session.nativeID!;
@@ -138,7 +156,13 @@ const sdkClaudeAdapter: SessionAdapter = {
         candidate.session.usage = { ...usage, source: 'session' };
       }
     }
-    // Overlap one message to retain tool-use/result evidence across page boundaries.
+    // Retain edit paths for arbitrarily delayed results, including parallel calls.
+    let edits = editCalls.get(candidate.locator);
+    if (!offset || edits?.revision !== candidate.revision) {
+      edits = { revision: candidate.revision, calls: new Map() };
+      editCalls.set(candidate.locator, edits);
+    }
+    // The overlap also supports an adjacent result when reading a cursor directly.
     const start = Math.max(0, offset - 1), count = 120 + offset - start;
     const sessionId = candidate.locator.parent || candidate.session.nativeID!;
     const options = { dir: candidate.locator.dir || undefined, offset: start, limit: count + 1, sessionStore: claudeTranscriptStore(transcript, sessionId, candidate.locator.agent) };
@@ -146,7 +170,7 @@ const sdkClaudeAdapter: SessionAdapter = {
       ? await getSubagentMessages(candidate.locator.parent, candidate.locator.agent, options)
       : await getSessionMessages(candidate.session.nativeID!, options);
     const more = rows.length > count;
-    const messages = claudeMessages(rows.slice(0, count), candidate, transcript.times, transcript.byID).slice(offset - start);
+    const messages = claudeMessages(rows.slice(0, count), candidate, transcript.times, transcript.byID, edits.calls).slice(offset - start);
     if (!offset && !messages.length && transcript.size > 100) throw new Error('SDK returned no readable conversation for this transcript.');
     if (!more && await revision(candidate.locator.path) !== candidate.revision) throw new Error('Session changed during import; import again to capture the latest messages.');
     return { messages, cursor: more ? String(offset + 120) : undefined, partial: transcript.partial, note: transcript.partial ? 'Some transcript or subagent records could not be read.' : undefined };

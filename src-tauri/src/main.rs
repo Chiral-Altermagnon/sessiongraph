@@ -3,22 +3,41 @@
 use std::{io::{BufRead, BufReader}, process::{Child, Command, Stdio}, sync::Mutex, time::Duration};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
+mod cli_update;
 
 struct Backend(Mutex<Child>);
 impl tauri::Resource for Backend {}
 impl Drop for Backend { fn drop(&mut self) { if let Ok(child) = self.0.get_mut() { let _ = child.kill(); let _ = child.wait(); } } }
 
 fn main() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+    let cli = cli_update::request(&std::env::args().collect::<Vec<_>>());
+    let mut builder = tauri::Builder::default();
+    // The updated binary refreshes its CLI while the updater process exits.
+    if !cli.as_ref().is_some_and(|request| request.install) {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if let Some(request) = cli_update::request(&args) {
+                cli_update::start(app.clone(), request, false);
+                return;
+            }
             if let Some(window) = app.get_webview_window("main") { let _ = window.show(); let _ = window.set_focus(); }
-        }))
+        }));
+    }
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
+            #[cfg(windows)]
+            if let Some(request) = cli_update::resume(app.handle()) {
+                cli_update::start(app.handle().clone(), request, true);
+                return Ok(());
+            }
+            if let Some(request) = cli.clone() {
+                cli_update::start(app.handle().clone(), request, true);
+                return Ok(());
+            }
             let resource = if cfg!(debug_assertions) {
                 std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources")
             } else { app.path().resource_dir()?.join("resources") };

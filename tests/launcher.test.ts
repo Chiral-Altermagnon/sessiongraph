@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
-test('launcher enforces the Node 22.15.0 minimum before loading the backend', async t => {
+test('launcher enforces the Node 24 minimum before loading the backend', async t => {
   const root = await mkdtemp(join(tmpdir(), 'sessiongraph-launcher-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, 'bin'));
@@ -19,15 +19,15 @@ test('launcher enforces the Node 22.15.0 minimum before loading the backend', as
     '--import', `data:text/javascript,${encodeURIComponent(`Object.defineProperty(process.versions, 'node', { value: ${JSON.stringify(version)} });`)}`,
     join(root, 'bin', 'sessiongraph.mjs'), 'commands', '--json',
   ]);
-  for (const version of ['20.19.0', '22.0.0', '22.13.0', '22.14.99']) {
+  for (const version of ['20.19.0', '22.15.0', '22.20.0', '23.11.0']) {
     await assert.rejects(run(version), (error: any) => {
       assert.equal(error.code, 1, version);
       assert.equal(error.stdout, '', version);
-      assert.match(error.stderr, /requires Node\.js 22\.15\.0 or later/, version);
+      assert.match(error.stderr, /requires Node\.js 24 or later/, version);
       return true;
     });
   }
-  for (const version of ['22.15.0', '22.15.1', '23.11.0', '24.0.0', '26.0.0']) {
+  for (const version of ['24.0.0', '24.11.1', '26.0.0']) {
     const result = await run(version);
     assert.equal(result.stdout, 'backend loaded\n', version);
     assert.equal(result.stderr, '', version);

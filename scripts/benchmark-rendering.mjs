@@ -61,7 +61,16 @@ try {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('requestfailed', request => { if (request.failure()?.errorText !== 'net::ERR_ABORTED') console.error('Request failed:', request.url(), request.failure()); });
-    const fixture = await installDemoRoutes(page, { perLane, now: Date.UTC(2026, 10, 27), autoImport: false, preferences: { motion: 'off', muted: true } });
+    const fixture = await installDemoRoutes(page, { perLane, now: Date.UTC(2026, 10, 27), autoImport: false,
+      preferences: { motion: 'off', muted: true }, viewState: { days: 0, includeChildren: true } });
+    const libraryGate = Promise.withResolvers();
+    let indexing = verify;
+    if (verify) {
+      await page.route(`${origin}/api/sessiongraph`, async route => { await libraryGate.promise; await route.fallback(); });
+      await page.route(`${origin}/api/sessiongraph/search/status`, route => route.fulfill({
+        json: { indexed: indexing ? 0 : fixture.sessions.length, total: fixture.sessions.length, active: indexing },
+      }));
+    }
     const previewGate = Promise.withResolvers();
     if (!verify) previewGate.resolve();
     await page.route('**/api/sessiongraph/publishing/**', async route => {
@@ -80,9 +89,25 @@ try {
       });
     });
     await page.goto(origin);
+    if (verify) {
+      await page.waitForSelector('.library-opening:modal');
+      assert.match(await page.locator('.library-opening').textContent(), /Opening your library/);
+      libraryGate.resolve();
+    }
     try { await page.waitForFunction(() => window.__benchmarkScene?.graph.nodes.length > 0); }
     catch (error) { console.error(errors, await page.evaluate(() => document.body.innerText)); throw error; }
     await page.evaluate(() => document.fonts.ready);
+    if (verify) {
+      assert.equal(await page.locator('.library-opening').isVisible(), false, 'opening screen closes when the library is available');
+      await page.waitForSelector('#library-index-progress:visible');
+      assert.equal(await page.locator('dialog:modal').count(), 0, 'indexing leaves the app available');
+      await page.click('#library-index-progress');
+      assert.equal(await page.locator('.search-dialog:modal').count(), 1);
+      await page.click('.search-close');
+      indexing = false;
+      await page.locator('#library-index-progress').waitFor({ state: 'hidden' });
+      console.log('Verified: opening screen, background indexing progress, search access, and completion.');
+    }
     const initialListMs = await page.evaluate(() => window.__listReady);
     const cdp = await context.newCDPSession(page);
     await cdp.send('Performance.enable');

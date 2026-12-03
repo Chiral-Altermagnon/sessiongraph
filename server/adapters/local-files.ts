@@ -3,7 +3,7 @@ import { lstat, open, readdir } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { blankSession, digest, identity, project } from './common';
 import type { Candidate, ImportedMessage, SessionAdapter } from './types';
-import type { Session } from '@sessiongraph/core/types';
+import type { Session, TodoItem } from '@sessiongraph/core/types';
 import { expandHistory } from './compressed';
 import { HISTORY_RECORD_BYTES, HISTORY_SNAPSHOT_BYTES } from '../history-limits';
 
@@ -21,6 +21,7 @@ export interface LocalHistory {
   session?: Partial<Session>;
   parent?: string;
   fork?: string;
+  todos?: TodoItem[];
   partial?: boolean;
   note?: string;
 }
@@ -151,7 +152,7 @@ export function localFileAdapter(source: LocalSource): SessionAdapter {
             session.parentID = history.parent ? identity(source.id, history.parent) : undefined;
             session.forkID = history.fork ? identity(source.id, history.fork) : undefined;
             if (session.title === 'Untitled session' || !session.title) session.title = history.messages.flatMap(m => m.role === 'user' ? m.fragments.filter(f => f.kind === 'You').map(f => f.text) : []).find(Boolean)?.replace(/\s+/g, ' ').slice(0, 180) || `${source.name} session`;
-            candidate = { session, revision: rev, locator: { path } }; metadata.set(path, candidate);
+            candidate = { session, todos: history.todos, revision: rev, locator: { path } }; metadata.set(path, candidate);
           }
           const previous = found.get(candidate.session.id);
           const preferred = candidate.locator.path.endsWith('.jsonl'), previousPreferred = previous?.locator.path.endsWith('.jsonl');

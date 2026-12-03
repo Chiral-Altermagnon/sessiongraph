@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { SessionGraphStore } from '../server/store';
 import { preparePublicGraph } from '../server/publishing';
 import { blankSession } from '../server/adapters/common';
+import { writeSession } from '../server/session-rows';
 import { DEFAULT_PUBLISHING } from '@sessiongraph/core/public-graph';
 import { build } from 'esbuild';
 
@@ -15,6 +16,7 @@ if (process.env.PERF_BASELINE) {
   const bundle = await build({ stdin: { contents: source, resolveDir: resolve('server'), loader: 'ts' }, bundle: true, platform: 'node', format: 'esm', write: false });
   prepare = (await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`)).preparePublicGraph;
   // The measured baseline predates this additive index. No saved library is used.
+  // Baselines must use the relational session schema (library v11+); older publishing code reads JSON documents.
   store.db.exec('DROP INDEX IF EXISTS timeline_messages_time');
 }
 const count = Number(process.env.PERF_SESSIONS || 1200), events = Number(process.env.PERF_EVENTS || 250);
@@ -22,13 +24,12 @@ const ids: string[] = [], created = Date.UTC(2026, 10, 1);
 const payload = JSON.stringify({ text: 'Synthetic benchmark content. '.repeat(75) });
 try {
   store.db.exec('BEGIN');
-  const sessionInsert = store.db.prepare('INSERT INTO sessions(id,source,native_id,metadata,locator) VALUES (?,?,?,?,?)');
   const coverage = store.db.prepare('INSERT INTO timeline_coverage VALUES (?,0,NULL,?)');
   const item = store.db.prepare('INSERT INTO timeline_items VALUES (?,?,?,?,?,?,?,?,?,?,?)');
   for (let i = 0; i < count; i++) {
-    const session = { ...blankSession('opencode', `benchmark-${i}`), created: created + i * 1000, model: 'gpt-6-astra', directory: `/synthetic/project-${i % 6}`, coverage: { history: 'complete' }, activity: { firstMessageAt: created, lastMessageAt: created + events * 1000 + i * 1000, userMessages: 20, untimedUserMessages: 0 } };
+    const session = { ...blankSession('opencode', `benchmark-${i}`), created: created + i * 1000, model: 'gpt-6-astra', directory: `/synthetic/project-${i % 6}`, coverage: { history: 'complete' as const }, activity: { firstMessageAt: created, lastMessageAt: created + events * 1000 + i * 1000, userMessages: 20, untimedUserMessages: 0 } };
     ids.push(session.id);
-    sessionInsert.run(session.id, 'opencode', `benchmark-${i}`, JSON.stringify(session), '{}');
+    writeSession(store.db, session, {}, 'benchmark');
     coverage.run(session.id, 'benchmark');
     for (let j = 0; j < events; j++) item.run(session.id, String(j), String(j), j, j % 4 < 2 ? 'message' : 'tool_call', j % 2 ? 'assistant' : 'user', j % 17 ? session.created + j * 1000 : null, null, 'Synthetic', 'Synthetic preview', payload);
   }

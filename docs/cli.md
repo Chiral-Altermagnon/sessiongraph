@@ -14,7 +14,7 @@ ssg docs sources setup
 
 ## Install
 
-With Node.js 22.15.0+:
+With Node.js 24+:
 
 ```sh
 npm install --global sessiongraph
@@ -43,6 +43,30 @@ block or Windows user PATH entry.
 Use `npx sessiongraph <command>` for one-off execution. In a source checkout,
 run `pnpm build`, then `node bin/sessiongraph.mjs <command>`.
 Running `sessiongraph` alone opens the desktop app; `--browser` opens the local web app.
+
+## Update
+
+Install the latest SessionGraph release:
+
+```sh
+ssg update
+ssg update --json
+```
+
+Global npm installations update through npm in the active installation's prefix.
+Desktop installations use the app's signed updater and refresh the bundled CLI
+after installation. Desktop updates close the running app during installation.
+The command reports the installed version after verification.
+Local package-manager installs use that manager's update command; for one-off
+execution use `npx sessiongraph@latest`.
+
+Library schema migrations run automatically when the updated app or a library
+command opens the database. `ssg index` finishes pending saved-history indexing;
+use `ssg index --data-dir /path/to/library` for another library. Interrupted indexing
+resumes when you run it again. Run `ssg sync` separately to refresh native sources
+and recover newly supported source metadata.
+Earlier app versions cannot open an upgraded library; keep a pre-upgrade backup
+if you need to downgrade.
 
 ## Start
 
@@ -79,6 +103,9 @@ ssg sources remove codex
 - Auto-import controls refresh while the app runs; it is not a background service.
 - Imports and configuration share a library lock. On `IMPORT_BUSY`, retry after
   the current import finishes. Failed imports preserve saved history.
+- `sync` reports total elapsed time and per-source discovery, read, staging, and
+  commit/indexing times. JSON exposes these as `timings.totalMs` and
+  `timings.sources[sourceID]`; source reads include adapter decoding.
 
 ### Custom paths
 
@@ -115,7 +142,8 @@ Choose source IDs or `--all`, not both. Noninteractive/JSON execution requires
 a different library. `--all` includes retired sources.
 
 Purge disables the chosen sources and deletes their saved sessions, messages,
-events, usage/commit evidence, semantic data, and search checkpoints. Other
+events, derived facts, usage/commit evidence, unreferenced attachment blobs,
+semantic data, and keyword index entries. Other
 sources and general preferences remain. Source attribution is native: purging
 Codex does not purge a separately imported T3 thread linked to it.
 
@@ -195,8 +223,18 @@ Use generated help for each command's supported flags. Common examples:
 ssg sessions --directory . --since 7d
 ssg search 'in:files renderer' --source codex
 ssg search '"shader compilation"' --mode keyword
+ssg index
 ssg similar codex:SESSION_ID
 ```
+
+Keyword search uses SQLite FTS5 over every saved prompt, reply, and file path,
+with word-prefix matching, accents, and typo fallback. Quoted phrases stay
+within one message field. Tool text is limited to 4,000 characters per fragment;
+the saved history remains intact. This is word search, not arbitrary substrings.
+
+`ssg index` completes pending derived-history and keyword indexing from saved
+messages. It does not reread sources. The app performs the same resumable work
+in the background; CLI/MCP/API search reports incomplete indexing until it finishes.
 
 Dates accept durations, `today`/`yesterday`, UTC dates, and timezone-qualified ISO
 timestamps. CLI `--since`/`--until` filter overlapping lifetimes, whose endpoints
@@ -208,6 +246,21 @@ model and indexes saved prompts; CLI/MCP/API do not download models or write vec
 When available, hybrid search adds meaning-based results. Quoted phrases, `in:`
 fields, and session IDs stay keyword-only. Similarity is not ancestry.
 `ssg semantic status` reports availability and indexing progress.
+
+### Attachment storage
+
+```sh
+ssg attachments                    # Current setting and saved-byte totals
+ssg attachments --store on         # Opt in to storing available inline bytes
+ssg sync
+ssg attachments --store off
+```
+
+Metadata and available hashes are retained by default. Bytes are stored once by
+SHA-256 when enabled. Changing the setting makes the next import refresh available
+sources. Turning it off does not immediately remove old blobs; refreshed or purged
+history removes bytes no remaining attachment references. URLs and file references
+are not fetched. See [attachment coverage](guide.md#attachments).
 
 ### Usage totals
 
@@ -222,8 +275,9 @@ Use `nextCursor` with the same command, selection, query, and filters.
 Restart on `STALE_CURSOR`; file results also expose a revision to compare between pages.
 Use help and transport schemas for current page limits.
 
-Check `partial`, `coverage`, and warnings. Search and previews are bounded
-independently of saved history: unmatched text may still exist outside the index.
+Check `partial`, `coverage`, and warnings. Search tool-text limits and shortened
+previews are independent of saved history; pending indexing and missing source
+content are disclosed separately.
 Inspect messages/events or narrow filters when coverage is incomplete.
 File results describe evidence, not necessarily full snapshots.
 Graph exports contain local metadata; review them before sharing.

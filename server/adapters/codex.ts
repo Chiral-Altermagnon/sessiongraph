@@ -8,9 +8,10 @@ import { blockEvents, eventFor, eventText, userBlockEvents } from '../events';
 import { sourcePath } from '../source-paths';
 import { executionFields } from '../commit-extraction';
 import { messageMetadata, openAIUsage } from '../usage';
+import { recordedAttachments } from './attachments';
 
 const root = () => sourcePath('codex') || process.env.CODEX_HOME || join(homedir(), '.codex');
-const revision = async (path: string) => { const s = await stat(path); return digest([10, s.mtimeMs, s.size]); };
+const revision = async (path: string) => { const s = await stat(path); return digest([11, s.mtimeMs, s.size]); };
 function changedPaths(value: unknown): string[] {
   if (!value || typeof value !== 'object') return [];
   const changes = Array.isArray(value) ? value : Object.entries(value).map(([path, change]) => ({ ...(change && typeof change === 'object' ? change : {}), path }));
@@ -51,6 +52,7 @@ export function codexRecord(raw: any, offset: number, candidate: Candidate) {
   if (!p || typeof p !== 'object') return;
   if (raw.type === 'session_meta' || raw.type === 'turn_context') candidate.locator.executionCwd = typeof p.cwd === 'string' ? p.cwd : '';
   if (raw.type === 'turn_context' && typeof p.model === 'string') candidate.session.model = p.model;
+  if ((raw.type === 'turn_context' || raw.type === 'event_msg' && p.type === 'task_started') && typeof p.turn_id === 'string') candidate.locator.turnID = p.turn_id;
   // Some rollouts name the model only in a full world_state snapshot; it never overrides a reported model.
   if (raw.type === 'world_state' && typeof p.state?.model === 'string' && p.state.model && candidate.session.model === 'Unknown model') candidate.session.model = p.state.model;
   if (raw.type === 'event_msg' && p.type === 'item_completed' && ['FileChange', 'fileChange'].includes(p.item?.type)) {
@@ -77,6 +79,7 @@ export function codexRecord(raw: any, offset: number, candidate: Candidate) {
     // compaction and unfamiliar events without duplicating conversation text.
     if (raw.type === 'session_meta' || (raw.type === 'event_msg' && ['user_message', 'agent_message', 'agent_reasoning', 'agent_reasoning_raw_content'].includes(p.type))) return;
     const msg = blankMessage(`event:${raw.ordinal ?? offset}`, Date.parse(raw.timestamp) || 0, 'system');
+    msg.turnID = candidate.locator.turnID || undefined;
     if (raw.type === 'event_msg' && p.type === 'token_count') {
       msg.usage = openAIUsage(p.info?.total_token_usage, undefined, 'session');
       msg.eventOnly = true;
@@ -88,6 +91,8 @@ export function codexRecord(raw: any, offset: number, candidate: Candidate) {
   // Reused call_id across request/response isn't a unique message ID.
   const msg = blankMessage(`item:${raw.ordinal ?? offset}`, Date.parse(raw.timestamp) || 0, role);
   msg.metadata = messageMetadata(p);
+  msg.turnID = candidate.locator.turnID || undefined;
+  msg.attachments = recordedAttachments(p.content);
   if (role === 'assistant') msg.usage = openAIUsage(p.usage, p.id);
   let input = p.arguments ?? p.input;
   if (typeof input === 'string') { try { input = JSON.parse(input); } catch { /* Native plain shell input. */ } }
@@ -148,7 +153,7 @@ export const codexAdapter: SessionAdapter = {
     return { sessions, projects: [...new Map(sessions.map((c) => { const p = project('codex', c.session.directory); return [p.id, p]; })).values()], warnings };
   },
   async read(candidate, cursor) {
-    if (!cursor) candidate.locator.executionCwd = '';
+    if (!cursor) { candidate.locator.executionCwd = ''; candidate.locator.turnID = ''; }
     const page = await readJSONL(candidate.locator.path, Number(cursor || 0));
     if (page.cursor === undefined && await revision(candidate.locator.path) !== candidate.revision) throw new Error('Session changed during import; import again to capture the latest messages.');
     return { messages: page.rows.flatMap((r) => { const msg = codexRecord(r.value, r.offset, candidate); return msg ? [msg] : []; }), cursor: page.cursor === undefined ? undefined : String(page.cursor), partial: page.partial };

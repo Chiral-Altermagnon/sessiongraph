@@ -6,6 +6,7 @@ import { conversationMessage, successfulEdits } from './local-messages';
 import { sumRecordedTokens } from '../../src/playback-tokens';
 import { sourcePath } from '../source-paths';
 import { recordedCost, recordedUsage, sessionUsage, sumTokens, sumUsage, tokenCount } from '../usage';
+import { todoInput } from '../todos';
 
 /** UI billing rows are native request records, not conversation turns. */
 function taskUsage(value: unknown, source: string) {
@@ -70,7 +71,7 @@ function taskAdapter(id: string, name: string, extension: string, env: string) {
       });
       successfulEdits(messages, ['write_to_file', 'apply_diff', 'edit_file', 'write_file', 'replace_in_file', 'editor']);
       const lastModel = [...records].reverse().find(r => r.modelInfo?.id || r.model);
-      return { nativeID, messages, partial: !sdk,
+      return { nativeID, messages, partial: !sdk, todos: todoInput(JSON.stringify({ todos: history.todoList ?? task.todoList }))?.items,
         parent: text(history.parentTaskId || info.parent_session_id) || undefined,
         fork: text(info.metadata?.fork?.forkedFromSessionId) || undefined,
         session: { directory: text(history.workspace || info.cwd || info.workspace_root || task.workspace), created: time(info.started_at), title: text(history.task || info.metadata?.title), model: text(lastModel?.modelInfo?.id || lastModel?.model || info.model) || 'Unknown model', provider: text(lastModel?.modelInfo?.provider || info.provider),

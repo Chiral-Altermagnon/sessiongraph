@@ -132,7 +132,7 @@ test('metadata upgrades reimport unchanged source revisions once, retain totals 
       metadata: cursor ? { stopReason: 'stop' } : { model: 'native-model' } }], cursor: cursor ? undefined : 'next' }; } };
   try {
     store.upsert(candidate()); store.replace(candidate(), [assistant('old')], false);
-    store.db.prepare("UPDATE sessions SET metadata=json_remove(metadata,'$.importVersion','$.usage') WHERE id=?").run('fixture:native');
+    store.db.prepare('UPDATE sessions SET import_version=NULL, usage_source=NULL, usage_partial=NULL WHERE id=?').run('fixture:native');
     const oldVersion = contentVersion(store.getSession('fixture:native')!);
     const importer = new Importer(store, [adapter]); importer.start(['fixture']); await importer.settled();
     const saved = store.getSession('fixture:native')!;
@@ -157,7 +157,7 @@ test('usage replacement is atomic and failed upgrades retain previous usage and 
     assert.deepEqual(store.getSession(session.id), saved);
     assert.equal(store.messages(session.id).messages[0].id, 'old');
     store.db.exec('DROP TRIGGER abort_usage');
-    store.db.prepare("UPDATE sessions SET metadata=json_remove(metadata,'$.importVersion') WHERE id=?").run(session.id);
+    store.db.prepare('UPDATE sessions SET import_version=NULL WHERE id=?').run(session.id);
     const adapter: SessionAdapter = { id: 'test', name: 'Test', description: '', capabilities: { history: true, files: false, children: false, forks: false },
       async detect() { return true; }, async discover() { return { sessions: [candidate], projects: [], warnings: [] }; }, async read() { throw new Error('Unavailable'); } };
     const importer = new Importer(store, [adapter]); importer.start(['test']); await importer.settled();

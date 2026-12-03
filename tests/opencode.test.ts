@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -55,6 +56,32 @@ async function importAll(adapter: SessionAdapter) {
   return { store, importer };
 }
 
+test('OpenCode fork sequence boundaries, diff totals, native plans, attachments and child calls survive import', async () => fixture(async (_root, _path, db, adapter) => {
+  schema(db, 2); session(db, 2, 'parent'); session(db, 2, 'fork', { fork: 'parent' });
+  db.exec(`ALTER TABLE session_v2 ADD COLUMN fork_boundary TEXT;
+    ALTER TABLE session_v2 ADD COLUMN summary_additions INTEGER;
+    ALTER TABLE session_v2 ADD COLUMN summary_deletions INTEGER;
+    ALTER TABLE session_v2 ADD COLUMN summary_files INTEGER;
+    CREATE TABLE todo(session_id TEXT, content TEXT, status TEXT, priority TEXT, position INTEGER);`);
+  db.prepare('UPDATE session_v2 SET fork_boundary=?,summary_additions=12,summary_deletions=0,summary_files=1 WHERE id=?').run(json({ type: 'before', messageID: 'boundary' }), 'fork');
+  db.prepare('INSERT INTO todo VALUES (?,?,?,?,?)').run('fork', 'Finish', 'in_progress', 'high', 0);
+  message(db, 2, 'original', { type: 'user', text: 'Original' }, [], 'parent', 4);
+  message(db, 2, 'boundary', { type: 'user', text: 'Boundary' }, [], 'parent', 5);
+  message(db, 2, 'copied', { type: 'user', text: 'Original' }, [], 'fork', 4);
+  message(db, 2, 'own', { type: 'user', text: 'New request', files: [{ mime: 'image/png', name: 'shot.png', data: 'AQID', source: { type: 'inline' } }] }, [], 'fork', 5);
+  message(db, 2, 'spawn', { type: 'assistant' }, [{ type: 'tool', name: 'task', callID: 'spawn-id', state: { status: 'completed', input: {}, metadata: { sessionID: 'child' } } }], 'fork', 6);
+  const { store, importer } = await importAll(adapter);
+  try {
+    assert.deepEqual(importer.status.errors, []);
+    assert.deepEqual(store.getSession('opencode:fork')?.diff, { additions: 12, deletions: 0, files: 1 });
+    assert.deepEqual(store.db.prepare("SELECT inherited FROM message_facts WHERE session_id='opencode:fork' ORDER BY ordinal").all().map(r => r.inherited), [1, 0, 0]);
+    assert.equal(store.db.prepare("SELECT child_session_id FROM tool_calls WHERE session_id='opencode:fork'").get()?.child_session_id, 'opencode:child');
+    assert.equal(store.db.prepare("SELECT content FROM todos WHERE session_id='opencode:fork'").get()?.content, 'Finish');
+    assert.equal(store.db.prepare("SELECT bytes FROM attachments WHERE session_id='opencode:fork'").get()?.bytes, 3);
+    assert.ok(importer.status.timings!.sources.opencode.readMs > 0);
+  } finally { store.close(); }
+}));
+
 test('OpenCode imports a sparse database larger than 8 GB without changing the original', { skip: process.platform !== 'darwin' }, async () => fixture(async (_root, path, db, adapter) => {
   schema(db, 2); session(db, 2);
   message(db, 2, 'large-store', { type: 'user', text: 'History from a large source' });
@@ -68,6 +95,59 @@ test('OpenCode imports a sparse database larger than 8 GB without changing the o
     assert.equal(store.messages('opencode:ses_test').messages[0].fragments[0].text, 'History from a large source');
     const after = await stat(path);
     assert.deepEqual([after.size, after.mtimeMs, after.ctimeMs], [before.size, before.mtimeMs, before.ctimeMs]);
+  } finally { store.close(); }
+}));
+
+test('OpenCode blob references deduplicate file metadata and read bytes only with attachment storage enabled', async () => fixture(async (_root, _path, db, adapter) => {
+  schema(db, 2); session(db, 2);
+  const bytes = Buffer.from([1, 2, 3]), sha = createHash('sha256').update(bytes).digest('hex');
+  db.exec(`CREATE TABLE blob(hash TEXT PRIMARY KEY, mime TEXT, bytes INTEGER, data BLOB);
+    CREATE TABLE blob_ref(session_id TEXT, message_id TEXT, hash TEXT, seq INTEGER);`);
+  db.prepare('INSERT INTO blob VALUES (?,?,?,?)').run(sha, 'image/png', bytes.length, bytes);
+  db.prepare('INSERT INTO blob_ref VALUES (?,?,?,?)').run('ses_test', 'attached', sha, 1);
+  message(db, 2, 'attached', { type: 'user', text: 'Inspect this', files: [{ name: 'diagram.png', mime: 'image/png', data: sha, source: { type: 'blob' } }] });
+  const { store, importer } = await importAll(adapter);
+  try {
+    assert.deepEqual(importer.status.errors, []);
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM attachments').get()?.n, 1);
+    assert.equal(store.db.prepare('SELECT sha256 FROM attachments').get()?.sha256, sha);
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM blobs').get()?.n, 0);
+    new LibraryService(store, []).attachmentStorage(true);
+    importer.start(['opencode']); await importer.settled();
+    assert.deepEqual(importer.status.errors, []);
+    assert.equal(importer.status.imported, 1, 'opting in rereads an unchanged source');
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM attachments').get()?.n, 1);
+    assert.deepEqual(Buffer.from(store.db.prepare('SELECT data FROM blobs').get()!.data as Uint8Array), bytes);
+  } finally { store.close(); }
+}));
+
+test('OpenCode V1 media retains inline hashes, reference metadata, and opt-in bytes across refreshes', async () => fixture(async (_root, _path, db, adapter) => {
+  schema(db, 1); session(db, 1);
+  message(db, 1, 'attached', { role: 'user' }, [
+    { type: 'text', text: 'Inspect these files' },
+    { type: 'file', filename: 'picture.png', mime: 'image/png', url: 'data:image/png;base64,AQID' },
+    { type: 'file', filename: 'notes.pdf', mime: 'application/pdf', url: 'https://example.org/notes.pdf' },
+  ]);
+  const { store, importer } = await importAll(adapter);
+  try {
+    assert.deepEqual(importer.status.errors, []);
+    const sha = createHash('sha256').update(Buffer.from([1, 2, 3])).digest('hex');
+    const files = () => store.db.prepare('SELECT name, mime, bytes, sha256, uri FROM attachments ORDER BY position').all().map(row => ({ ...row }));
+    const expected = [
+      { name: 'picture.png', mime: 'image/png', bytes: 3, sha256: sha, uri: null },
+      { name: 'notes.pdf', mime: 'application/pdf', bytes: null, sha256: null, uri: 'https://example.org/notes.pdf' },
+    ];
+    assert.deepEqual(files(), expected);
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM blobs').get()!.n, 0);
+    assert.doesNotMatch(String(store.db.prepare("SELECT data FROM messages WHERE id='attached'").get()!.data), /AQID/);
+    new LibraryService(store, []).attachmentStorage(true);
+    importer.start(); await importer.settled();
+    assert.deepEqual(importer.status.errors, []);
+    assert.deepEqual(files(), expected);
+    assert.deepEqual(Buffer.from(store.db.prepare('SELECT data FROM blobs').get()!.data as Uint8Array), Buffer.from([1, 2, 3]));
+    importer.start(); await importer.settled();
+    assert.equal(importer.status.unchanged, 1);
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM blobs').get()!.n, 1);
   } finally { store.close(); }
 }));
 

@@ -25,7 +25,7 @@ Explore local history from **OpenCode, Claude Code, Codex, T3 Code, Cursor, Gemi
 
 ### Install
 
-Run the desktop app with **Node.js 22.15.0+**:
+Run the desktop app with **Node.js 24+**:
 
 ```sh
 npx sessiongraph
@@ -66,7 +66,7 @@ Also supports OpenClaw, Hermes, Kiro, Mux, and more. [Full source list and cover
 
 ### Develop
 
-Use **Node.js 22.15.0+** and the pnpm version pinned in `package.json`.
+Use **Node.js 24+** and the pnpm version pinned in `package.json`.
 
 ```sh
 pnpm install

@@ -1,4 +1,4 @@
-import type { FileChange, Project, Session, SessionPullRequest, SourceStatus } from '@sessiongraph/core/types';
+import type { FileChange, Project, Session, SessionPullRequest, SourceStatus, TodoItem } from '@sessiongraph/core/types';
 import type { Fragment } from '../../src/search/types';
 import type { TimelineEvent } from '@sessiongraph/core/timeline';
 import type { RecordedUsage, MessageMetadata } from '@sessiongraph/core/usage';
@@ -22,11 +22,37 @@ export interface ImportedMessage {
   locations?: { directory: string; time: number }[];
   /** Ordered source-neutral items. Undefined means a legacy flattened import. */
   events?: TimelineEvent[];
+  /** Copied from the fork parent, according to the source's own fork record. Undefined is unknown. */
+  inherited?: boolean;
+  /** Source-recorded turn or run this message belongs to. */
+  turnID?: string;
+  /** Files attached to the message. Bytes never stay in the saved message payload. */
+  attachments?: ImportedAttachment[];
+}
+
+/**
+ * A recorded attachment. Adapters pass inline bytes (`data`, decoded or base64);
+ * staging hashes them and keeps bytes only when the library opts in.
+ */
+export interface ImportedAttachment {
+  name?: string;
+  mime?: string;
+  bytes?: number;
+  sha256?: string;
+  /** Set during staging when the library saved the bytes. */
+  stored?: boolean;
+  /** Remote or non-inline reference recorded by the source; never fetched. */
+  uri?: string;
+  data?: Uint8Array | string;
 }
 export interface Candidate {
   session: Session;
+  /** Runtime import option; sources may load referenced attachment bytes only when enabled. */
+  storeAttachments?: boolean;
   /** Undefined means unavailable; an empty array is an authoritative empty set. */
   pullRequests?: SessionPullRequest[];
+  /** The source's own latest plan or todo list. Undefined means unavailable; [] means recorded as empty. */
+  todos?: TodoItem[];
   revision: string;
   locator: Record<string, string>;
 }

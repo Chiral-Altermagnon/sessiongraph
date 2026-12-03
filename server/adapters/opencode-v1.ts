@@ -21,6 +21,6 @@ export function openCodeV1Message(body: Raw, parts: Raw[]): Raw {
   return { ...body, type, cwd: body.path?.cwd,
     model: body.role === 'assistant' ? { id: body.modelID, providerID: body.providerID } : { ...object(body.model), id: body.model?.modelID },
     text: body.role === 'user' ? prompt : undefined,
-    files: parts.filter(part => part.type === 'file').map(part => ({ name: part.filename, uri: part.url })),
+    files: parts.filter(part => part.type === 'file').map(part => ({ name: part.filename, mime: part.mime, uri: part.url })),
     content: body.role === 'user' ? [] : content, snapshot: files.length || start || end ? { files, start, end } : undefined };
 }

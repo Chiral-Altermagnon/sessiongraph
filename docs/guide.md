@@ -12,7 +12,7 @@ Installed apps bundle their runtime and need neither Node.js nor a development s
 On first launch, desktop releases install `sessiongraph` and `ssg` in your user
 PATH; restart your terminal. See [CLI installation](cli.md#install).
 
-To build locally, use Node.js 22.15.0+, the pinned pnpm version, Rust, and
+To build locally, use Node.js 24+, the pinned pnpm version, Rust, and
 [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/):
 
 ```sh
@@ -25,7 +25,7 @@ builds and runs the native shell with bundled assets, not Vite HMR.
 
 ### npm launcher
 
-With Node.js 22.15.0+:
+With Node.js 24+:
 
 ```sh
 npx sessiongraph
@@ -77,6 +77,8 @@ view; **Fit view (F)** reframes the overview.
 - Failed/interrupted imports retain previously saved history; retry with Refresh.
 - Deselecting a source or losing its files does not delete the imported copy.
 - Forks, children, and similar conversations remain distinct.
+- `ssg sync` reports elapsed time and per-source discovery, history reads, staging,
+  and commit/indexing times. `--json` keeps the measurements in milliseconds.
 - Check import details for failures and missing/partial coverage. This is not a
   byte-for-byte backup of every native field or attachment.
 - To delete imported history, preview with `ssg sources purge codex --dry-run`,
@@ -93,7 +95,7 @@ data and limitations. Common sources include:
 | OpenCode | V1/V2 SQLite history, including WAL writes. Pre-SQLite JSON-only history is unsupported. V1 parent IDs do not distinguish forks from children. |
 | Claude Code | CLI and VS Code extension transcripts. SDK-visible history may omit alternate chains or pre-compaction text. |
 | Codex | Active/archived local rollouts and supported compressed copies. Cloud-only history and ordinary ChatGPT chats are excluded. |
-| T3 Code | Local V2 threads/activity; legacy V1 text is partial. Attachments and checkpoint file snapshots are omitted. Explicitly bound provider sessions can share a visible map entry but remain saved separately. |
+| T3 Code | Local V2 threads/activity, native runs, plans, child-call links, and attachment metadata; legacy V1 text is partial. Checkpoint file snapshots are omitted. Explicitly bound provider sessions can share a visible map entry but remain saved separately. |
 | Cursor | Supported IDE transcripts, CLI/ACP stores, and Composer databases. Coverage varies by representation; cloud-only history is excluded. |
 | Gemini / Qwen / Pi | Saved chats and recorded events. Missing timestamps and relationships remain unknown. |
 | GitHub Copilot | CLI and VS Code Chat are separate sources. Saved IDE history may omit attachments and transient UI content. |
@@ -160,6 +162,37 @@ data. New installations use:
 
 Existing libraries can be reused in place. Exact precedence and compatibility
 aliases are defined in [server/config.ts](../server/config.ts).
+
+A newer SessionGraph may upgrade the library format in place on first launch. Earlier
+versions then refuse to open that library instead of misreading it, so keep backups
+if you might downgrade.
+The opening screen covers this startup work; saved-history indexing continues
+with progress in the session sidebar. To finish the library upgrade from a terminal,
+run `ssg index` with the new version installed. `ssg update` installs the latest
+SessionGraph version. See the [CLI update guide](cli.md#update).
+
+The normalized library stores session/project columns and derived message facts,
+turns, usage records, tool calls, file changes, and plans separately from conversation
+payloads. Existing saved history is indexed in resumable per-session transactions;
+new imports update history, derived facts, and keyword search together. See
+[normalization coverage](import-coverage.md#normalized-history) for attribution rules.
+
+### Attachments
+
+Recognized media blocks retain names, MIME types, references, sizes, and hashes when
+available. Embedded bytes are hashed but not saved by default. To keep available
+inline bytes as deduplicated local blobs:
+
+```sh
+ssg attachments --store on
+ssg sync
+ssg attachments
+```
+
+Changing the setting applies on the next import. `--store off` stops saving bytes;
+existing blobs can remain until the corresponding history is refreshed or purged.
+Referenced URLs and local paths are never fetched. Unsupported formats and missing
+source bytes remain unavailable; this is not a byte-for-byte media backup.
 
 Native history is read-only; SQLite imports use private database/WAL copies.
 App bundles never contain your library. SessionGraph does not encrypt saved
@@ -233,9 +266,13 @@ to navigate; **All history / Current view** changes scope (**Alt+S**).
 - Filters include `source:codex`, `project:app`, `dir:worktree`, `model:claude`,
   `is:fork|child|root|archived`, `after:YYYY-MM-DD`, and `before:YYYY-MM-DD`.
 - Fields include `in:title`, `in:files`, `in:messages`, and `in:tools`;
-  quoted phrases require adjacent words.
-- Keyword indexing runs in the background while the app is open. Coverage
-  indicators disclose sampling: text outside the index may still be saved locally.
+  quoted phrases require adjacent words within one message field.
+- SQLite full-text search indexes every saved prompt, reply, and file path.
+  Matching uses accent-insensitive word prefixes, with typo fallback for longer
+  unmatched words. It does not do arbitrary substring matching.
+- Tool text is indexed up to 4,000 characters per fragment. Older imports are
+  backfilled while the app is open; coverage shows pending sessions. Run
+  `ssg index` to finish that work from the CLI.
 - **Filters → Clear saved index** rebuilds keyword search from saved history,
   without deleting conversations or semantic data.
 - **Semantic search** is opt-in under **Settings → Search**. It downloads a pinned,

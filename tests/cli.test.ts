@@ -47,9 +47,9 @@ test('CLI help, catalog and docs are discoverable without opening a library or d
   }
   const catalog = JSON.parse(await capture(['commands', '--json']));
   const pkg = JSON.parse(await readFile('package.json', 'utf8'));
-  assert.equal(catalog.data.node, '>=22.15.0');
+  assert.equal(catalog.data.node, '>=24');
   assert.equal(catalog.data.node, pkg.engines.node);
-  assert.match(await capture(['docs']), /Node\.js 22\.15\.0\+/);
+  assert.match(await capture(['docs']), /Node\.js 24\+/);
   assert.deepEqual(catalog.data.executableAliases, ['ssg']);
   assert.deepEqual(catalog.data.commands.map((c: any) => c.name), commands.map(c => c.name));
   assert.ok(catalog.data.commands.every((c: any) => c.result && c.effect && c.examples.length));
@@ -89,6 +89,11 @@ async function fixtureCli(path: string, args: string[], sources = [adapter('code
     openLibrary: () => new LibraryService(new SessionGraphStore(path), sources) });
   return { code, out, err };
 }
+function withoutTimings(result: Awaited<ReturnType<typeof fixtureCli>>) {
+  const timings = /Elapsed: \d+\.\d{2} s\nSOURCE\tDISCOVERY ms\tREAD ms\tSTAGE ms\tCOMMIT ms\n(?:[\w-]+\t\d+\t\d+\t\d+\t\d+\n)+/;
+  assert.match(result.out, timings);
+  return { ...result, out: result.out.replace(timings, '') };
+}
 
 test('CLI source output gives next steps for setup and retention details for removal', async t => {
   const dir = await directory(t), path = join(dir, 'library.sqlite'), store = new SessionGraphStore(path);
@@ -101,7 +106,7 @@ test('CLI source output gives next steps for setup and retention details for rem
   assert.equal(sources.code, 0); assert.equal(sources.err, '');
   assert.match(sources.out, /codex\tyes\tyes/);
   assert.doesNotMatch(sources.out, /Use --json|Saved history/);
-  assert.deepEqual(await fixtureCli(path, ['sync']),
+  assert.deepEqual(withoutTimings(await fixtureCli(path, ['sync'])),
     { code: 0, out: 'Imported 0; unchanged 0; failed 0; discovered 0.\n', err: 'Syncing local sources…\n' });
   const setup = await fixtureCli(path, ['sources', 'setup', 'codex', '--json']);
   assert.equal(setup.code, 0); assert.equal(setup.err, '');
@@ -112,6 +117,26 @@ test('CLI source output gives next steps for setup and retention details for rem
   const retained = await fixtureCli(path, ['show', 'codex:retained', '--json']);
   assert.equal(retained.code, 0);
   assert.equal(JSON.parse(retained.out).data.id, 'codex:retained');
+});
+
+test('CLI indexing interruption preserves committed work and resumes on the next invocation', async t => {
+  const dir = await directory(t), path = join(dir, 'sessiongraph.sqlite'), store = new SessionGraphStore(path);
+  for (const id of ['one', 'two', 'three']) save(store, id);
+  store.rebuildDerived();
+  const controller = new AbortController(), derive = store.deriveStale.bind(store);
+  store.deriveStale = limit => { const result = derive(limit); controller.abort(); return result; };
+  let out = '', err = '';
+  const code = await runCli(['index', '--json'], { stdout: text => out += text, stderr: text => err += text, signal: controller.signal,
+    openLibrary: () => new LibraryService(store, []) });
+  assert.equal(code, 130); assert.equal(err, '');
+  assert.equal(JSON.parse(out).error.code, 'INTERRUPTED');
+  assert.equal(JSON.parse(out).data, undefined, 'interrupted work is not reported as complete');
+  const partial = new SessionGraphStore(path);
+  try { assert.deepEqual(partial.derivedStatus(), { indexed: 1, total: 3 }); }
+  finally { partial.close(); }
+  const resumed = await fixtureCli(path, ['index', '--json']);
+  assert.equal(resumed.code, 0);
+  assert.deepEqual(JSON.parse(resumed.out).data, { indexed: 3, total: 3 });
 });
 
 test('clean Codex and Cursor sync is quiet and empty Hermes sessions preserve saved history', async t => {
@@ -139,11 +164,11 @@ test('clean Codex and Cursor sync is quiet and empty Hermes sessions preserve sa
   assert.equal((await fixtureCli(path, ['sources', 'setup', 'codex', '--path', codex], adapters)).code, 0);
   assert.equal((await fixtureCli(path, ['sources', 'setup', 'cursor'], adapters)).code, 0);
   assert.equal((await fixtureCli(path, ['sources', 'setup', 'hermes', '--path', hermes], adapters)).code, 0);
-  assert.deepEqual(await fixtureCli(path, ['sync'], adapters), {
+  assert.deepEqual(withoutTimings(await fixtureCli(path, ['sync'], adapters)), {
     code: 0, out: 'Imported 3; unchanged 0; failed 0; discovered 3.\n', err: 'Syncing local sources…\n',
   });
   writeHermes(db => db.exec('DELETE FROM messages'));
-  assert.deepEqual(await fixtureCli(path, ['sync'], adapters), {
+  assert.deepEqual(withoutTimings(await fixtureCli(path, ['sync'], adapters)), {
     code: 0, out: 'Imported 0; unchanged 2; failed 0; discovered 2.\n', err: 'Syncing local sources…\n',
   });
   const doctor = await fixtureCli(path, ['doctor'], adapters);
@@ -160,7 +185,7 @@ test('sync deduplicates diagnostics and distinguishes coverage warnings from sou
   let errors: string[] = [];
   source.discover = async () => ({ sessions: [], projects: [], warnings: [warning, warning], errors });
   assert.equal((await fixtureCli(path, ['sources', 'setup', 'codex'], [source])).code, 0);
-  assert.deepEqual(await fixtureCli(path, ['sync'], [source]), {
+  assert.deepEqual(withoutTimings(await fixtureCli(path, ['sync'], [source])), {
     code: 0, out: `Imported 0; unchanged 0; failed 0; discovered 0.\nWarning: ${warning}\n`, err: 'Syncing local sources…\n',
   });
   assert.equal((await fixtureCli(path, ['doctor'], [source])).code, 0);
@@ -186,20 +211,23 @@ test('CLI keeps coverage and lifetime usage notes without repeating search guida
   const complete = await fixtureCli(path, ['search', 'OAuth']);
   assert.equal(complete.code, 0); assert.equal(complete.err, '');
   assert.match(complete.out, /1 matches\.\n$/);
-  assert.doesNotMatch(complete.out, /coverage|Search samples|messages\/events/);
+  assert.doesNotMatch(complete.out, /index in progress|messages\/events/);
   const empty = await fixtureCli(path, ['search', 'missing']);
   assert.equal(empty.code, 0); assert.match(empty.out, /0 matches\.\n$/);
-  assert.doesNotMatch(empty.out, /coverage|Search samples/);
+  assert.doesNotMatch(empty.out, /index in progress/);
   store = new SessionGraphStore(path);
-  save(store, 'long', { tokens: null, cost: null }, ['x'.repeat(90000)]); store.close();
+  save(store, 'long', { tokens: null, cost: null }, ['x'.repeat(90000)]); store.rebuildDerived(); store.close();
   const partial = await fixtureCli(path, ['search', 'OAuth']);
   assert.equal(partial.code, 0);
-  assert.match(partial.out, /Partial search coverage \(1\/2 sessions complete\)/);
-  assert.match(partial.out, /Narrow filters for more coverage/);
+  assert.match(partial.out, /Keyword index in progress \(0\/2 sessions indexed\)/);
+  assert.match(partial.out, /Run sessiongraph index to finish/);
   const json = await fixtureCli(path, ['search', 'OAuth', '--json']);
   assert.equal(json.code, 0); assert.equal(json.err, '');
   assert.equal(JSON.parse(json.out).data.coverage.limited, true);
-  assert.match(JSON.parse(json.out).data.note, /Search samples saved content/);
+  assert.match(JSON.parse(json.out).data.note, /still being indexed/);
+  const indexed = await fixtureCli(path, ['index']);
+  assert.equal(indexed.code, 0); assert.match(indexed.out, /2 of 2 sessions indexed/);
+  assert.doesNotMatch((await fixtureCli(path, ['search', 'OAuth'])).out, /index in progress/);
   const messages = await fixtureCli(path, ['messages', 'codex:long']);
   assert.equal(messages.code, 0);
   assert.match(messages.out, /\[truncated\]/);
@@ -402,7 +430,7 @@ test('list and ranked search pagination traverse more than 250 results and rejec
     for (let n = 0; n < 265; n++) save(store, String(n).padStart(3, '0'), { title: `OAuth ${n}` }, ['Matching callback']);
     let cursor: string | undefined; const listed: string[] = [], found: string[] = [];
     do { const result = service.listSessions({}, { cursor, limit: 100 }); listed.push(...result.items.map(s => s.id)); cursor = result.nextCursor || undefined; } while (cursor);
-    do { const result = await service.searchSessions('callback in:messages', {}, { cursor, limit: 100 }); found.push(...result.hits.map(s => s.id)); cursor = result.nextCursor || undefined; assert.equal(result.coverage.complete, 265); } while (cursor);
+    do { const result = await service.searchSessions('callback in:messages', {}, { cursor, limit: 100 }); found.push(...result.hits.map(s => s.id)); cursor = result.nextCursor || undefined; assert.equal(result.coverage.indexed, 265); } while (cursor);
     assert.equal(new Set(listed).size, 265); assert.equal(new Set(found).size, 265);
     const next = service.listSessions({}, { limit: 1 }).nextCursor!;
     assert.throws(() => service.listSessions({ archived: 'only' }, { cursor: next }), { code: 'STALE_CURSOR' });
@@ -453,7 +481,7 @@ test('standalone npm launcher loads the bundled CLI without native packages or n
   const pkg = JSON.parse(await readFile('package.json', 'utf8'));
   assert.deepEqual(pkg.bin, { sessiongraph: 'bin/sessiongraph.mjs', ssg: 'bin/sessiongraph.mjs' });
   await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'sessiongraph', version: '9.8.7', type: 'module', bin: pkg.bin }));
-  await build({ entryPoints: ['server/cli.ts'], bundle: true, platform: 'node', target: 'node22.15', format: 'esm', outfile: join(root, 'dist-server', 'cli.mjs'), banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" } });
+  await build({ entryPoints: ['server/cli.ts'], bundle: true, platform: 'node', target: 'node24', format: 'esm', outfile: join(root, 'dist-server', 'cli.mjs'), banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" } });
   const exec = promisify(execFile), bin = join(root, 'bin', 'sessiongraph.mjs');
   const options = { env: { ...process.env, SESSIONGRAPH_DATA_DIR: data }, cwd: dir, maxBuffer: 2_000_000 };
   const catalog = await exec(process.execPath, [bin, 'commands', '--json'], options);
@@ -484,6 +512,25 @@ test('standalone npm launcher loads the bundled CLI without native packages or n
     const version = await exec(executable, ['--version', '--json'], installedOptions);
     assert.equal(JSON.parse(version.stdout).data.version, '9.8.7');
   }
+  // Exercise the installed launcher's self-update with a local npm stub. It writes
+  // only this fixture package; the real npm registry and user's install are unused.
+  const npmStub = join(dir, 'npm-cli.js'), updateData = join(dir, 'update-library');
+  await writeFile(npmStub, `import { readFileSync, writeFileSync } from 'node:fs';
+const args = process.argv.slice(2), root = ${JSON.stringify(root)}, prefix = ${JSON.stringify(prefix)};
+if (args[0] === 'root') console.log(${JSON.stringify(join(prefix, ...(process.platform === 'win32' ? [] : ['lib']), 'node_modules'))});
+else if (args[0] === 'prefix') console.log(prefix);
+else if (args[0] === 'view') console.log(JSON.stringify('9.8.8'));
+else if (JSON.stringify(args) === JSON.stringify(['install', '--global', '--prefix', prefix, 'sessiongraph@9.8.8', '--no-audit', '--no-fund'])) {
+  const path = root + '/package.json', pkg = JSON.parse(readFileSync(path, 'utf8')); pkg.version = '9.8.8'; writeFileSync(path, JSON.stringify(pkg));
+} else process.exit(1);
+`);
+  const update = await exec(process.platform === 'win32' ? 'ssg.cmd' : 'ssg', ['update', '--json'], {
+    ...installedOptions, env: { ...installedOptions.env, npm_execpath: npmStub, SESSIONGRAPH_DATA_DIR: updateData },
+  });
+  assert.deepEqual(JSON.parse(update.stdout).data, { previousVersion: '9.8.7', version: '9.8.8', updated: true, method: 'npm' });
+  await assert.rejects(access(updateData), 'software updates do not open the library');
+  const updated = await exec(process.platform === 'win32' ? 'ssg.cmd' : 'ssg', ['--version', '--json'], installedOptions);
+  assert.equal(JSON.parse(updated.stdout).data.version, '9.8.8');
   await exec(npm, ['uninstall', '--global', '--prefix', prefix, '--offline', '--ignore-scripts', '--no-audit', '--no-fund', 'sessiongraph'], installedOptions);
   for (const name of ['sessiongraph', 'ssg']) await assert.rejects(access(join(globalBin, process.platform === 'win32' ? `${name}.cmd` : name)));
 });

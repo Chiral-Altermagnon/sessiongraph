@@ -2,6 +2,7 @@ import { addText, blankMessage, toolText } from './common';
 import type { ImportedMessage } from './types';
 import { blockEvents, eventFor, eventText, userBlockEvents } from '../events';
 import { messageMetadata, messageUsage } from '../usage';
+import { recordedAttachments } from './attachments';
 
 export function cursorTime(value: unknown): number {
   const time = typeof value === 'number' ? value : typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(value) ? Date.parse(value) : 0;
@@ -62,6 +63,8 @@ export function cursorMessage(raw: any, fallbackID: string): ImportedMessage | u
   const native = [raw.uuid, raw.id, body.uuid, body.id].find((id) => typeof id === 'string' && id.length && id.length <= 512);
   const msg = blankMessage(native || fallbackID, time, role);
   msg.metadata = messageMetadata(body);
+  msg.turnID = typeof raw.requestId === 'string' ? raw.requestId : typeof body.turnId === 'string' ? body.turnId : undefined;
+  msg.attachments = recordedAttachments(content);
   if (role === 'assistant') msg.usage = messageUsage(body);
   msg.events = role === 'tool' ? [eventFor(msg, 'result', 'tool_result', body.name || 'Tool result', '', { callID: body.tool_call_id, output: eventText(content), status: 'unknown' })]
     : role === 'user' ? userBlockEvents(msg, content, cursorUserText) : blockEvents(msg, content);

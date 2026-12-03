@@ -16,27 +16,31 @@ import { annotateGitCheckouts } from './git-checkouts';
 import { storageFailure } from './local-errors';
 import { LibraryService } from './library-service';
 import { SemanticService } from './semantic/service';
+import { HistoryIndexer } from './history-indexer';
 
 let publishingClient: PublishingClient | undefined;
 
 const generation = Symbol('sessiongraph-backend');
-const runtime = globalThis as typeof globalThis & { sessionGraphRuntime?: { store: SessionGraphStore; importer: Importer; semantic?: SemanticService; generation?: symbol } };
+const runtime = globalThis as typeof globalThis & { sessionGraphRuntime?: { store: SessionGraphStore; importer: Importer; semantic?: SemanticService; history?: HistoryIndexer; service?: LibraryService; generation?: symbol } };
 export function library() {
   if (runtime.sessionGraphRuntime?.importer.status.running && runtime.sessionGraphRuntime.generation !== generation) {
     // HMR can fix an adapter while a long import is in progress. Keep the job
     // and connection, but replace the methods it calls for subsequent pages.
     for (const live of runtime.sessionGraphRuntime.importer.adapters) { const updated = adapters.find((adapter) => adapter.id === live.id); if (updated) Object.assign(live, withSourcePaths(updated, () => runtime.sessionGraphRuntime!.store.setting<Record<string, string>>('sourcePaths') || {})); }
   }
-  if (runtime.sessionGraphRuntime && runtime.sessionGraphRuntime.generation !== generation && !runtime.sessionGraphRuntime.importer.status.running) { runtime.sessionGraphRuntime.semantic?.close(); runtime.sessionGraphRuntime.store.close(); runtime.sessionGraphRuntime = undefined; }
+  if (runtime.sessionGraphRuntime && runtime.sessionGraphRuntime.generation !== generation && !runtime.sessionGraphRuntime.importer.status.running) { runtime.sessionGraphRuntime.semantic?.close(); runtime.sessionGraphRuntime.history?.close(); runtime.sessionGraphRuntime.store.close(); runtime.sessionGraphRuntime = undefined; }
   if (!runtime.sessionGraphRuntime) { const store = new SessionGraphStore(); runtime.sessionGraphRuntime = { store, importer: new Importer(store, adapters), generation }; }
   // The app backend owns opt-in semantic indexing; it never runs during import itself.
   const current = runtime.sessionGraphRuntime;
   if (!current.semantic) { current.semantic = new SemanticService(current.store); current.semantic.start(); }
+  // Older sessions gain derived facts and keyword index rows from saved history.
+  if (!current.history) { current.history = new HistoryIndexer(current.store); current.history.start(); }
+  current.service ??= new LibraryService(current.store, current.importer, { service: current.semantic });
   return current as Required<typeof current>;
 }
-async function body(req: IncomingMessage): Promise<any> {
+async function body(req: IncomingMessage, max = 512_000): Promise<any> {
   let size = 0; const chunks: Buffer[] = [];
-  for await (const chunk of req) { size += chunk.length; if (size > 512_000) throw new LibraryError('REQUEST_TOO_LARGE', 'Request exceeds 512 KB.', 2); chunks.push(chunk); }
+  for await (const chunk of req) { size += chunk.length; if (size > max) throw new LibraryError('REQUEST_TOO_LARGE', `Request exceeds ${Math.round(max / 1000)} KB.`, 2); chunks.push(chunk); }
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); }
   catch { throw new LibraryError('INVALID_ARGUMENT', 'Invalid request JSON.', 2); }
 }
@@ -53,7 +57,7 @@ export async function sessionGraphMiddleware(req: IncomingMessage, res: ServerRe
   }
   if (req.method !== 'GET' && typeof req.headers['x-sessiongraph-action'] !== 'string') return json(403, { error: 'Use the SessionGraph application.' });
   try {
-    const { store, importer, semantic } = library();
+    const { store, importer, semantic, history, service } = library();
     if (url.pathname.startsWith('/api/sessiongraph/publishing')) {
       const publishing = publishingClient ??= new PublishingClient();
       const action = url.pathname.slice('/api/sessiongraph/publishing'.length);
@@ -114,11 +118,18 @@ export async function sessionGraphMiddleware(req: IncomingMessage, res: ServerRe
         return json(202, importer.start(value.sources, value.automatic));
       }
     }
-    if (url.pathname === '/api/sessiongraph/index') {
-      if (req.method === 'GET') return json(200, store.checkpoints(url.searchParams.get('after') || ''));
-      if (req.method === 'POST') { const value = await body(req); return value.record && store.saveCheckpoint(value.record, value.epoch) ? json(200, { saved: true }) : json(409, { error: 'Index snapshot is stale.' }); }
-      if (req.method === 'DELETE') { store.clearIndex(); return json(200, { cleared: true }); }
+    if (url.pathname === '/api/sessiongraph/search' && req.method === 'POST') {
+      // A current-view scope lists every visible session ID.
+      const value = await body(req, 8_000_000);
+      if (!value || typeof value !== 'object' || Array.isArray(value) || typeof value.query !== 'string'
+        || value.ids !== undefined && (!Array.isArray(value.ids) || value.ids.some((id: unknown) => typeof id !== 'string'))
+        || value.limit !== undefined && (!Number.isInteger(value.limit) || value.limit < 1 || value.limit > 250)
+        || value.mode !== undefined && !['hybrid', 'keyword'].includes(value.mode)) return json(400, { error: 'Invalid search request.' });
+      return json(200, await service.searchView(value.query, { ids: value.ids, limit: value.limit, mode: value.mode }));
     }
+    if (url.pathname === '/api/sessiongraph/search/status' && req.method === 'GET') { history.start(); return json(200, history.status()); }
+    // Re-derives every session from saved history; imported history and semantic vectors are kept.
+    if (url.pathname === '/api/sessiongraph/search/rebuild' && req.method === 'POST') { store.rebuildDerived(); history.start(); return json(202, history.status()); }
     if (url.pathname === '/api/sessiongraph/semantic') {
       if (req.method === 'GET') return json(200, semantic.status());
       if (req.method === 'POST') {

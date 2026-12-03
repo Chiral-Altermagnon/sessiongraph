@@ -112,5 +112,91 @@
       "p95Ms": 179.352,
       "samplesMs": [70.712, 71.681, 79.215, 179.352, 72.136, 76.377, 66.494]
     }
+  },
+  "libraryStorage": {
+    "measuredAt": "2026-12-02",
+    "baselineRevision": "d0727c4df74abf675b5b8b90016f5b6058ca2a4f",
+    "optimizedSource": "refactor/normalize-sessions working tree (library v11)",
+    "environment": { "node": "v24.22.1", "cpu": "Apple M3 Pro", "platform": "darwin-arm64" },
+    "runs": 7,
+    "unit": "median milliseconds; importWrite is one seeding pass",
+    "note": "Invented sessions with three turns each. upgradeFromV10Ms opens a library written by the baseline checkout; upgradeMismatches compares every visible session with that checkout's own output.",
+    "sessions": {
+      "5000": {
+        "importWrite": { "baselineMs": 4233, "normalizedMs": 3613 },
+        "libraryLoad": { "baselineMs": 15.61, "normalizedMs": 21.44 },
+        "getSession1000": { "baselineMs": 6.94, "normalizedMs": 6.88 },
+        "unchangedSync": { "baselineMs": 105.22, "normalizedMs": 78.88 },
+        "changedUpsert200": { "baselineMs": 24, "normalizedMs": 28.22 },
+        "coldListSessions": { "baselineMs": 21.4, "normalizedMs": 26.03 },
+        "warmStatsBySource": { "baselineMs": 12.43, "normalizedMs": 12.83 },
+        "yearAggregateSQL": { "baselineMs": 7.99, "normalizedMs": 1.48 },
+        "purgePreview": { "baselineMs": 260.7, "normalizedMs": 7.22 },
+        "linkedSessionsSQL": { "baselineMs": 1.97, "normalizedMs": 0.63 },
+        "upgradeFromV10Ms": 89.9,
+        "upgradeMismatches": 0
+      },
+      "20000": {
+        "importWrite": { "baselineMs": 23289, "normalizedMs": 14494 },
+        "libraryLoad": { "baselineMs": 58.96, "normalizedMs": 80.85 },
+        "getSession1000": { "baselineMs": 6.84, "normalizedMs": 6.37 },
+        "unchangedSync": { "baselineMs": 379.11, "normalizedMs": 390 },
+        "changedUpsert200": { "baselineMs": 10.86, "normalizedMs": 18.65 },
+        "coldListSessions": { "baselineMs": 106.66, "normalizedMs": 118.65 },
+        "warmStatsBySource": { "baselineMs": 64.27, "normalizedMs": 72.63 },
+        "yearAggregateSQL": { "baselineMs": 33.81, "normalizedMs": 2.74 },
+        "purgePreview": { "baselineMs": 1171.72, "normalizedMs": 18.98 },
+        "linkedSessionsSQL": { "baselineMs": 8.97, "normalizedMs": 3.27 },
+        "upgradeFromV10Ms": 350.1,
+        "upgradeMismatches": 0
+      }
+    }
+  },
+  "normalizedHistoryV12": {
+    "measuredAt": "2026-12-02",
+    "baseRevision": "d0727c4df74abf675b5b8b90016f5b6058ca2a4f",
+    "source": "refactor/normalize-sessions working tree (library v12)",
+    "environment": { "node": "v24.22.1", "cpu": "Apple M3 Pro", "platform": "darwin-arm64" },
+    "runs": 7,
+    "unit": "milliseconds; warm medians except one-pass importWrite and fullReindex",
+    "note": "Same invented three-turn sessions as libraryStorage. Import writes exclude native-source discovery, snapshot copying and decoding. Full reindex derives saved history in batches of 25, without source reads. All broad queries match every session; selectivePhrase matches one. Database bytes are allocated pages after reindex, without VACUUM.",
+    "sessions": {
+      "5000": {
+        "importWriteMs": 7295,
+        "sessionUpsertMs": 547,
+        "historyWriteAndIndexMs": 6735,
+        "libraryLoadMs": 22.57,
+        "getSession1000Ms": 8.01,
+        "messagePages100Ms": 4.53,
+        "eventPages100Ms": 8.37,
+        "unchangedSyncMs": 84.56,
+        "coldListSessionsMs": 29.32,
+        "warmStatsBySourceMs": 15.97,
+        "yearAggregateSQLMs": 0.83,
+        "derivedAggregatesMs": 2.61,
+        "searchMs": { "refactor module": 124.16, "\"run the tests\"": 83.44, "refactr": 87.52, "\"session 1234\"": 3.85 },
+        "fullReindexMs": 6535.53,
+        "rows": { "messageFacts": 30000, "turns": 15000, "usageRecords": 10500, "indexedMessages": 30000 },
+        "databaseBytes": 92307456
+      },
+      "20000": {
+        "importWriteMs": 38837,
+        "sessionUpsertMs": 3144,
+        "historyWriteAndIndexMs": 35621,
+        "libraryLoadMs": 93.59,
+        "getSession1000Ms": 7.36,
+        "messagePages100Ms": 4.63,
+        "eventPages100Ms": 9.48,
+        "unchangedSyncMs": 345.16,
+        "coldListSessionsMs": 127.12,
+        "warmStatsBySourceMs": 85.95,
+        "yearAggregateSQLMs": 3.75,
+        "derivedAggregatesMs": 14.02,
+        "searchMs": { "refactor module": 729.55, "\"run the tests\"": 391.73, "refactr": 460.92, "\"session 1234\"": 20.77 },
+        "fullReindexMs": 37252.38,
+        "rows": { "messageFacts": 120000, "turns": 60000, "usageRecords": 42000, "indexedMessages": 120000 },
+        "databaseBytes": 363958272
+      }
+    }
   }
 }

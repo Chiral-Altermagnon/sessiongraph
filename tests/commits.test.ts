@@ -109,17 +109,18 @@ test('inherited, untimed, ambiguous call IDs and missing results disclose partia
   try { assert.equal(conflict.commits(candidate().session.id).total, 0); assert.equal(conflict.commits(candidate().session.id).coverage.state, 'partial'); } finally { conflict.close(); }
 });
 
-test('commit replacement rolls back with events, messages, revision and search invalidation', () => {
+test('commit replacement rolls back with events, messages, revision and derived facts', () => {
   const c = candidate(), store = saved(execution(), c);
   try {
     const before = store.commits(c.session.id), events = store.events(c.session.id);
-    store.db.prepare('INSERT INTO search_cache VALUES (?,?,?)').run(c.session.id, '{}', 0);
+    const derived = () => store.db.prepare('SELECT id, status, exit_code FROM tool_calls WHERE session_id=? ORDER BY id').all(c.session.id);
+    const calls = derived(); assert.ok(calls.length > 0);
     store.db.exec("CREATE TRIGGER fail_commit BEFORE INSERT ON session_commits BEGIN SELECT RAISE(ABORT,'fail commit'); END;");
     assert.throws(() => store.replace({ ...c, revision: 'r2' }, execution(undefined, { id: 'changed' }), false), /fail commit/);
     assert.deepEqual(store.commits(c.session.id), before); assert.deepEqual(store.events(c.session.id), events);
-    assert.equal(store.revision(c.session.id), 'r1'); assert.equal(store.db.prepare('SELECT count(*) AS n FROM search_cache').get()!.n, 1);
+    assert.equal(store.revision(c.session.id), 'r1'); assert.deepEqual(derived(), calls, 'derived tool calls roll back too');
     store.failed(c.session.id, 'Unavailable'); assert.deepEqual(store.commits(c.session.id).items, before.items);
-    store.clearIndex(); assert.deepEqual(store.commits(c.session.id).items, before.items);
+    store.rebuildDerived(); store.deriveStale(10); assert.deepEqual(store.commits(c.session.id).items, before.items); assert.deepEqual(derived(), calls);
     store.db.prepare('DELETE FROM sessions WHERE id=?').run(c.session.id); assert.equal(store.db.prepare('SELECT count(*) AS n FROM session_commits').get()!.n, 0);
   } finally { store.close(); }
 });
@@ -136,7 +137,7 @@ test('v4 upgrade is pending, source refresh indexes unchanged revisions, and ext
     const importer = new Importer(store, [adapter]); importer.start(['opencode']); await importer.settled();
     assert.equal(reads, 1); assert.equal(store.commits(c.session.id).total, 1);
     importer.start(); await importer.settled(); assert.equal(reads, 1);
-    store.db.prepare("UPDATE sessions SET metadata=json_set(metadata,'$.commits.version',0)").run();
+    store.db.prepare('UPDATE sessions SET commits_version=0').run();
     importer.start(); await importer.settled(); assert.equal(reads, 2);
     const page = store.commits(c.session.id); store.close(); store = new SessionGraphStore(path); assert.deepEqual(store.commits(c.session.id), page);
   } finally { store.close(); await rm(dir, { recursive: true }); }

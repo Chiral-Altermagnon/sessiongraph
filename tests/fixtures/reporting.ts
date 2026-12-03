@@ -19,7 +19,7 @@ export function reportingFixture(root: string) {
   function add(source: string, name: string, path: string, day: number, messages: number[], extra: Partial<Session> = {}) {
     const session = { ...blankSession(source, name, path), title: name, created: time(day), updated: time(31), ...extra };
     const p = project(source, path);
-    store.db.prepare('INSERT OR IGNORE INTO projects VALUES (?,?,?)').run(p.id, source, JSON.stringify(p));
+    store.saveProjects([p], source);
     const c = { session, revision: '1', locator: {} };
     store.upsert(c);
     store.replace(c, messages.map((d, i) => ({ ...blankMessage(String(i), time(d), 'user'), fragments: [{ kind: 'You' as const, time: time(d), text: 'Review the draft.' }] })), false);

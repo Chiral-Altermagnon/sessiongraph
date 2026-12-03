@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { addText, blankMessage } from './common';
 import { eventFor, eventText } from '../events';
 import { jsonLines, localFileAdapter, object, text, time } from './local-files';
+import { recordedAttachments } from './attachments';
+import { messageMetadata, messageUsage } from '../usage';
 
 export const copilotAdapter = localFileAdapter({
   id: 'copilot', name: 'GitHub Copilot CLI', description: 'Local session event logs · conversations and completed file edits',
@@ -18,6 +20,10 @@ export const copilotAdapter = localFileAdapter({
     const messages = rows.filter(r => !r.ephemeral && !['assistant.message_delta', 'assistant.reasoning_delta'].includes(r.type)).map((raw, index) => {
       const data = object(raw.data), kind = text(raw.type), human = kind === 'user.message' && !data.isAutopilotContinuation && !data.source;
       const message = blankMessage(text(raw.id) || `record:${index}`, time(raw.timestamp), human ? 'user' : kind === 'assistant.message' ? 'assistant' : kind.startsWith('tool.') ? 'tool' : 'system');
+      message.turnID = text(data.turnId) || undefined;
+      message.metadata = messageMetadata(data);
+      if (kind === 'assistant.message') message.usage = messageUsage(data);
+      message.attachments = recordedAttachments(data.attachments);
       if (['user.message', 'assistant.message'].includes(kind)) {
         const content = text(data.content);
         message.events = [eventFor(message, 'message', human || kind === 'assistant.message' ? 'message' : 'event', human ? 'User message' : kind === 'assistant.message' ? 'Assistant message' : 'Injected message', content, { nativeID: text(data.messageId) || undefined, nativeType: kind })];

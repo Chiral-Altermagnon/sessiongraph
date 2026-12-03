@@ -82,7 +82,9 @@ test('paged staging retains more than 75,000 messages, stays invisible until com
     assert.equal(importer.status.failed, 1);
     assert.equal(reader.db.prepare('SELECT count(*) AS n FROM messages').get()!.n, 75_001);
     assert.equal(reader.revision(candidate.session.id), 'v1');
-    assert.equal(store.db.prepare("SELECT count(*) AS n FROM sqlite_temp_master WHERE name='staged_messages'").get()!.n, 0);
+    // Staging is emptied rather than dropped so prepared statements survive between sessions.
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM temp.staged_messages').get()!.n, 0);
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM temp.staged_variants').get()!.n, 0);
   } finally { reader.close(); store.close(); await rm(directory, { recursive: true }); }
 });
 

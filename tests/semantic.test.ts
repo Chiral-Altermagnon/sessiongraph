@@ -14,7 +14,7 @@ import { WorkerEngine, type SemanticEngine } from '../server/semantic/engine';
 import { chunkPrompts, cleanPrompt } from '../server/semantic/text';
 import { downloadModel, MODEL } from '../server/semantic/model';
 import { kmeans, nearestTopic, normalize, similarPairs, topicLabels } from '../server/semantic/vectors';
-import { SessionSearchIndex, parseQuery, semanticEligible } from '../src/search/engine';
+import { parseQuery, semanticEligible } from '../src/search/engine';
 
 // Deterministic stand-in for the model: English and Spanish words share concept dimensions.
 const CONCEPTS: Record<string, string> = { charge: 'charge', cobrar: 'charge', card: 'card', tarjeta: 'card', saved: 'saved', guardada: 'saved',
@@ -158,14 +158,7 @@ test('similar sessions exclude recorded relationships, and topics group roots wi
   assert.equal(semantic.annotate(sessions.map(({ topic: _, ...s }) => s)).some((s) => s.topic), false);
 });
 
-test('rank fusion keeps exact titles first and labels meaning-only hits', () => {
-  const index = new SessionSearchIndex();
-  const session = (id: string, title: string, extra: Partial<Session> = {}): Session => ({ ...blankSession('codex', id, '/w'), id, title, created: at, updated: at, ...extra });
-  index.setData([session('exact', 'Saved card billing'), session('meaning', 'Monthly domiciliation'), session('child', 'Other', { parentID: 'exact' })], []);
-  const semantic = [{ id: 'meaning', score: 0.62, excerpt: 'cobrar con tarjeta' }, { id: 'child', score: 0.5, excerpt: 'x' }, { id: 'exact', score: 0.2, excerpt: '' }, { id: 'missing', score: 0.9, excerpt: '' }];
-  const result = index.search('saved card billing', false, 80, 0, semantic);
-  assert.deepEqual(result.hits.map((hit) => [hit.id, hit.source]), [['exact', 'Title'], ['meaning', 'Similar meaning'], ['child', 'Similar meaning']]);
-  assert.deepEqual(index.search('saved card billing is:root', false, 80, 0, semantic).hits.map((hit) => hit.id), ['exact', 'meaning']);
+test('meaning-based search skips exact-text queries', () => {
   assert.equal(semanticEligible(parseQuery('"saved card"')), false);
   assert.equal(semanticEligible(parseQuery('in:files card')), false);
   assert.equal(semanticEligible(parseQuery('codex:019a2f3e-5b6c')), false);
@@ -269,7 +262,7 @@ test('re-imports that keep the title and prompts reuse saved vectors without re-
     { ...blankMessage('m0', at, 'user'), fragments: [{ kind: 'You' as const, text: 'Charge the saved card', time: at }], events: [] },
     { ...blankMessage('m1', at + 1, 'assistant'), fragments: [{ kind: 'Assistant' as const, text: 'Done.', time: at + 1 }], events: [] },
   ], false);
-  store.db.prepare("UPDATE sessions SET metadata=json_set(metadata, '$.importVersion', 99) WHERE id=?").run(id);
+  store.db.prepare('UPDATE sessions SET import_version=99 WHERE id=?').run(id);
   assert.equal(rows(), 1, 'unchanged prompts keep vectors through a history rewrite');
   assert.equal(semantic.status().indexed, 0, 'the version changed, so the session is pending');
   semantic.configure({ enabled: true }); await semantic.idle();

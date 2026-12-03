@@ -56,8 +56,8 @@ export class SemanticService {
    * claimed provider session stays out even before its thread finishes importing.
    */
   private sessions() {
-    const claimed = new Set(this.store.db.prepare(`SELECT DISTINCT j.value AS id FROM sessions s, json_each(s.metadata, '$.linkedSessionIDs') j
-      WHERE s.source='t3-code' AND json_valid(s.metadata)`).all().map((row) => String(row.id)));
+    const claimed = new Set(this.store.db.prepare(`SELECT DISTINCT l.linked_session_id AS id FROM linked_sessions l
+      JOIN sessions s ON s.id=l.session_id WHERE s.source='t3-code'`).all().map((row) => String(row.id)));
     return this.store.library([], false).sessions.filter((s) => !claimed.has(s.id) && (!s.parentID || Boolean(s.forkID)));
   }
   /** Drop vectors, topics and links of sessions that are no longer indexed. History is untouched. */

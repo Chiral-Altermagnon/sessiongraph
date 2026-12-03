@@ -1,6 +1,6 @@
 import { icon, type IconName } from '@sessiongraph/core/icons';
 import { semanticApi, semanticProgress } from './semantic';
-import type { SemanticStatus } from './search/types';
+import type { IndexStatus, SemanticStatus } from './search/types';
 import { graphButton, graphHelp, sessionInfo, shortcutHints, soundButton } from '@sessiongraph/core/graph-ui';
 import type { TimelineScene } from '@sessiongraph/core/scene';
 import { directoryLabel, makeGraph, sessionEnd } from '@sessiongraph/core/layout';
@@ -120,6 +120,7 @@ $('#app').innerHTML = `
   <aside class="sidebar floating-panel glass" id="explorer" aria-label="Sessions">
       <div class="panel-heading"><h2 class="panel-title">Sessions <span class="small-badge" id="list-count">—</span></h2><button class="icon-button" id="refresh" aria-label="Refresh sessions" title="Refresh sessions">${icon('refresh-cw')}</button><button class="icon-button" id="close-explorer" aria-label="Close sessions">${icon('x')}</button></div>
       <button class="search-box search-trigger" id="search" aria-label="Search all sessions">${icon('search')}<span>Search everything…</span><kbd>/</kbd></button>
+      <button class="library-index-progress" id="library-index-progress" hidden><span role="status"></span><progress aria-label="Saved history indexed"></progress></button>
       <div class="filters">
         <div class="filter-row"><div class="select-wrap"><select id="source" data-source-icons="/sources" aria-label="Session source"><option value="">All sources</option></select>${icon('chevron-down')}</div><button class="icon-button" id="manage-sources" aria-label="Manage sources" title="Import sources">${icon('sliders-horizontal')}</button></div>
         <div class="select-wrap">${icon('folder')}<select id="project" aria-label="Project"><option value="">All projects</option></select>${icon('chevron-down')}</div>
@@ -142,6 +143,19 @@ $('#app').innerHTML = `
   ${shortcutHints(['search', 'fit', 'panels', 'clear'], 'shortcut-hints')}
 `;
 refreshIcons();
+const libraryOpening = document.createElement('dialog');
+libraryOpening.className = 'welcome-screen library-opening';
+libraryOpening.setAttribute('aria-labelledby', 'library-opening-title');
+libraryOpening.innerHTML = `<div class="welcome-content" role="status">
+  <img src="/brand/mark.svg" width="64" height="64" alt="">
+  <h2 id="library-opening-title">Opening your library…</h2>
+  <p>Applying any library upgrades and loading your sessions.</p>
+  <progress aria-label="Opening library"></progress>
+</div>`;
+libraryOpening.addEventListener('cancel', event => event.preventDefault());
+libraryOpening.addEventListener('keydown', event => event.stopPropagation());
+document.body.append(libraryOpening);
+libraryOpening.showModal();
 const welcome = document.createElement('dialog');
 welcome.className = 'welcome-screen';
 welcome.setAttribute('aria-labelledby', 'welcome-title');
@@ -260,7 +274,15 @@ document.addEventListener('sessiongraph-import-status', (event) => {
   $('#refresh').classList.toggle('spinning', status.running);
   $('.connection').title = status.running ? `Importing ${sourceName(status.source)} · ${status.imported} sessions saved` : status.failed ? status.errors[0] || 'Import failed.' : 'Local library · SQLite';
 }, { signal: autoImportEvents.signal });
-const sessionSearch = createSessionSearch(selectSession, modalVisibility, (session) => void launcher.open(session));
+const sessionSearch = createSessionSearch(selectSession, modalVisibility, (session) => void launcher.open(session), renderLibraryIndexProgress);
+$('#library-index-progress').addEventListener('click', () => sessionSearch.open());
+function renderLibraryIndexProgress(status: IndexStatus) {
+  const button = $('#library-index-progress'), bar = button.querySelector('progress')!;
+  button.hidden = !status.error && status.indexed >= status.total;
+  button.querySelector('span')!.textContent = status.error ? 'History indexing paused' : `Indexing history · ${count(status.indexed)} / ${count(status.total)}`;
+  button.title = status.error || 'You can browse your sessions while saved history is indexed. Open search to see coverage.';
+  bar.max = Math.max(1, status.total); bar.value = status.indexed; bar.hidden = Boolean(status.error);
+}
 $('#search').addEventListener('click', sessionSearch.open);
 
 type PanelID = 'explorer' | 'timeline' | 'inspector';
@@ -393,12 +415,14 @@ async function pollSemantic() {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) void pollSemantic(); });
 void pollSemantic();
 async function load(background = false) {
+  if (!data && !libraryOpening.open) libraryOpening.showModal();
   const refresh = $<HTMLButtonElement>('#refresh');
   refresh.disabled = true;
   refresh.classList.add('spinning');
   try {
     const preferenceRevision = settingsSaver?.revision;
     const next = await fetchJSON<SessionGraphData>('/api/sessiongraph', undefined, 'Could not load the library.');
+    libraryOpening.close();
     const previous = data, previousSelected = selectedID ? sessionsByID.get(selectedID) : undefined;
     const preserve = Boolean(previous && graph.nodes.length);
     data = next;
@@ -468,6 +492,7 @@ async function load(background = false) {
     if (!data) { $('#session-list').innerHTML = '<p class="empty-list">Your sessions will appear here once connected.</p>'; $('#list-count').textContent = 'Offline'; }
     refreshIcons();
   } finally {
+    libraryOpening.close();
     refresh.disabled = false;
     refresh.classList.remove('spinning');
   }

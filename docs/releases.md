@@ -6,7 +6,7 @@ build matrix, bundled runtimes, signing, assets, and npm publication.
 
 Release outputs include native installers, signed desktop updates, the public
 `sessiongraph` launcher and `sessiongraph-app-*` npm packages, and checksums.
-The launcher requires Node.js 22.15.0+; native installers bundle their runtime.
+The launcher requires Node.js 24+; native installers bundle their runtime.
 See [CLI installation](cli.md#install) for desktop command/PATH setup.
 
 ## Versions and retries
@@ -24,7 +24,8 @@ See [CLI installation](cli.md#install) for desktop command/PATH setup.
 
 Updates must be signed for the exact release version and installed package format.
 The app downloads and verifies updates automatically; **Update** installs and
-restarts only after a user click. Downloads and failed installs/restarts can be retried.
+restarts only after a user click. `ssg update` also explicitly installs a signed
+desktop update and refreshes its bundled CLI. Downloads and failed installs/restarts can be retried.
 
 Updater configuration lives in [tauri.release.conf.json](../src-tauri/tauri.release.conf.json)
 and the [release scripts](../scripts/). Check these and the workflow before changing
