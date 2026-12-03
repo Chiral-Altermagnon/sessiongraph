@@ -8,7 +8,7 @@ import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { connectionPositions, hash, headPosition, orbPosition, progressX, timeX } from './layout';
 import { monthTicks } from './month-ticks';
 import { cometTrails } from './comet-trails';
-import { ForkLinks, forkCurve } from './fork-links';
+import { ForkLinks, branchPath } from './fork-links';
 import { Constellations, type SimilarityLink } from './constellations';
 
 /** Similarity links shown on an idle graph in the default Highlights mode. */
@@ -550,16 +550,12 @@ export class TimelineScene {
     group.add(lines);
   }
 
-  private branchCurve(from: GraphNode, to: GraphNode, kind: Graph['edges'][number]['kind']) {
+  /** Leaves the parent's trail at the recorded attachment point and hands off to the child's own trail. */
+  private branchPath(from: GraphNode, to: GraphNode, kind: Graph['edges'][number]['kind']) {
     const [a, b] = connectionPositions(from, to);
-    const start = spiralPosition(from, a[0]), end = spiralPosition(to, b[0]);
-    if (kind === 'child') {
-      const origin = new THREE.Vector3(...start), target = new THREE.Vector3(...end);
-      // Collinear controls keep subagent links straight while sharing the same
-      // animated, glowing ribbon as forks and retaining exact attachment points.
-      return new THREE.CubicBezierCurve3(origin, origin.clone().lerp(target, 1 / 3), origin.clone().lerp(target, 2 / 3), target);
-    }
-    return forkCurve(new THREE.Vector3(...start), new THREE.Vector3(...end));
+    const start = new THREE.Vector3(...spiralPosition(from, a[0])), end = new THREE.Vector3(...spiralPosition(to, b[0]));
+    // Subagent links leave straight; forks peel forward out of the parent.
+    return branchPath(start, end, (x) => new THREE.Vector3(...spiralPosition(to, x)), to.position[0], kind === 'fork');
   }
 
   private addForks(edges: Graph['edges'], group: THREE.Group, depths?: number[]) {
@@ -567,8 +563,8 @@ export class TimelineScene {
     const selected = group === this.selectionGroup;
     const links = new ForkLinks(edges.map((edge, index) => {
       const from = this.nodeByID.get(edge.from)!, to = this.nodeByID.get(edge.to)!;
-      return { curve: this.branchCurve(from, to, edge.kind), child: this.nodeIndices.get(edge.to)!, delay: (depths?.[index] || 0) * .12, color: new THREE.Color(edge.kind === 'fork' ? '#edbc8d' : '#bda6ef'), from: nodeColor(from), to: nodeColor(to) };
-    }), { uPixelScale: this.cometUniforms.uPixelScale, uPixelRatio: this.markerUniforms.uPixelRatio, uContextFocus: selected ? { value: 0 } : this.focusUniforms.uFocus }, selected);
+      return { path: this.branchPath(from, to, edge.kind), child: this.nodeIndices.get(edge.to)!, delay: (depths?.[index] || 0) * .12, color: new THREE.Color(edge.kind === 'fork' ? '#edbc8d' : '#bda6ef'), from: nodeColor(from), to: nodeColor(to) };
+    }), { uPixelScale: this.cometUniforms.uPixelScale, uPixelRatio: this.markerUniforms.uPixelRatio, uHeadX: this.cometUniforms.uHeadX, uContextFocus: selected ? { value: 0 } : this.focusUniforms.uFocus }, selected);
     links.group.visible = this.preferences.relationships;
     links.update(this.nodeReveal, selected && this.motion ? 0 : Infinity); group.add(links.group); return links;
   }
