@@ -1160,11 +1160,12 @@ export class TimelineScene {
     const ratio = Math.min(desired, Math.sqrt(budget / (width * height)), this.renderer.capabilities.maxTextureSize / Math.max(width, height));
     if (this.renderer.getPixelRatio() !== ratio) { this.renderer.setPixelRatio(ratio); this.composer.setPixelRatio(ratio); }
     this.camera.aspect = width / height;
-    if (this.options.boundedCamera) this.reset();
+    if (this.options.boundedCamera && !this.playing && !this.manualFraming) this.reset();
     if (this.playing && this.motion) this.framePlayback();
     else if (this.camera.view?.enabled) this.frameFocus();
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(width, height);
+    // The embedded canvas follows its CSS box immediately during a live resize.
+    this.renderer.setSize(width, height, !this.options.boundedCamera);
     this.composer.setSize(width, height);
     // Bloom is low frequency. Its blur pyramid does not need full retina resolution.
     const bloomRatio = Math.min(ratio, quality === 'high' ? 1.5 : 1);

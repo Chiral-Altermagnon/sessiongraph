@@ -92,16 +92,17 @@ h1 > span { color: var(--mint); }
 /* Fade the scene and its labels together; session details sit above the mask. */
 #landing-graph .public-canvas {
   --edge-fade: linear-gradient(to bottom, transparent, black 12%, black 95%, transparent);
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   mask-image: var(--edge-fade);
 }
 @media (min-width: 721px) {
   /* Extend the graph from the content grid to the right edge of the page. */
   .landing-page { container-type: inline-size; }
   .hero { margin-right: calc(50% - 50cqw); }
-  .hero-copy { position: relative; z-index: 1; inset-block-start: clamp(-44px, -4vh, -24px); }
+  .hero-copy { position: relative; z-index: 1; padding-bottom: clamp(48px, 8vh, 88px); }
   .hero-graph { --graph-overlap: clamp(80px, 12vw, 220px); margin-left: calc(-1 * var(--graph-overlap)); }
-  /* Leave space for the nav and gesture hint when desktop zoom reduces the viewport. */
-  #landing-graph { height: clamp(390px, min(58vw, 100svh - 120px), 940px); }
+  /* Keep the hero in the upper part of short or zoomed desktop windows. */
+  #landing-graph { height: clamp(320px, min(58vw, 82svh - 74px), 800px); }
   #landing-graph .public-canvas {
     mask-image: linear-gradient(to right, transparent, rgb(0 0 0 / .12) var(--graph-overlap), black calc(var(--graph-overlap) + 9vw)), var(--edge-fade);
     mask-composite: intersect;
