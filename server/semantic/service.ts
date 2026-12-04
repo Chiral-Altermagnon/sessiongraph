@@ -237,8 +237,8 @@ export class SemanticService {
   }
 
   private entries() {
-    const fingerprint = this.store.db.prepare('SELECT COUNT(*) AS n, TOTAL(rowid) AS r, MAX(rowid) AS m FROM semantic_sessions WHERE model=?').get(MODEL_KEY)!;
-    const key = `${fingerprint.n}:${fingerprint.r}:${fingerprint.m}`;
+    // Row counts and rowids can stay identical when a writer replaces vectors in place.
+    const key = JSON.stringify([this.store.db.prepare('PRAGMA data_version').get(), this.store.db.prepare('SELECT total_changes()').get()]);
     if (this.cache?.key === key) return this.cache.entries;
     const entries = new Map<string, Entry>();
     for (const row of this.store.db.prepare(`SELECT c.session_id AS id, c.text, c.vector FROM semantic_chunks c
@@ -255,23 +255,29 @@ export class SemanticService {
   /** Load the model before the first query; WASM also compiles kernels on its first few runs. */
   warm() {
     if (!this.ready() || this.warming) return;
-    this.entries();
-    // WASM compiles kernels per input length on first use, so warm a few typical query lengths.
-    const queries = ['warm up', 'payment links for enrollment', 'cómo cobrar automáticamente a clientes con tarjeta guardada en el portal', 'find the past session where we updated monthly tuition charges for a customer and fixed a database collation error in the migration script'];
-    this.warming = queries.reduce((chain, query) => chain.then(() => this.queryEngineFor().embed([queryText(query)]).then(() => {})), Promise.resolve())
-      .then(() => this.search('warm up the semantic search index')).then(() => {}, () => {}).finally(() => { this.warming = undefined; });
+    // Only warm the model worker; walking saved vectors and running synthetic keyword
+    // queries synchronously here blocks unrelated MCP reads after the handshake.
+    this.warming = this.queryEngineFor().embed([queryText('warm up')]).then(() => {}, () => {}).finally(() => { this.warming = undefined; });
   }
   private warming?: Promise<void>;
   /** Rank sessions by their closest prompt chunk. Unfiltered; callers apply filters and scope. */
-  async search(text: string, limit = 200): Promise<SemanticHit[]> {
+  async queryVector(text: string) {
     const query = text.replace(/\s+/g, ' ').trim().slice(0, 300);
-    if (!query || !this.ready()) return [];
+    if (!query || !this.ready()) return undefined;
     let vector = this.queries.get(query);
     if (!vector) {
       [vector] = await this.queryEngineFor().embed([queryText(query)]);
       if (this.queries.size >= 32) this.queries.delete(this.queries.keys().next().value!);
       this.queries.set(query, vector);
     }
+    return vector;
+  }
+  async search(text: string, limit = 200): Promise<SemanticHit[]> {
+    const vector = await this.queryVector(text);
+    return vector && this.ready() ? this.rankQuery(vector, limit) : [];
+  }
+  /** Score against the vectors in the caller’s current read snapshot. */
+  rankQuery(vector: Float32Array, limit = 200): SemanticHit[] {
     const hits: SemanticHit[] = [];
     for (const [id, entry] of this.entries()) {
       let score = -1, best = 0;

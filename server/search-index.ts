@@ -2,7 +2,20 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Project, Session } from '@sessiongraph/core/types';
 import type { Fragment, SearchHit, SemanticHit } from '../src/search/types';
 import type { ImportedMessage } from './adapters/types';
-import { FUSION, SEMANTIC_MIN_SCORE, SEMANTIC_RESULTS, excerpt, matchesFilters, normalize, parseQuery, phrase, semanticEligible, semanticWeight, words, type Plan } from '../src/search/engine';
+import {
+  FUSION,
+  SEMANTIC_MIN_SCORE,
+  SEMANTIC_RESULTS,
+  excerpt,
+  matchesFilters,
+  normalize,
+  parseQuery,
+  phrase,
+  semanticEligible,
+  semanticWeight,
+  words,
+  type Plan,
+} from '../src/search/engine';
 import { statement } from './session-rows';
 
 /**
@@ -11,8 +24,19 @@ import { statement } from './session-rows';
  * directory, model, ID, prompts, replies, tools, or files), as a word prefix.
  */
 type Field = 'title' | 'sessionID' | 'project' | 'directory' | 'model' | 'files' | 'body' | 'tools';
-interface Match { score: number; fields: Set<Field> }
-interface Meta { title: string[]; sessionID: string[]; project: string[]; directory: string[]; model: string[]; projectName: string; phrases: Record<string, string> }
+interface Match {
+  score: number;
+  fields: Set<Field>;
+}
+interface Meta {
+  title: string[];
+  sessionID: string[];
+  project: string[];
+  directory: string[];
+  model: string[];
+  projectName: string;
+  phrases: Record<string, string>;
+}
 const META_BOOST: Partial<Record<Field, number>> = { title: 12, sessionID: 12, project: 3, directory: 3, model: 2 };
 const META_FIELDS: Field[] = ['title', 'sessionID', 'project', 'directory', 'model'];
 // FTS columns: prompts, replies, tools, files. Weights mirror the former field boosts.
@@ -22,8 +46,21 @@ const metaCache = new WeakMap<Session, Meta>();
 function meta(session: Session, project: string): Meta {
   const cached = metaCache.get(session);
   if (cached?.projectName === project) return cached;
-  const value = { title: words(session.title), sessionID: words(session.id), project: words(project), directory: words(session.directory), model: words(session.model),
-    projectName: project, phrases: { title: phrase(session.title), sessionID: phrase(session.id), project: phrase(project), directory: phrase(session.directory), model: phrase(session.model) } };
+  const value = {
+    title: words(session.title),
+    sessionID: words(session.id),
+    project: words(project),
+    directory: words(session.directory),
+    model: words(session.model),
+    projectName: project,
+    phrases: {
+      title: phrase(session.title),
+      sessionID: phrase(session.id),
+      project: phrase(project),
+      directory: phrase(session.directory),
+      model: phrase(session.model),
+    },
+  };
   metaCache.set(session, value);
   return value;
 }
@@ -35,7 +72,8 @@ function distance(a: string, b: string, max: number) {
   let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {
     const row = [i];
-    for (let j = 1; j <= b.length; j++) row[j] = Math.min(previous[j] + 1, row[j - 1] + 1, previous[j - 1] + Number(a[i - 1] !== b[j - 1]));
+    for (let j = 1; j <= b.length; j++)
+      row[j] = Math.min(previous[j] + 1, row[j - 1] + 1, previous[j - 1] + Number(a[i - 1] !== b[j - 1]));
     if (Math.min(...row) > max) return max + 1;
     previous = row;
   }
@@ -43,24 +81,98 @@ function distance(a: string, b: string, max: number) {
 }
 /** Indexed words within one or two edits, sharing the first two letters (typo tolerance like the former index). */
 function similarTerms(db: DatabaseSync, value: string) {
-  const max = value.length > 7 ? 2 : 1, prefix = value.slice(0, 2);
-  return statement(db, 'SELECT term, doc FROM search_terms WHERE term >= ? AND term < ? AND length(term) BETWEEN ? AND ?')
+  const max = value.length > 7 ? 2 : 1,
+    prefix = value.slice(0, 2);
+  return statement(
+    db,
+    'SELECT term, doc FROM search_terms WHERE term >= ? AND term < ? AND length(term) BETWEEN ? AND ?'
+  )
     .all(prefix, `${prefix}￿`, value.length - max, value.length + max)
-    .filter((row) => distance(value, String(row.term), max) <= max)
-    .sort((a, b) => Number(b.doc) - Number(a.doc)).slice(0, 12).map((row) => String(row.term));
+    .filter(row => distance(value, String(row.term), max) <= max)
+    .sort((a, b) => Number(b.doc) - Number(a.doc))
+    .slice(0, 12)
+    .map(row => String(row.term));
+}
+
+/**
+ * Message rowid ranges by session. A session's messages are replaced together, so they hold
+ * one contiguous rowid range; finding a match's session by range avoids reading its message
+ * row, which is large and costs a random disk read. Gaps contain no indexed message;
+ * overlapping bounds require an exact lookup instead.
+ */
+interface Ranges {
+  starts: Float64Array;
+  ends: Float64Array;
+  ids: string[];
+}
+const rangeCache = new WeakMap<DatabaseSync, { generation: string; ranges: Ranges | null }>();
+function messageRanges(db: DatabaseSync): Ranges | null {
+  // Changes whenever this or another connection commits.
+  const generation = JSON.stringify([
+    statement(db, 'PRAGMA data_version').get(),
+    statement(db, 'SELECT total_changes() AS n').get(),
+  ]);
+  const cached = rangeCache.get(db);
+  if (cached?.generation === generation) return cached.ranges;
+  const rows = statement(
+    db,
+    `SELECT id, (SELECT min(rowid) FROM messages WHERE session_id=s.id) AS lo,
+      (SELECT max(rowid) FROM messages WHERE session_id=s.id) AS hi FROM sessions s`
+  )
+    .all()
+    .filter(row => row.lo !== null)
+    .map(row => ({ id: String(row.id), lo: Number(row.lo), hi: Number(row.hi) }))
+    .sort((a, b) => a.lo - b.lo);
+  const disjoint = rows.every((row, i) => i === 0 || row.lo > rows[i - 1].hi);
+  const ranges = disjoint
+    ? {
+        starts: Float64Array.from(rows, row => row.lo),
+        ends: Float64Array.from(rows, row => row.hi),
+        ids: rows.map(row => row.id),
+      }
+    : null;
+  rangeCache.set(db, { generation, ranges });
+  return ranges;
+}
+function sessionOf(ranges: Ranges, rowid: number) {
+  let low = 0,
+    high = ranges.starts.length - 1;
+  while (low < high) {
+    const mid = (low + high + 1) >> 1;
+    if (ranges.starts[mid] <= rowid) low = mid;
+    else high = mid - 1;
+  }
+  return ranges.starts[low] <= rowid && rowid <= ranges.ends[low] ? ranges.ids[low] : undefined;
 }
 
 /** Per-session body matches for an FTS expression, with which column groups matched. */
-function bodyMatches(db: DatabaseSync, accepted: Set<string>, expression: string, groups: string[]) {
-  const matches = new Map<string, Match>();
-  const filter = groups.length === 3 ? '' : `{${groups.map((group) => BODY_COLUMNS[group].slice(1, -1)).join(' ')}}: `;
-  const rows = statement(db, `SELECT m.session_id, bm25(search_sessions, 1.0, 1.0, 0.6, 5.0) AS score, bm25(search_sessions, 1, 1, 0, 0) AS body,
-    bm25(search_sessions, 0, 0, 1, 0) AS tools, bm25(search_sessions, 0, 0, 0, 1) AS files
-    FROM search_sessions JOIN messages m ON m.rowid=search_sessions.rowid WHERE search_sessions MATCH ?`).iterate(`${filter}(${expression})`);
+function bodyMatches(db: DatabaseSync, remaining: Set<string>, expression: string, groups: string[]) {
+  const matches = new Map<string, Match>(),
+    ranges = messageRanges(db);
+  const columns = groups.length === 3 ? '' : `{${groups.map(group => BODY_COLUMNS[group].slice(1, -1)).join(' ')}}: `;
+  const match = `${columns}(${expression})`;
+  const scores = `bm25(search_sessions, 1.0, 1.0, 0.6, 5.0) AS score, bm25(search_sessions, 1, 1, 0, 0) AS body,
+    bm25(search_sessions, 0, 0, 1, 0) AS tools, bm25(search_sessions, 0, 0, 0, 1) AS files`;
+  // For a narrow intersection, skip BM25 before fetching document lengths. Unary + keeps
+  // FTS as the outer scan: probing MATCH separately per rowid reinitializes BM25.
+  const narrow = ranges && remaining.size < ranges.ids.length / 8;
+  const rows = narrow
+    ? statement(
+        db,
+        `SELECT rowid, ${scores} FROM search_sessions WHERE search_sessions MATCH ?
+      AND +rowid IN (SELECT rowid FROM messages WHERE session_id IN (SELECT value FROM json_each(?)))`
+      ).iterate(match, JSON.stringify([...remaining]))
+    : ranges
+      ? statement(db, `SELECT rowid, ${scores} FROM search_sessions WHERE search_sessions MATCH ?`).iterate(match)
+      : statement(
+          db,
+          `SELECT m.session_id, ${scores} FROM search_sessions JOIN messages m ON m.rowid=search_sessions.rowid WHERE search_sessions MATCH ?`
+        ).iterate(match);
   for (const row of rows) {
-    const id = String(row.session_id);
-    if (!accepted.has(id)) continue;
-    const previous = matches.get(id), fields = previous?.fields ?? new Set<Field>();
+    const id = ranges ? sessionOf(ranges, Number(row.rowid)) : String(row.session_id);
+    if (id === undefined || !remaining.has(id)) continue;
+    const previous = matches.get(id),
+      fields = previous?.fields ?? new Set<Field>();
     if (Number(row.body) !== 0 && groups.includes('body')) fields.add('body');
     if (Number(row.tools) !== 0 && groups.includes('tools')) fields.add('tools');
     if (Number(row.files) !== 0 && groups.includes('files')) fields.add('files');
@@ -75,17 +187,27 @@ function bestFragment(db: DatabaseSync, id: string, terms: string[], plan: Plan)
   if (!terms.length) return undefined;
   const range = statement(db, 'SELECT min(rowid) AS lo, max(rowid) AS hi FROM messages WHERE session_id=?').get(id);
   if (!range || range.lo === null) return undefined;
-  const allowed = (fragment: Fragment) => !plan.fields || plan.fields.includes(fragment.kind === 'File' ? 'files' : fragment.kind === 'Tool' ? 'tools' : 'body');
-  let best: Fragment | undefined, bestCount = 0;
+  const allowed = (fragment: Fragment) =>
+    !plan.fields ||
+    plan.fields.includes(fragment.kind === 'File' ? 'files' : fragment.kind === 'Tool' ? 'tools' : 'body');
+  let best: Fragment | undefined,
+    bestCount = 0;
   for (const expression of [terms.map(term).join(' AND '), terms.map(term).join(' OR ')]) {
-    const rows = statement(db, `SELECT m.data FROM search_messages f JOIN messages m ON m.rowid = f.rowid
-      WHERE search_messages MATCH ? AND f.rowid BETWEEN ? AND ? AND m.session_id = ? ORDER BY f.rowid DESC LIMIT 4`).all(expression, range.lo, range.hi, id);
+    const rows = statement(
+      db,
+      `SELECT m.data FROM search_messages f CROSS JOIN messages m ON m.rowid = f.rowid
+      WHERE search_messages MATCH ? AND f.rowid BETWEEN ? AND ? AND m.session_id = ? ORDER BY f.rowid DESC LIMIT 4`
+    ).iterate(expression, range.lo, range.hi, id);
     for (const row of rows) {
       const message = JSON.parse(String(row.data)) as ImportedMessage;
       for (const fragment of message.fragments) {
         if (!allowed(fragment)) continue;
-        const text = normalize(fragment.text), count = terms.reduce((n, value) => n + Number(text.includes(value)), 0);
-        if (count > bestCount) { best = fragment; bestCount = count; }
+        const text = normalize(fragment.text),
+          count = terms.reduce((n, value) => n + Number(text.includes(value)), 0);
+        if (count > bestCount) {
+          best = fragment;
+          bestCount = count;
+        }
         if (count === terms.length) return best;
       }
     }
@@ -94,84 +216,198 @@ function bestFragment(db: DatabaseSync, id: string, terms: string[], plan: Plan)
   return best;
 }
 
-export interface SearchRequest { query: string; sessions: Session[]; projects: Project[]; limit: number; offset?: number; semantic?: SemanticHit[] }
-export function searchLibrary(db: DatabaseSync, request: SearchRequest): { hits: SearchHit[]; total: number; error?: string } {
+export interface SearchRequest {
+  query: string;
+  sessions: Session[];
+  projects: Project[];
+  limit: number;
+  offset?: number;
+  semantic?: SemanticHit[];
+}
+export function searchLibrary(
+  db: DatabaseSync,
+  request: SearchRequest
+): { hits: SearchHit[]; total: number; error?: string } {
   const plan = parseQuery(request.query);
   if (plan.error) return { hits: [], total: 0, error: plan.error };
-  const names = new Map(request.projects.map((p) => [p.id, p.name])), offset = request.offset ?? 0, limit = Math.min(250, Math.max(1, request.limit));
-  const accepted = request.sessions.filter((session) => matchesFilters(session, names.get(session.projectID) || '', plan));
+  const names = new Map(request.projects.map(p => [p.id, p.name])),
+    offset = request.offset ?? 0,
+    limit = Math.min(250, Math.max(1, request.limit));
+  const accepted = request.sessions.filter(session =>
+    matchesFilters(session, names.get(session.projectID) || '', plan)
+  );
+  if (!accepted.length) return { hits: [], total: 0 };
   const page = <T>(items: T[]) => items.slice(offset, offset + limit);
   if (!plan.terms.length && !plan.phrases.length) {
     const recent = accepted.toSorted((a, b) => b.updated - a.updated || a.id.localeCompare(b.id));
-    return { hits: page(recent).map((session) => ({ id: session.id, score: 0, source: 'Recent', excerpt: '', terms: [] })), total: recent.length };
+    return {
+      hits: page(recent).map(session => ({ id: session.id, score: 0, source: 'Recent', excerpt: '', terms: [] })),
+      total: recent.length,
+    };
   }
-  const groups = plan.fields ? plan.fields.filter((field) => field in BODY_COLUMNS) : Object.keys(BODY_COLUMNS);
-  const metaFields = plan.fields ? META_FIELDS.filter((field) => plan.fields!.includes(field)) : META_FIELDS;
-  const candidates = new Map(accepted.map((session) => [session.id, session]));
+  const groups = plan.fields ? plan.fields.filter(field => field in BODY_COLUMNS) : Object.keys(BODY_COLUMNS);
+  const metaFields = plan.fields ? META_FIELDS.filter(field => plan.fields!.includes(field)) : META_FIELDS;
+  const candidates = new Map(accepted.map(session => [session.id, session]));
   const acceptedIDs = new Set(candidates.keys());
+  let remaining = acceptedIDs;
   const perTerm: { meta: Map<string, Set<Field>>; body: Map<string, Match> }[] = [];
   const highlighted = new Set(plan.terms);
   // A phrase already requires all of its words. Query it once rather than
   // scanning the same message postings again for each constituent word.
   const quoted = new Set(plan.phrases.flatMap(words));
-  const expressions = [...plan.phrases.map(value => ({ value, exact: true })),
-    ...[...new Set(plan.terms)].filter(value => !quoted.has(value)).map(value => ({ value, exact: false }))];
+  const expressions = [
+    ...plan.phrases.map(value => ({ value, exact: true })),
+    ...[...new Set(plan.terms)].filter(value => !quoted.has(value)).map(value => ({ value, exact: false })),
+  ];
   for (const { value, exact } of expressions) {
+    if (!remaining.size) break;
     const metaHits = new Map<string, Set<Field>>();
     for (const session of candidates.values()) {
-      const info = meta(session, names.get(session.projectID) || ''), fields = new Set<Field>();
-      for (const field of metaFields) if (exact ? ` ${info.phrases[field]} `.includes(` ${value} `)
-        : (info[field as keyof Meta] as string[]).some((word) => word.startsWith(value))) fields.add(field);
+      const info = meta(session, names.get(session.projectID) || ''),
+        fields = new Set<Field>();
+      for (const field of metaFields)
+        if (
+          exact
+            ? ` ${info.phrases[field]} `.includes(` ${value} `)
+            : (info[field as keyof Meta] as string[]).some(word => word.startsWith(value))
+        )
+          fields.add(field);
       if (fields.size) metaHits.set(session.id, fields);
     }
-    let body = groups.length ? bodyMatches(db, acceptedIDs, exact ? `"${value}"` : term(value), groups) : new Map<string, Match>();
+    let body = groups.length
+      ? bodyMatches(db, remaining, exact ? `"${value}"` : term(value), groups)
+      : new Map<string, Match>();
     // Typo tolerance only when a longer word matches nothing at all, in metadata or saved text.
-    if (!exact && !metaHits.size && !body.size && value.length >= 4) {
+    if (
+      !exact &&
+      !metaHits.size &&
+      !body.size &&
+      value.length >= 4 &&
+      // An exact match outside the intersection still suppresses typo expansion in this scope.
+      (!groups.length || remaining.size === acceptedIDs.size || !bodyMatches(db, acceptedIDs, term(value), groups).size)
+    ) {
       const max = value.length > 7 ? 2 : 1;
       for (const session of candidates.values()) {
-        const info = meta(session, names.get(session.projectID) || ''), fields = new Set<Field>();
-        for (const field of metaFields) for (const word of info[field as keyof Meta] as string[]) if (word[0] === value[0] && distance(value, word, max) <= max) { fields.add(field); highlighted.add(word); }
+        const info = meta(session, names.get(session.projectID) || ''),
+          fields = new Set<Field>();
+        for (const field of metaFields)
+          for (const word of info[field as keyof Meta] as string[])
+            if (word[0] === value[0] && distance(value, word, max) <= max) {
+              fields.add(field);
+              highlighted.add(word);
+            }
         if (fields.size) metaHits.set(session.id, fields);
       }
       const similar = groups.length ? similarTerms(db, value) : [];
-      if (similar.length) { body = bodyMatches(db, acceptedIDs, similar.map((word) => `"${word}"`).join(' OR '), groups); similar.forEach((word) => highlighted.add(word)); }
+      if (similar.length) {
+        body = bodyMatches(db, remaining, similar.map(word => `"${word}"`).join(' OR '), groups);
+        similar.forEach(word => highlighted.add(word));
+      }
     }
     perTerm.push({ meta: metaHits, body });
+    remaining = new Set([...remaining].filter(id => metaHits.has(id) || body.has(id)));
   }
   const ranked: { session: Session; tier: number; score: number; fields: Set<Field> }[] = [];
-  for (const session of candidates.values()) {
-    let score = 0, ok = true;
+  for (const id of remaining) {
+    const session = candidates.get(id)!;
+    let score = 0,
+      ok = true;
     const fields = new Set<Field>();
     for (const { meta: metaHits, body } of perTerm) {
-      const metaMatch = metaHits.get(session.id), bodyMatch = body.get(session.id);
-      if (!metaMatch && !bodyMatch) { ok = false; break; }
-      for (const field of metaMatch ?? []) { fields.add(field); score += META_BOOST[field] ?? 0; }
-      if (bodyMatch) { score += bodyMatch.score; bodyMatch.fields.forEach((field) => fields.add(field)); }
+      const metaMatch = metaHits.get(session.id),
+        bodyMatch = body.get(session.id);
+      if (!metaMatch && !bodyMatch) {
+        ok = false;
+        break;
+      }
+      for (const field of metaMatch ?? []) {
+        fields.add(field);
+        score += META_BOOST[field] ?? 0;
+      }
+      if (bodyMatch) {
+        score += bodyMatch.score;
+        bodyMatch.fields.forEach(field => fields.add(field));
+      }
     }
     if (!ok) continue;
     const title = phrase(session.title);
-    const tier = plan.text && title.includes(plan.text) && metaFields.includes('title') ? 5 : fields.has('title') || fields.has('sessionID') ? 4 : fields.has('files') ? 3 : fields.has('body') ? 2 : 1;
+    const tier =
+      plan.text && title.includes(plan.text) && metaFields.includes('title')
+        ? 5
+        : fields.has('title') || fields.has('sessionID')
+          ? 4
+          : fields.has('files')
+            ? 3
+            : fields.has('body')
+              ? 2
+              : 1;
     ranked.push({ session, tier, score, fields });
   }
-  ranked.sort((a, b) => b.tier - a.tier || b.score - a.score || b.session.updated - a.session.updated || a.session.id.localeCompare(b.session.id));
+  ranked.sort(
+    (a, b) =>
+      b.tier - a.tier ||
+      b.score - a.score ||
+      b.session.updated - a.session.updated ||
+      a.session.id.localeCompare(b.session.id)
+  );
   const terms = [...highlighted];
   const hit = (item: (typeof ranked)[number]): SearchHit => {
-    const fragment = item.fields.has('body') || item.fields.has('files') || item.fields.has('tools') ? bestFragment(db, item.session.id, terms, plan) : undefined;
-    const source = item.tier >= 4 ? (item.fields.has('sessionID') && !item.fields.has('title') ? 'Session ID' : 'Title')
-      : fragment ? fragment.kind === 'File' ? 'File' : fragment.kind === 'Tool' ? 'Tool' : 'Message' : 'Metadata';
-    return { id: item.session.id, score: item.score, source, excerpt: fragment ? excerpt(fragment.text, terms) : '', terms };
+    const fragment =
+      item.fields.has('body') || item.fields.has('files') || item.fields.has('tools')
+        ? bestFragment(db, item.session.id, terms, plan)
+        : undefined;
+    const source =
+      item.tier >= 4
+        ? item.fields.has('sessionID') && !item.fields.has('title')
+          ? 'Session ID'
+          : 'Title'
+        : fragment
+          ? fragment.kind === 'File'
+            ? 'File'
+            : fragment.kind === 'Tool'
+              ? 'Tool'
+              : 'Message'
+          : 'Metadata';
+    return {
+      id: item.session.id,
+      score: item.score,
+      source,
+      excerpt: fragment ? excerpt(fragment.text, terms) : '',
+      terms,
+    };
   };
-  const meaning = request.semantic && semanticEligible(plan)
-    ? request.semantic.filter((value) => value.score > SEMANTIC_MIN_SCORE && candidates.has(value.id)).slice(0, SEMANTIC_RESULTS) : [];
+  const meaning =
+    request.semantic && semanticEligible(plan)
+      ? request.semantic
+          .filter(value => value.score > SEMANTIC_MIN_SCORE && candidates.has(value.id))
+          .slice(0, SEMANTIC_RESULTS)
+      : [];
   if (!meaning.length) return { hits: page(ranked).map(hit), total: ranked.length };
   // Score-weighted Reciprocal Rank Fusion: exact titles stay first; weak meaning matches trail keyword hits.
-  const fused = new Map<string, { score: number; exact: boolean; keyword?: (typeof ranked)[number]; semantic?: SemanticHit }>();
-  ranked.forEach((item, i) => fused.set(item.session.id, { score: 1 / (FUSION + i + 1), exact: item.tier === 5, keyword: item }));
+  const fused = new Map<
+    string,
+    { score: number; exact: boolean; keyword?: (typeof ranked)[number]; semantic?: SemanticHit }
+  >();
+  ranked.forEach((item, i) =>
+    fused.set(item.session.id, { score: 1 / (FUSION + i + 1), exact: item.tier === 5, keyword: item })
+  );
   meaning.forEach((value, i) => {
     const entry = fused.get(value.id) ?? { score: 0, exact: false };
-    fused.set(value.id, { ...entry, score: entry.score + semanticWeight(value.score) / (FUSION + i + 1), semantic: value });
+    fused.set(value.id, {
+      ...entry,
+      score: entry.score + semanticWeight(value.score) / (FUSION + i + 1),
+      semantic: value,
+    });
   });
-  const order = [...fused].sort(([a, x], [b, y]) => Number(y.exact) - Number(x.exact) || y.score - x.score || a.localeCompare(b));
-  return { hits: page(order).map(([id, value]): SearchHit => value.keyword ? { ...hit(value.keyword), score: value.score }
-    : { id, score: value.score, source: 'Similar meaning', excerpt: value.semantic!.excerpt, terms: [] }), total: fused.size };
+  const order = [...fused].sort(
+    ([a, x], [b, y]) => Number(y.exact) - Number(x.exact) || y.score - x.score || a.localeCompare(b)
+  );
+  return {
+    hits: page(order).map(([id, value]): SearchHit =>
+      value.keyword
+        ? { ...hit(value.keyword), score: value.score }
+        : { id, score: value.score, source: 'Similar meaning', excerpt: value.semantic!.excerpt, terms: [] }
+    ),
+    total: fused.size,
+  };
 }
