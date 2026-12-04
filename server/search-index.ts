@@ -182,36 +182,79 @@ function bodyMatches(db: DatabaseSync, remaining: Set<string>, expression: strin
   return matches;
 }
 
-/** Best matching saved fragment of a session, found through the message index. */
-function bestFragment(db: DatabaseSync, id: string, terms: string[], plan: Plan): Fragment | undefined {
-  if (!terms.length) return undefined;
-  const range = statement(db, 'SELECT min(rowid) AS lo, max(rowid) AS hi FROM messages WHERE session_id=?').get(id);
-  if (!range || range.lo === null) return undefined;
+const EXCERPT_MESSAGES = 4;
+/**
+ * Rowids of each session's newest messages matching an FTS expression, at most
+ * EXCERPT_MESSAGES per session. A prefix term rebuilds its merged postings on every
+ * MATCH, even with a rowid range, so one scan for a page of results costs about
+ * as much as a lookup for a single session.
+ */
+function matchingMessages(db: DatabaseSync, ids: string[], expression: string) {
+  const found = new Map<string, number[]>(),
+    ranges = messageRanges(db);
+  if (!ranges) {
+    // Interleaved ranges: look up each session's rows by their owner instead.
+    const rows = statement(
+      db,
+      `SELECT f.rowid AS id FROM search_messages f CROSS JOIN messages m ON m.rowid = f.rowid
+      WHERE search_messages MATCH ? AND f.rowid BETWEEN ? AND ? AND m.session_id = ? ORDER BY f.rowid DESC LIMIT ${EXCERPT_MESSAGES}`
+    );
+    const bounds = statement(db, 'SELECT min(rowid) AS lo, max(rowid) AS hi FROM messages WHERE session_id=?');
+    for (const id of ids) {
+      const range = bounds.get(id);
+      if (range && range.lo !== null) found.set(id, rows.all(expression, range.lo, range.hi, id).map(row => Number(row.id)));
+    }
+    return found;
+  }
+  const wanted = new Set(ids);
+  let complete = 0;
+  for (const row of statement(db, 'SELECT rowid FROM search_messages WHERE search_messages MATCH ? ORDER BY rowid DESC').iterate(expression)) {
+    const id = sessionOf(ranges, Number(row.rowid));
+    if (id === undefined || !wanted.has(id)) continue;
+    const rowids = found.get(id) ?? [];
+    if (rowids.length === EXCERPT_MESSAGES) continue;
+    rowids.push(Number(row.rowid));
+    found.set(id, rowids);
+    if (rowids.length === EXCERPT_MESSAGES && ++complete === wanted.size) break;
+  }
+  return found;
+}
+
+/** Best matching saved fragment of each session, found through the message index. */
+function bestFragments(db: DatabaseSync, ids: string[], terms: string[], plan: Plan) {
+  const best = new Map<string, Fragment>();
+  if (!terms.length || !ids.length) return best;
   const allowed = (fragment: Fragment) =>
     !plan.fields ||
     plan.fields.includes(fragment.kind === 'File' ? 'files' : fragment.kind === 'Tool' ? 'tools' : 'body');
-  let best: Fragment | undefined,
-    bestCount = 0;
-  for (const expression of [terms.map(term).join(' AND '), terms.map(term).join(' OR ')]) {
-    const rows = statement(
-      db,
-      `SELECT m.data FROM search_messages f CROSS JOIN messages m ON m.rowid = f.rowid
-      WHERE search_messages MATCH ? AND f.rowid BETWEEN ? AND ? AND m.session_id = ? ORDER BY f.rowid DESC LIMIT 4`
-    ).iterate(expression, range.lo, range.hi, id);
-    for (const row of rows) {
-      const message = JSON.parse(String(row.data)) as ImportedMessage;
-      for (const fragment of message.fragments) {
-        if (!allowed(fragment)) continue;
-        const text = normalize(fragment.text),
-          count = terms.reduce((n, value) => n + Number(text.includes(value)), 0);
-        if (count > bestCount) {
-          best = fragment;
-          bestCount = count;
+  const read = statement(db, 'SELECT data FROM messages WHERE rowid=? AND session_id=?');
+  const expressions = [terms.map(term).join(' AND ')];
+  if (terms.length > 1) expressions.push(terms.map(term).join(' OR '));
+  let pending = ids;
+  for (const expression of expressions) {
+    const matches = matchingMessages(db, pending, expression);
+    for (const id of pending) {
+      let fragment: Fragment | undefined,
+        bestCount = 0;
+      search: for (const rowid of matches.get(id) ?? []) {
+        const row = read.get(rowid, id);
+        if (!row) continue;
+        const message = JSON.parse(String(row.data)) as ImportedMessage;
+        for (const candidate of message.fragments ?? []) {
+          if (!allowed(candidate)) continue;
+          const text = normalize(candidate.text),
+            count = terms.reduce((n, value) => n + Number(text.includes(value)), 0);
+          if (count > bestCount) {
+            fragment = candidate;
+            bestCount = count;
+          }
+          if (count === terms.length) break search;
         }
-        if (count === terms.length) return best;
       }
+      if (fragment) best.set(id, fragment);
     }
-    if (best) return best;
+    pending = pending.filter(id => !best.has(id));
+    if (!pending.length) break;
   }
   return best;
 }
@@ -351,11 +394,13 @@ export function searchLibrary(
       a.session.id.localeCompare(b.session.id)
   );
   const terms = [...highlighted];
-  const hit = (item: (typeof ranked)[number]): SearchHit => {
-    const fragment =
-      item.fields.has('body') || item.fields.has('files') || item.fields.has('tools')
-        ? bestFragment(db, item.session.id, terms, plan)
-        : undefined;
+  type Item = (typeof ranked)[number];
+  const fromText = (item: Item) => item.fields.has('body') || item.fields.has('files') || item.fields.has('tools');
+  /** Excerpts are read for the returned page only. */
+  const fragmentsOf = (items: Item[]) =>
+    bestFragments(db, items.filter(fromText).map(item => item.session.id), terms, plan);
+  const hit = (item: Item, fragments: Map<string, Fragment>): SearchHit => {
+    const fragment = fragments.get(item.session.id);
     const source =
       item.tier >= 4
         ? item.fields.has('sessionID') && !item.fields.has('title')
@@ -382,7 +427,11 @@ export function searchLibrary(
           .filter(value => value.score > SEMANTIC_MIN_SCORE && candidates.has(value.id))
           .slice(0, SEMANTIC_RESULTS)
       : [];
-  if (!meaning.length) return { hits: page(ranked).map(hit), total: ranked.length };
+  if (!meaning.length) {
+    const items = page(ranked),
+      fragments = fragmentsOf(items);
+    return { hits: items.map(item => hit(item, fragments)), total: ranked.length };
+  }
   // Score-weighted Reciprocal Rank Fusion: exact titles stay first; weak meaning matches trail keyword hits.
   const fused = new Map<
     string,
@@ -402,10 +451,12 @@ export function searchLibrary(
   const order = [...fused].sort(
     ([a, x], [b, y]) => Number(y.exact) - Number(x.exact) || y.score - x.score || a.localeCompare(b)
   );
+  const shown = page(order),
+    fragments = fragmentsOf(shown.flatMap(([, value]) => (value.keyword ? [value.keyword] : [])));
   return {
-    hits: page(order).map(([id, value]): SearchHit =>
+    hits: shown.map(([id, value]): SearchHit =>
       value.keyword
-        ? { ...hit(value.keyword), score: value.score }
+        ? { ...hit(value.keyword, fragments), score: value.score }
         : { id, score: value.score, source: 'Similar meaning', excerpt: value.semantic!.excerpt, terms: [] }
     ),
     total: fused.size,

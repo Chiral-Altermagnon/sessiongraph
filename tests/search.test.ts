@@ -180,6 +180,32 @@ test('matches find their session by message rowid range, and by message rows whe
   }
 });
 
+test('each result shows its own newest matching passage, with contiguous or interleaved message ranges', () => {
+  const store = new SessionGraphStore(':memory:');
+  const add = (native: string, texts: string[]) => {
+    const candidate = { session: session(native, `Session ${native}`), revision: 'r1', locator: {} };
+    store.upsert(candidate);
+    store.replace(candidate, texts.map((text, i) => message(`${native}-${i}`, [{ kind: 'You', time: 1, text }])), false);
+  };
+  const excerpts = (query: string) =>
+    Object.fromEntries(searchLibrary(store.db, { query, sessions: store.allSessions(), projects, limit: 10 }).hits.map(hit => [hit.id, hit.excerpt]));
+  try {
+    add('a', ['lantern older note', 'lantern newer note in a', 'unrelated']);
+    add('b', ['lantern lens for b', 'harbor lantern pair in b']);
+    add('c', ['harbor only in c']);
+    const expected = { [id('a')]: 'lantern newer note in a', [id('b')]: 'harbor lantern pair in b' };
+    assert.deepEqual(excerpts('lantern'), expected);
+    assert.deepEqual(excerpts('lantern harbor'), { [id('b')]: 'harbor lantern pair in b' }, 'a message with every term is preferred');
+    // A late message of A after B's and C's: ranges overlap, so passages are found per session.
+    const { rowid } = store.db
+      .prepare(`INSERT INTO messages (session_id,id,ordinal,data,time,is_user) VALUES (?, 'late', 9, ?, NULL, 1) RETURNING rowid`)
+      .get(id('a'), JSON.stringify(message('late', [{ kind: 'You', time: 1, text: 'lantern latest in a' }])))!;
+    store.db.prepare('INSERT INTO search_messages (rowid, text) VALUES (?, ?)').run(rowid, 'lantern latest in a');
+    store.db.prepare("INSERT INTO search_sessions (rowid, prompts, replies, tools, files) VALUES (?, 'lantern latest in a', '', '', '')").run(rowid);
+    assert.deepEqual(excerpts('lantern'), { ...expected, [id('a')]: 'lantern latest in a' });
+  } finally { store.close(); }
+});
+
 test('metadata changes apply without re-indexing saved text', () => {
   const original = session('kept', 'Original title');
   const { store, search } = library([[original, [{ kind: 'You', time: 1, text: 'nebula retained passage' }]]]);
