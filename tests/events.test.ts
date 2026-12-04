@@ -10,6 +10,9 @@ import { blankMessage, blankSession } from '../server/adapters/common';
 import { opencodeEvents } from '../server/adapters/opencode-events';
 import { codexRecord } from '../server/adapters/codex';
 import { cursorMessage } from '../server/adapters/cursor-message';
+import { LibraryService } from '../server/library-service';
+import { LibraryError } from '../server/library-query';
+import { agentQueries } from '../server/agent-queries';
 
 const candidate = { session: { ...blankSession('test', 'events'), created: 100 }, revision: 'r1', locator: {} };
 const message = (id: string, time: number) => {
@@ -142,5 +145,77 @@ test('conversation reads skip system, tool and reasoning details before limiting
     assert.equal(store.events(candidate.session.id, { filter: 'messages', item: second.nextItem! }).selected!.time, null);
     assert.equal(store.events(candidate.session.id, { filter: 'tools' }).total, 2100);
     assert.equal(store.events(candidate.session.id, { filter: 'events' }).total, 1);
+  } finally { store.close(); }
+});
+
+test('agent reader finds passages by in-session rarity, reads around them, pages without gaps, and keeps calls with results', async () => {
+  const store = new SessionGraphStore(':memory:');
+  try {
+    const service = new LibraryService(store, []);
+    const call = async (name: string, args: object): Promise<any> => agentQueries.find(q => q.name === name)!.call(service, args);
+    const agent = { session: { ...blankSession('test', 'agent'), created: 1000 }, revision: 'r1', locator: {} };
+    const say = (i: number, role: 'user' | 'assistant' | 'system', text: string, events?: (msg: ReturnType<typeof blankMessage>) => ReturnType<typeof eventFor>[]) => {
+      const msg = blankMessage(`m${i}`, 1000 + i, role);
+      msg.fragments = [{ kind: role === 'user' ? 'You' : events ? 'Tool' : 'Assistant', text, time: 1000 + i }];
+      msg.events = events ? events(msg) : [messageEvent(msg, text)];
+      return msg;
+    };
+    const messages = [
+      say(0, 'user', 'Set up the moonstone portal'), say(1, 'assistant', 'Moonstone portal ready.'),
+      // Compaction summaries match almost everything; they are not conversation.
+      say(2, 'system', 'Summary: moonstone portal, upload cap discussion', msg => [eventFor(msg, 'compaction', 'compaction', 'Compaction', 'Summary: moonstone portal, upload cap discussion')]),
+      ...Array.from({ length: 40 }, (_, i) => say(3 + i, 'assistant', `Moonstone step ${i}`)),
+      say(43, 'user', 'why did we pick a 20 MiB upload cap?'),
+      say(44, 'assistant', 'We chose a 20 MiB upload cap because the moonstone disk was nearly full.'),
+      say(45, 'assistant', 'df -h', msg => [eventFor(msg, 'call', 'tool_call', 'bash', '', { callID: 'c1', input: 'df -h' })]),
+      say(46, 'assistant', 'Filesystem 90%', msg => [eventFor(msg, 'result', 'tool_result', 'bash', '', { role: 'tool', callID: 'c1', output: 'Filesystem 90%' })]),
+      say(47, 'assistant', `zebra ${'x'.repeat(10_000)}`),
+    ];
+    store.upsert(agent); store.replace(agent, messages, false);
+    const id = agent.session.id;
+
+    const found = await call('read_session', { id, query: 'moonstone upload cap' });
+    assert.equal(found.passages[0].type, 'assistant'); assert.match(found.passages[0].text, /20 MiB upload cap because/);
+    assert.equal(found.passages[1].type, 'user');
+    assert.ok(found.passages.every((p: any) => p.type !== 'compaction'));
+    assert.equal((await call('read_session', { id, query: 'compaction summary moonstone', view: 'all' })).passages.length > 0, true);
+
+    const around = await call('read_session', { id, around: found.passages[0].event, context: 1 });
+    assert.deepEqual(around.events.map((e: any) => e.text.slice(0, 12)), ['why did we p', 'We chose a 2', 'zebra xxxxxx']);
+    assert.ok(around.earlier && around.later === null);
+    assert.equal(around.events[2].text.length, 6_000); assert.deepEqual(around.events[2].truncated, { next: 6_000, length: 10_006 });
+    const rest = await call('read_session', { id, around: around.events[2].id, offset: 6_000 });
+    assert.equal(rest.events[0].text.length, 4_006); assert.equal(rest.events[0].truncated, undefined);
+
+    // Reading in order follows cursors without gaps or repeats, in both directions.
+    for (const from of ['start', 'end'] as const) {
+      const seen: string[] = [];
+      let page = await call('read_session', { id, from, limit: 7 });
+      while (true) {
+        seen.push(...page.events.map((e: any) => e.id));
+        const next = from === 'start' ? page.later : page.earlier;
+        if (!next) break;
+        page = await call('read_session', { id, cursor: next });
+      }
+      assert.equal(new Set(seen).size, 45); assert.equal(seen.length, 45);
+    }
+    const prompts = await call('read_session', { id, view: 'prompts' });
+    assert.deepEqual(prompts.events.map((e: any) => e.type), ['user', 'user']);
+
+    // A call brings its result even when the page holds only one of them.
+    const tools = await call('read_session', { id, view: 'tools', from: 'end', limit: 1 });
+    assert.deepEqual(tools.events.map((e: any) => `${e.type}:${e.name}:${e.text}`), ['tool_call:bash:df -h', 'tool_result:bash:Filesystem 90%']);
+
+    // Search passages are event IDs that read_session opens directly.
+    const search = await call('search_sessions', { query: 'upload cap' });
+    assert.equal(search.hits[0].session.id, id); assert.equal(search.hits[0].passages[0].event, found.passages[0].event);
+    assert.match(search.next, /read_session/);
+    assert.equal((await call('search_sessions', {})).hits[0].session.id, id);
+
+    await assert.rejects(call('read_session', { id, around: 'missing' }), (e: any) => e instanceof LibraryError && e.code === 'NOT_FOUND');
+    await assert.rejects(call('read_session', { id, around: found.passages[0].event, query: 'x' }), /one of around, query, or cursor/);
+    await assert.rejects(call('read_session', { id, cursor: around.earlier, view: 'tools' }), /conversation view/);
+    store.replace({ ...agent, revision: 'r2' }, messages.slice(0, 10), false);
+    await assert.rejects(call('read_session', { id, cursor: around.earlier }), (e: any) => e instanceof LibraryError && e.code === 'STALE_CURSOR');
   } finally { store.close(); }
 });

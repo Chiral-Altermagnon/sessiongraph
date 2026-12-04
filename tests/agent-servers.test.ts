@@ -99,7 +99,11 @@ test('installed launcher serves authenticated REST and real MCP clients over the
   const hits = (await (await get('/v1/search?query=moonstone&limit=1')).json()).data;
   assert.equal(hits.total, 2); assert.ok(hits.nextCursor);
   const second = (await (await get(`/v1/search?query=moonstone&limit=1&cursor=${hits.nextCursor}`)).json()).data;
-  assert.notEqual(second.hits[0].id, hits.hits[0].id);
+  assert.notEqual(second.hits[0].session.id, hits.hits[0].session.id);
+  const passage = hits.hits[0].passages[0];
+  assert.equal(passage.text, 'Investigate moonstone');
+  const around = (await (await get(`/v1/sessions/${encodeURIComponent(hits.hits[0].session.id)}/read?around=${passage.event}&context=0`)).json()).data;
+  assert.equal(around.events[0].text, 'Investigate moonstone');
   const messages = (await (await get(`/v1/sessions/${encodeURIComponent(id)}/messages`)).json()).data;
   assert.equal(messages.messages[0].fragments[0].text, 'Investigate moonstone');
   const info = await exec(process.execPath, [bin, 'api', '/api/info', '--port', new URL(url).port], { env });
@@ -112,11 +116,13 @@ test('installed launcher serves authenticated REST and real MCP clients over the
   await client.connect(transport);
   try {
     const { tools } = await client.listTools();
+    assert.deepEqual(tools.map(tool => tool.name), ['search_sessions', 'read_session', 'get_session', 'get_stats']);
     for (const tool of tools) assert.ok(Object.values(paths).some((p: any) => p.get.operationId === tool.name));
     assert.ok(tools.every(tool => tool.annotations?.readOnlyHint));
-    const read = await client.callTool({ name: 'list_messages', arguments: { id } });
-    assert.deepEqual(read.structuredContent, { data: messages });
-    const invalid = await client.callTool({ name: 'list_sessions', arguments: { limit: 1000 } });
+    const read = await client.callTool({ name: 'read_session', arguments: { id: hits.hits[0].session.id, around: passage.event, context: 0 } });
+    assert.deepEqual(read.structuredContent, { data: around });
+    const invalid = await client.callTool({ name: 'search_sessions', arguments: { limit: 1000 } });
     assert.equal(invalid.isError, true);
+    assert.equal((await client.callTool({ name: 'list_messages', arguments: { id } })).isError, true);
   } finally { await client.close(); }
 });

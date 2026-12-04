@@ -14,8 +14,14 @@ import { searchLibrary } from './search-index';
 import { SEARCH_TOOL_CHARACTERS } from './history-derive';
 import { MAX_SESSION_RECORDS } from './history-limits';
 import { findPurgeHandoffs, removePurgeHandoffs } from './purge-handoffs';
+import { findPassages, readSession, type ReadOptions } from './session-reader';
 
 const utc = (ms: number) => ms > 0 && ms <= 8.64e15 ? new Date(ms).toISOString() : null;
+/** The session fields an agent needs to pick a result; get_session has the rest. */
+const summary = (s: Session, projects: Map<string, string>) => ({ id: s.id, title: s.title, source: s.source,
+  project: projects.get(s.projectID) || basename(s.directory) || 'Unknown project', ...(s.directory ? { directory: s.directory } : {}), lastActivity: utc(sessionEnd(s)) });
+const READ_HINT = 'Read a passage in context with read_session { id: session.id, around: passage.event }. Search inside one session with read_session { id, query }.';
+export type SessionInclude = 'files' | 'commits' | 'relationships';
 
 export class LibraryService {
   readonly importer: Importer;
@@ -264,6 +270,53 @@ export class LibraryService {
       return { sessionID: id, available: this.semantic.enabled, ...page(items, fingerprint(['similar', id, items]), options),
         note: this.semantic.enabled ? 'Similarity of saved prompts. Not a recorded parent, child, fork, or provider link.' : 'Semantic search is off. Enable it in SessionGraph Settings → Search.' };
     });
+  }
+  /** Agent search: matching sessions with the passages that matched, recent sessions, or sessions similar to one. */
+  async findSessions(query: string | undefined, filters: SessionFilters = {}, options: PageOptions & { like?: string; mode?: 'hybrid' | 'keyword' } = {}) {
+    const limit = options.limit ?? 10, text = query?.trim();
+    if (options.like !== undefined) {
+      if (text) invalid('Use query or like, not both.');
+      const similar = this.similarSessions(options.like, { ...options, limit });
+      return this.snapshot(() => {
+        const { visible, projects } = this.library(), names = new Map(projects.map(p => [p.id, p.name])), byID = new Map(visible.map(s => [s.id, s]));
+        return { like: options.like, available: similar.available, total: similar.total, nextCursor: similar.nextCursor, note: similar.note,
+          hits: similar.items.flatMap(hit => byID.has(hit.id) ? [{ session: summary(byID.get(hit.id)!, names), similarity: hit.score }] : []) };
+      });
+    }
+    if (!text) {
+      return this.snapshot(() => {
+        const { sessions, projects } = this.sessions(filters), names = new Map(projects.map(p => [p.id, p.name]));
+        const result = page(sessions, this.key('recent', sessions, [filters, projects]), { ...options, limit });
+        return { total: result.total, nextCursor: result.nextCursor, order: 'latest-activity-first', hits: result.items.map(s => ({ session: summary(s, names) })) };
+      });
+    }
+    const result = await this.searchSessions(text, filters, { ...options, limit });
+    return this.snapshot(() => {
+      const names = new Map(this.library().projects.map(p => [p.id, p.name]));
+      const hits = result.hits.map(hit => {
+        // Conversation first; tool output and file paths only when the conversation has no match.
+        let passages = findPassages(this.store.db, hit.session, text, 'conversation', 3);
+        if (!passages.length) passages = findPassages(this.store.db, hit.session, text, 'all', 3);
+        return { session: summary(hit.session, names), match: hit.source, passages, ...(!passages.length && hit.excerpt ? { excerpt: hit.excerpt } : {}) };
+      });
+      return { query: text, mode: result.mode, total: result.total, nextCursor: result.nextCursor, hits,
+        ...(result.coverage.limited ? { note: `${result.coverage.pending.toLocaleString('en')} sessions are still being indexed; results may be incomplete.` } : {}),
+        next: hits.length ? READ_HINT : 'No matches. Try fewer or different words, or remove filters.' };
+    });
+  }
+  /** Agent reader: a session's saved events around one event, matching a query, or in order. */
+  readSession(id: string, options: ReadOptions = {}) {
+    return this.snapshot(() => readSession(this.store.db, this.getSession(id), options));
+  }
+  /** Session metadata, with first pages of file changes, commits, or relationships when asked. */
+  getSessionDetails(id: string, include: SessionInclude[] = [], options: PageOptions = {}) {
+    const session = this.getSession(id);
+    if (!include.length) { if (options.cursor) invalid('cursor pages an include; pass one include with it.'); return session; }
+    if (options.cursor && include.length > 1) invalid('cursor pages one include at a time.');
+    return { ...session,
+      ...(include.includes('files') ? { fileChanges: this.getFileChanges(id, options.cursor) } : {}),
+      ...(include.includes('commits') ? { commitLog: this.getCommits(id, options) } : {}),
+      ...(include.includes('relationships') ? { relationships: this.getRelationships(id, options) } : {}) };
   }
   semanticStatus() { return this.semantic.status(); }
   getStats(filters: SessionFilters = {}, groupBy = 'source', options: PageOptions = {}) {
