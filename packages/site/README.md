@@ -81,6 +81,8 @@ Run the command in the existing server-side database environment. Quiesce public
 
 The build moves the compiled Explore template into `dist-api/explore.html`, which is explicitly included in the Function bundle. Do not restore a public `dist/explore.html` that could shadow the dynamic route.
 
+Explore includes stored SVG previews as image data URLs in its HTML and gallery API response, up to a per-page byte budget. Remaining cards use the thumbnail endpoint. Embedded images share the gallery's revalidation and cache eviction; bootstrap JSON contains only card metadata.
+
 ## Verification and measurements
 
 ```sh

@@ -94,6 +94,8 @@ try {
   const staticPage = await noJS.newPage();
   await staticPage.goto(`${origin}/explore`);
   assert.equal(await staticPage.locator('#graph-gallery .graph-card').count(), 12);
+  await staticPage.locator('#graph-gallery img').first().evaluate((image: HTMLImageElement) => image.decode());
+  assert.match(await staticPage.locator('#graph-gallery img').first().getAttribute('src') ?? '', /^data:image\/svg\+xml;base64,/, 'first preview paints without another request or JavaScript');
   assert.equal(await staticPage.locator('#gallery-loading').isVisible(), false);
   await staticPage.getByRole('searchbox').fill('PERSON-17');
   await staticPage.getByRole('button', { name: 'Search', exact: true }).click();
@@ -117,6 +119,14 @@ try {
   await page.waitForFunction(() => document.querySelector('#gallery-controls')?.classList.contains('is-enhanced'));
   const populatedMs = performance.now() - start;
   assert.equal(await page.locator('#graph-gallery .graph-card').count(), 12);
+  const firstPreviews = await page.locator('#graph-gallery img').evaluateAll(async (images: HTMLImageElement[]) => {
+    await Promise.all(images.slice(0, 3).map(image => image.decode()));
+    return images.slice(0, 3).map(image => ({ source: image.getAttribute('src'), width: image.naturalWidth }));
+  });
+  assert.ok(firstPreviews.every(image => image.source?.startsWith('data:image/svg+xml;base64,') && image.width > 0));
+  for (const username of ['person-18', 'person-17', 'person-16']) {
+    assert.ok(!requests.includes(`/api/profiles/${username}/thumbnail.svg`), 'above-the-fold previews avoid per-card API requests');
+  }
   assert.ok(!requests.includes('/api/graphs'), 'server HTML avoids a bootstrap gallery fetch');
   assert.ok(!requests.some(path => /three-|public-viewer-/.test(path)), 'Explore downloads no 3D runtime');
   await page.locator('#gallery-more').click();
@@ -125,6 +135,7 @@ try {
   await page.getByRole('searchbox').fill('@PERSON-17');
   await page.waitForFunction(() => document.querySelectorAll('#graph-gallery .graph-card').length === 1);
   assert.match(await page.locator('#graph-gallery').innerText(), /person-17/);
+  assert.match(await page.locator('#graph-gallery img').getAttribute('src') ?? '', /^data:image\/svg\+xml;base64,/, 'search results carry their preview too');
   await page.getByRole('searchbox').fill('does-not-exist');
   await page.waitForFunction(() => document.querySelector('#gallery-status')?.textContent?.includes('No public graphs match'));
   await page.getByRole('searchbox').fill('');

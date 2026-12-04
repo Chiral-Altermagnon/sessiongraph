@@ -6,6 +6,10 @@ import { decodePublication } from './publication-preview';
 import { galleryTag, profileTag, publicResponse } from './public-cache';
 import { explorePage } from './explore-page';
 
+// Include ready-to-paint images within one bounded gallery response. Larger
+// pages keep using the individual thumbnail route after this byte budget.
+export const GALLERY_THUMBNAIL_BYTES = 512 * 1024;
+
 export function galleryQuery(url: URL): GalleryQuery {
   const raw = url.searchParams.get('page') ?? '0';
   const q = (url.searchParams.get('q') || '').trim().replace(/^@/, '').toLowerCase();
@@ -29,8 +33,20 @@ export async function readGallery(db: DB, query: GalleryQuery): Promise<GalleryR
       ) AS "showControls"
     `),
   ]);
+  let remaining = GALLERY_THUMBNAIL_BYTES;
+  const graphs = rows.slice(0, size).map(({ thumbnail, ...row }) => {
+    const entry: GalleryEntry = { ...row, updatedAt: row.updatedAt.toISOString(), tokenCount: row.tokenCount === null ? null : Number(row.tokenCount) };
+    if (row.revision !== null && thumbnail) {
+      const bytes = Buffer.byteLength(thumbnail);
+      if (bytes <= remaining) {
+        entry.thumbnail = `data:image/svg+xml;base64,${Buffer.from(thumbnail).toString('base64')}`;
+        remaining -= bytes;
+      }
+    }
+    return entry;
+  });
   return {
-    graphs: rows.slice(0, size).map(row => ({ ...row, updatedAt: row.updatedAt.toISOString(), tokenCount: row.tokenCount === null ? null : Number(row.tokenCount) })),
+    graphs,
     nextPage: rows.length > size ? query.page + 1 : null,
     showControls: catalog.showControls,
     ...(rows.some(row => row.revision === null) ? { previewsPending: true } : {}),
@@ -40,13 +56,14 @@ export async function readGallery(db: DB, query: GalleryQuery): Promise<GalleryR
 async function readGalleryRows(db: DB, query: GalleryQuery, size: number) {
   const order = query.sort === 'tokens' ? Prisma.sql`s."tokenCount" DESC NULLS LAST`
     : query.sort === 'sessions' ? Prisma.sql`s."sessionCount" DESC NULLS LAST` : Prisma.sql`p."updatedAt" DESC`;
-  // Join immutable account ownership to the current username. Fetch scalar
-  // metadata only, sort/filter the whole catalog, then paginate.
-  type Row = Omit<GalleryEntry, 'updatedAt' | 'tokenCount'> & { updatedAt: Date; tokenCount: bigint | null };
+  // Join immutable account ownership to the current username. Sort and paginate
+  // in SQL, returning stored previews with the page rather than fetching each
+  // image through another API call. Full graph blobs remain off this read path.
+  type Row = Omit<GalleryEntry, 'updatedAt' | 'tokenCount' | 'thumbnail'> & { updatedAt: Date; tokenCount: bigint | null; thumbnail: string | null };
   let rows: Row[];
   try {
     rows = await db.$queryRaw<Row[]>(Prisma.sql`
-      SELECT a."username", p."updatedAt", s."sessionCount", s."tokenCount", COALESCE(s."tokensPartial", false) AS "tokensPartial", s."revision"
+      SELECT a."username", p."updatedAt", s."sessionCount", s."tokenCount", COALESCE(s."tokensPartial", false) AS "tokensPartial", s."revision", s."thumbnail"
       FROM "sessiongraph"."Publication" p
       JOIN "sessiongraph"."Account" a ON a."id" = p."accountId"
       LEFT JOIN "sessiongraph"."PublicationPreview" s ON p."accountId" = s."accountId" AND p."updatedAt" = s."updatedAt"
@@ -64,7 +81,7 @@ async function readGalleryRows(db: DB, query: GalleryQuery, size: number) {
       ORDER BY ${query.sort === 'updated' ? Prisma.sql`p."updatedAt" DESC,` : Prisma.empty} p."accountId" ASC
       LIMIT ${size + 1} OFFSET ${query.page * size}
     `);
-    rows = publications.map(row => ({ ...row, sessionCount: null, tokenCount: null, tokensPartial: false, revision: null }));
+    rows = publications.map(row => ({ ...row, sessionCount: null, tokenCount: null, tokensPartial: false, revision: null, thumbnail: null }));
   }
   return rows;
 }

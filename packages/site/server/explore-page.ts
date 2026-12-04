@@ -5,7 +5,10 @@ import { galleryTag, publicResponse } from './public-cache';
 let template: Promise<string> | undefined;
 const escape = (text: string) => text.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 export function renderExplorePage(html: string, result: GalleryResult, query: GalleryQuery) {
-  const data = JSON.stringify({ result, query }).replace(/</g, '\\u003c');
+  // The cards already contain the images. Hydration only needs their metadata;
+  // embedding thumbnails again in the bootstrap JSON would double the payload.
+  const metadata = { ...result, graphs: result.graphs.map(({ thumbnail: _thumbnail, ...entry }) => entry) };
+  const data = JSON.stringify({ result: metadata, query }).replace(/</g, '\\u003c');
   const next = result.nextPage === null ? '' : `/explore?${galleryParams({ ...query, page: result.nextPage })}`;
   const empty = !result.graphs.length && !query.q && query.page === 0;
   return html

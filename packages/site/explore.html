@@ -21,7 +21,7 @@
         </nav>
       </header>
       <main id="main" class="gallery-main">
-        <div class="gallery-heading"><h1>Explore graphs</h1></div>
+        <div class="gallery-heading"><h1>Explore graphs</h1><p>These are session graphs that users choose to share.</p></div>
         <form id="gallery-controls" hidden class="gallery-controls" action="/explore" method="get" role="search">
           <label class="gallery-search"><span class="sr-only">Search usernames</span><span aria-hidden="true">@</span><input id="gallery-search" type="search" name="q" placeholder="Search usernames" maxlength="40" autocomplete="off" spellcheck="false" aria-controls="graph-gallery"></label>
           <label class="gallery-sort"><span>Sort by</span><select id="gallery-sort" name="sort" aria-controls="graph-gallery"><option value="tokens">Most tokens</option><option value="updated">Recently updated</option><option value="sessions">Most sessions</option></select></label>
@@ -30,12 +30,12 @@
         <template id="gallery-data"></template>
         <div id="graph-gallery" class="graph-gallery" aria-busy="true" hidden></div>
         <div id="gallery-loading" class="graph-gallery" aria-hidden="true">
-          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><div class="graph-card-body"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line"></span><span class="skeleton skeleton-line skeleton-short"></span></div></div>
-          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><div class="graph-card-body"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line"></span><span class="skeleton skeleton-line skeleton-short"></span></div></div>
-          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><div class="graph-card-body"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line"></span><span class="skeleton skeleton-line skeleton-short"></span></div></div>
-          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><div class="graph-card-body"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line"></span><span class="skeleton skeleton-line skeleton-short"></span></div></div>
-          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><div class="graph-card-body"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line"></span><span class="skeleton skeleton-line skeleton-short"></span></div></div>
-          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><div class="graph-card-body"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line"></span><span class="skeleton skeleton-line skeleton-short"></span></div></div>
+          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><header class="graph-card-caption"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line skeleton-short"></span></header></div>
+          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><header class="graph-card-caption"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line skeleton-short"></span></header></div>
+          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><header class="graph-card-caption"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line skeleton-short"></span></header></div>
+          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><header class="graph-card-caption"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line skeleton-short"></span></header></div>
+          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><header class="graph-card-caption"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line skeleton-short"></span></header></div>
+          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><header class="graph-card-caption"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line skeleton-short"></span></header></div>
         </div>
         <section id="gallery-create" hidden class="gallery-empty" aria-labelledby="gallery-empty-title">
           <img src="/assets/brand/mark.svg" width="48" height="48" alt="">
