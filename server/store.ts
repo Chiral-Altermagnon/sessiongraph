@@ -27,6 +27,20 @@ const HISTORY_REVISION_VERSION = 3;
 /** Schema version in PRAGMA user_version. Older apps refuse newer libraries instead of misreading them. */
 const LIBRARY_VERSION = 12;
 
+/**
+ * Bounds fragment text for one read page. Prompts and replies are capped per fragment and never spend
+ * the shared page budget, so large tool output cannot crowd out the conversation on the same page.
+ */
+function fragmentReader(conversationLimit: number, sharedLimit: number) {
+  let remaining = sharedLimit;
+  return (fragment: { text: string; kind: string }) => {
+    if (fragment.kind === 'You' || fragment.kind === 'Assistant') return fragment.text.slice(0, conversationLimit);
+    const text = fragment.text.slice(0, Math.min(conversationLimit, remaining));
+    remaining -= text.length;
+    return text;
+  };
+}
+
 /** Derived, opt-in embedding data. Older app versions ignore these tables; deleting them keeps history. */
 const SEMANTIC_SCHEMA = `
   CREATE TABLE IF NOT EXISTS semantic_sessions (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
@@ -523,12 +537,13 @@ export class SessionGraphStore {
   }
   content(id: string, cursor?: string): ContentPage {
     const page = this.messagePage(id, Number(cursor || 0));
-    let remaining = 64_000, truncated = false;
+    const read = fragmentReader(8_000, 64_000);
+    let truncated = false;
     const fragments = page.messages.flatMap((m) => {
       truncated ||= Boolean(m.partial);
       return m.fragments.flatMap((f) => {
-        const text = f.text.slice(0, Math.min(remaining, 8_000));
-        truncated ||= text.length < f.text.length; remaining -= text.length;
+        const text = read(f);
+        truncated ||= text.length < f.text.length;
         return text ? [{ ...f, text }] : [];
       });
     });
@@ -540,10 +555,11 @@ export class SessionGraphStore {
       const key = fingerprint(['messages', id, session.revision, session.coverage]);
       const offset = pageOffset(options.cursor, key), limit = pageLimit(options.limit);
       const rows = this.messagePage(id, offset, limit);
-      let remaining = 64_000, truncated = false;
+      const read = fragmentReader(64_000, 64_000);
+      let truncated = false;
       const messages = rows.messages.map(message => {
         const fragments = message.fragments.slice(0, 200).map(fragment => {
-          const text = fragment.text.slice(0, remaining); remaining -= text.length;
+          const text = read(fragment);
           truncated ||= text.length < fragment.text.length;
           return { ...fragment, text, truncated: text.length < fragment.text.length };
         });

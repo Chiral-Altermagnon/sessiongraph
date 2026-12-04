@@ -41,6 +41,7 @@
     "dev": "vite --configLoader runner",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
+    "test:search": "node scripts/verify-search.mjs",
     "benchmark:rendering": "node scripts/benchmark-rendering.mjs",
     "benchmark:navigation": "node scripts/benchmark-navigation.mjs",
     "benchmark:publishing": "tsx scripts/benchmark-publishing.ts",

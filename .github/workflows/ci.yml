@@ -17,6 +17,8 @@ jobs:
       - uses: pnpm/action-setup@v4
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @sessiongraph/core typecheck && pnpm typecheck && pnpm test && pnpm build
+      - run: pnpm exec playwright install --with-deps chromium webkit
+      - run: pnpm test:search && SEARCH_BROWSER=webkit pnpm test:search
   site:
     runs-on: ubuntu-24.04
     services:
