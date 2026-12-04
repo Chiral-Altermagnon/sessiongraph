@@ -126,6 +126,7 @@ select option { background: #14211e; color: #e1e8ea; }
 .share-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 20px; }
 .share-actions .share-close { margin-right: auto; }
 .share-actions .primary-button, .share-actions .secondary-button { flex: 0 0 auto; }
+.share-x { text-decoration: none; }
 .share-dialog .share-notice { margin: 14px 0 0; }
 .share-tray { margin-top: 16px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-10); }
 .share-tray p { margin: 0 0 12px; }
