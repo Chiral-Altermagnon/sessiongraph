@@ -4,7 +4,7 @@ import { InteractionAudio } from './audio';
 import { TimelineScene } from './scene';
 import { observeSelects } from './controls';
 import { DEFAULT_PREFERENCES } from './preferences';
-import { newestPublicSessionFirst, publicGraphLayout, publicSessionRecency, validatePublicGraph, type PublicGraph } from './public-graph';
+import { newestPublicSessionFirst, publicGraphLayout, publicSessionRecency, validatePublicGraph, type GraphLabels, type PublicGraph } from './public-graph';
 import { publicModelLabel } from './public-model';
 import { playbackControls } from './playback-controls';
 import { PLAYBACK_DURATION, PLAYBACK_ORBIT_DURATION, PLAYBACK_END_HOLD, playbackDate, playbackSessions, timelineBuckets } from './playback';
@@ -24,9 +24,11 @@ const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFracti
 let viewerSequence = 0;
 
 /** Shared desktop publication preview and web explorer. All inspection is in-memory public data. */
-export function createPublicViewer(host: HTMLElement, input: PublicGraph, options: { fullscreen?: boolean; sourceIconBase?: string; profileCard?: HTMLElement } = {}) {
+export function createPublicViewer(host: HTMLElement, input: PublicGraph, options: { fullscreen?: boolean; sourceIconBase?: string; profileCard?: HTMLElement; compact?: boolean; labels?: GraphLabels } = {}) {
   let value = validatePublicGraph(input);
-  let graph = publicGraphLayout(value);
+  const layout = (included?: ReadonlySet<number>) => publicGraphLayout(value, included, options.labels);
+  const titleOf = (id: number) => options.labels?.sessions[id] ?? `Session ${id + 1}`;
+  let graph = layout();
   let projects = new Map(graph.lanes.flatMap(lane => lane.nodes.map(node => [Number(node.session.projectID), lane.label] as const)));
   host.classList.add('public-viewer');
   host.dataset.graphAudio = '';
@@ -62,9 +64,10 @@ export function createPublicViewer(host: HTMLElement, input: PublicGraph, option
   const project = $<HTMLSelectElement>('[data-project]'), harness = $<HTMLSelectElement>('[data-harness]'), speed = $<HTMLSelectElement>('[data-speed]');
   const scrubber = part('scrubber') as HTMLInputElement, play = part('play') as HTMLButtonElement;
   const motionQuery = matchMedia('(prefers-reduced-motion: reduce)'), events = new AbortController();
-  const preferences = { ...DEFAULT_PREFERENCES, focusDimming: false, messageDots: value.settings.messageTimestamps };
+  const preferences = { ...DEFAULT_PREFERENCES, focusDimming: false, messageDots: value.settings.messageTimestamps,
+    ...(options.compact && { muted: true, nodeScale: 165, trailOpacity: 82, bloom: 23, constellations: 'all' as const }) };
   const audio = new InteractionAudio(preferences, () => {}, host);
-  const defaultDays = () => value.settings.timestamps ? 'ytd' : 0;
+  const defaultDays = () => value.settings.timestamps && !options.compact ? 'ytd' : 0;
   let scene: TimelineScene | undefined, selected: number | null = null, visible = value.sessions, days: number | 'ytd' = defaultDays();
   let frame = 0, playing = false, progress = 1, outro = 0, last = 0, disposed = false, markers: TimelineSummary[] = [];
   let panels: { browser: boolean; details: boolean } | undefined;
@@ -72,7 +75,15 @@ export function createPublicViewer(host: HTMLElement, input: PublicGraph, option
   const setList = (open: boolean) => { browser.hidden = !open; $('[data-sessions]').setAttribute('aria-expanded', String(open)); };
   const setTimeline = (open: boolean) => { timeline.hidden = !open; $('[data-timeline]').setAttribute('aria-expanded', String(open)); };
   const announce = (text: string) => { $('.public-announcement').textContent = text; };
-  const setDetails = (open: boolean) => { details.hidden = !open; const toggle = $('[data-detail]'); toggle.hidden = selected === null; toggle.setAttribute('aria-expanded', String(open)); };
+  const placeDetails = () => {
+    if (!options.compact || details.hidden) return;
+    const rect = host.getBoundingClientRect(), viewport = window.visualViewport;
+    const top = Math.max(rect.top, viewport?.offsetTop ?? 0);
+    const bottom = Math.min(rect.bottom, viewport ? viewport.offsetTop + viewport.height : window.innerHeight);
+    details.style.setProperty('--visible-top', `${top - rect.top}px`);
+    details.style.setProperty('--visible-height', `${Math.max(0, bottom - top)}px`);
+  };
+  const setDetails = (open: boolean) => { details.hidden = !open; if (open) placeDetails(); const toggle = $('[data-detail]'); toggle.hidden = selected === null; toggle.setAttribute('aria-expanded', String(open)); };
   let colors = new Map<number, string>();
   const virtualList = new VirtualList<PublicGraph['sessions'][number]>(list, {
     key: session => String(session.id),
@@ -81,7 +92,7 @@ export function createPublicViewer(host: HTMLElement, input: PublicGraph, option
       const item = document.createElement('div'), button = document.createElement('button'), title = document.createElement('span'), subtitle = document.createElement('small');
       item.setAttribute('role', 'listitem'); item.setAttribute('aria-posinset', String(index + 1)); item.setAttribute('aria-setsize', String(visible.length));
       button.type = 'button'; button.dataset.session = String(session.id); button.setAttribute('aria-pressed', String(selected === session.id));
-      button.style.setProperty('--session-color', colors.get(session.id) || '#b0e9d6'); title.textContent = `Session ${session.id + 1}`;
+      button.style.setProperty('--session-color', colors.get(session.id) || '#b0e9d6'); title.textContent = titleOf(session.id);
       if (session.harness) subtitle.append(sourceIconElement(session.harness, options.sourceIconBase));
       const text = document.createElement('span'); text.textContent = [projects.get(session.group), session.model].filter(Boolean).join(' · '); subtitle.append(text);
       button.append(title, subtitle); button.onclick = () => select(String(session.id)); item.append(button);
@@ -94,6 +105,7 @@ export function createPublicViewer(host: HTMLElement, input: PublicGraph, option
     host.classList.remove('playback-mode');
     if (panels) { setList(panels.browser); setDetails(panels.details && selected !== null); panels = undefined; }
     scene?.setPlaying(false); play.innerHTML = icon('play'); play.setAttribute('aria-label', 'Play timeline');
+    if (options.compact && progress < 1) { progress = 1; update(); }
   }
   /** Published similarity pairs, strongest first, keyed like the layout's session IDs. */
   const strongLinks = () => [...(value.links ?? [])].sort((x, y) => y[2] - x[2]).map(([a, b, score]): [string, string, number] => [String(a), String(b), score]);
@@ -104,13 +116,13 @@ export function createPublicViewer(host: HTMLElement, input: PublicGraph, option
     scene?.select(selected === null ? null : String(selected));
     // The selected session's strongest published matches, as constellations.
     if (selected !== null) scene?.setConstellations(String(selected), (value.links ?? []).filter(([a, b, score]) => (a === selected || b === selected) && score >= .65)
-      .slice(0, 5).map(([a, b, score]) => { const other = a === selected ? b : a; return { id: String(other), score, title: `Session ${other + 1}` }; }));
+      .slice(0, 5).map(([a, b, score]) => { const other = a === selected ? b : a; return { id: String(other), score, title: titleOf(other) }; }));
     scene?.setEvents([]); markers = []; body.replaceChildren(); setDetails(selected !== null);
     for (const card of list.querySelectorAll<HTMLButtonElement>('button')) card.setAttribute('aria-pressed', String(card.dataset.session === String(selected)));
     if (selected === null || !session) return;
     if (host.clientWidth < 1000) setList(false);
     progress = 1; update();
-    $('[data-session-heading]').textContent = `Session ${session.id + 1}`;
+    $('[data-session-heading]').textContent = titleOf(session.id);
     if (session.harness) { const badge = document.createElement('div'); badge.className = 'public-source-badge'; badge.append(sourceIconElement(session.harness, options.sourceIconBase), sourceName(session.harness)); body.append(badge); }
     const rows: [IconName, string, string][] = [['folder', 'Project', projects.get(session.group) || 'Unknown']];
     if ('model' in session) rows.push(['cpu', 'Model', publicModelLabel(session)]);
@@ -121,7 +133,7 @@ export function createPublicViewer(host: HTMLElement, input: PublicGraph, option
     body.insertAdjacentHTML('beforeend', sessionInfo(rows));
     for (const [label, parent, symbol] of [['Fork of', session.fork, 'git-fork'], ['Child of', session.parent, 'network']] as const) if (parent !== null) {
       const button = document.createElement('button'); button.className = 'public-relation'; button.type = 'button'; button.dataset.related = String(parent);
-      button.innerHTML = icon(symbol); button.append(`${label} Session ${parent + 1}`);
+      button.innerHTML = icon(symbol); button.append(`${label} ${titleOf(parent)}`);
       button.disabled = !visible.some(s => s.id === parent); button.onclick = () => select(String(parent)); body.append(button);
     }
     if (session.messageTimes?.values.length) {
@@ -131,8 +143,8 @@ export function createPublicViewer(host: HTMLElement, input: PublicGraph, option
       markers = session.messageTimes.values.map((time, index) => ({ id: `public-${index}`, ordinal: index, kind: 'message', name: 'Message', role: 'user', time, timeSource: 'recorded', preview: '' }));
       scene?.setEvents(markers);
     }
-    scene?.focus(String(session.id));
-    announce(`Selected Session ${session.id + 1}.`);
+    if (!options.compact) scene?.focus(String(session.id));
+    announce(`Selected ${titleOf(session.id)}.`);
   }
   function renderList() {
     $('[data-count]').textContent = number(visible.length);
@@ -162,7 +174,7 @@ export function createPublicViewer(host: HTMLElement, input: PublicGraph, option
       const created = s.timestamps?.created ?? 0;
       return (!project.value || String(s.group) === project.value) && (!harness.value || s.harness === harness.value) && created >= earliest && created <= latest;
     }).sort(newestPublicSessionFirst);
-    if (!reuseLayout || visible.length !== value.sessions.length) graph = publicGraphLayout(value, new Set(visible.map(s => s.id)));
+    if (!reuseLayout || visible.length !== value.sessions.length) graph = layout(new Set(visible.map(s => s.id)));
     sessionCount = playbackSessions(graph.nodes.map(n => n.session)); tokens = playbackTokens(graph.nodes.map(n => n.session), { allSources: true });
     scene?.setGraph(graph, true); scene?.setStrongLinks(strongLinks()); select(null);
     const buckets = timelineBuckets(graph.nodes.map(n => sessionEnd(n.session)), graph.start, graph.end), max = Math.max(1, ...buckets);
@@ -176,11 +188,11 @@ export function createPublicViewer(host: HTMLElement, input: PublicGraph, option
       onSelect: id => { select(id); if (id !== null) void audio.play('select'); }, onPlaybackInterrupt: stop,
       onHover: (node, x, y) => {
         const tooltip = $('.public-tooltip'); tooltip.hidden = !node;
-        if (node) { const rect = host.getBoundingClientRect(); tooltip.textContent = node.session.title; tooltip.style.left = `${Math.max(8, Math.min(host.clientWidth - 135, x - rect.left + 14))}px`; tooltip.style.top = `${Math.max(8, y - rect.top - 35)}px`; }
+        if (node) { tooltip.textContent = node.session.title; tooltip.style.left = `${Math.max(8, Math.min(host.clientWidth - tooltip.offsetWidth - 8, x + 14))}px`; tooltip.style.top = `${Math.max(8, y - 35)}px`; }
       },
       onEvent: id => { const marker = markers.find(m => m.id === id); if (marker) { scene?.focusEvent(marker); announce(date(marker.time)); } },
       onEventHover() {},
-    }, { panels: [browser, details, timeline, ...(options.profileCard ? [options.profileCard] : [])], focusTop: 80 });
+    }, { panels: [browser, details, timeline, ...(options.profileCard ? [options.profileCard] : [])], focusTop: 80, transparent: options.compact, boundedCamera: options.compact });
     scene.applyPreferences(preferences);
   } catch {
     canvas.textContent = '3D rendering is unavailable. Explore sessions in the panel.';
@@ -219,14 +231,19 @@ export function createPublicViewer(host: HTMLElement, input: PublicGraph, option
     mute.setAttribute('aria-label', sound.label); mute.setAttribute('aria-pressed', String(preferences.muted));
     if (!preferences.muted) void audio.play();
   };
-  const applyMotion = () => scene?.applyPreferences(preferences);
+  const applyMotion = () => {
+    scene?.applyPreferences(preferences);
+    if (options.compact && motionQuery.matches && playing) stop();
+  };
   motionQuery.addEventListener('change', applyMotion, { signal: events.signal });
   const animate = (now: number) => {
     if (disposed || !playing) return;
     const delta = Math.max(0, now - last); last = now;
     if (progress < 1) progress = Math.min(1, progress + delta * Number(speed.value) / PLAYBACK_DURATION); else outro += delta;
-    update(); scene?.setPlaybackOutro(progress >= 1 ? Math.min(1, outro / PLAYBACK_ORBIT_DURATION) : null);
-    if (progress >= 1 && outro >= PLAYBACK_ORBIT_DURATION + PLAYBACK_END_HOLD) stop(); else frame = requestAnimationFrame(animate);
+    update();
+    const orbitDuration = options.compact ? 0 : PLAYBACK_ORBIT_DURATION;
+    if (orbitDuration) scene?.setPlaybackOutro(progress >= 1 ? Math.min(1, outro / orbitDuration) : null);
+    if (progress >= 1 && outro >= orbitDuration + PLAYBACK_END_HOLD) stop(); else frame = requestAnimationFrame(animate);
   };
   play.onclick = () => {
     if (playing) return stop();
@@ -242,18 +259,57 @@ export function createPublicViewer(host: HTMLElement, input: PublicGraph, option
     if (help.open) return;
     if ((event.target as HTMLElement).matches('input, select, textarea') || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key.toLowerCase() === 'f') { event.preventDefault(); fit(); }
-    if (event.key === 'Escape') select(null);
-    if (event.code === 'Space' && !(event.target as HTMLElement).closest('button, summary')) { event.preventDefault(); play.click(); }
+    if (event.key === 'Escape') { select(null); if (options.compact) fit(); }
+    if (options.compact && (event.key === 'ArrowRight' || event.key === 'ArrowLeft') && visible.length) {
+      event.preventDefault();
+      const step = event.key === 'ArrowRight' ? 1 : -1;
+      const index = selected === null ? (step > 0 ? -1 : 0) : visible.findIndex(s => s.id === selected);
+      select(String(visible[(index + step + visible.length) % visible.length].id));
+    }
+    if (event.code === 'Space' && (!options.compact || playing) && !(event.target as HTMLElement).closest('button, summary')) {
+      event.preventDefault(); play.click();
+    }
   }, { signal: events.signal });
   document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); syncSuspended(); }, { signal: events.signal });
-  const observer = new IntersectionObserver(([entry]) => { inView = entry.isIntersecting; if (!inView) stop(); syncSuspended(); }); observer.observe(host);
-  if (host.clientWidth < 760) setList(false);
+  let introPending = Boolean(options.compact && scene);
+  const observer = new IntersectionObserver(([entry]) => {
+    inView = entry.isIntersecting;
+    if (!inView) stop();
+    syncSuspended();
+    if (inView && introPending && !document.hidden) {
+      introPending = false;
+      if (!motionQuery.matches) play.click();
+    }
+  }); observer.observe(host);
+  if (options.compact) {
+    const listen = { passive: true, signal: events.signal };
+    window.addEventListener('scroll', placeDetails, listen);
+    window.addEventListener('resize', placeDetails, listen);
+    window.visualViewport?.addEventListener('resize', placeDetails, listen);
+    window.visualViewport?.addEventListener('scroll', placeDetails, listen);
+    setTimeline(false);
+    $('.public-view-controls').hidden = true;
+    $('[data-focus]').hidden = true;
+    $('.public-hints').hidden = true;
+    if (scene) {
+      $('.public-left').hidden = true;
+      const surface = $<HTMLCanvasElement>('canvas');
+      surface.setAttribute('aria-label', 'Example session graph. Drag to rotate. Pinch or hold Ctrl while scrolling to zoom. Press F to fit. Use the arrow keys to inspect sessions. Press Space to skip the animation.');
+      surface.style.touchAction = 'pan-y';
+      // Keep native page scrolling even after selecting a node. Trackpad pinches
+      // arrive as Ctrl-wheel events and go through to the graph's zoom handler.
+      surface.addEventListener('wheel', event => {
+        if (!event.ctrlKey) event.stopImmediatePropagation();
+      }, { capture: true, passive: true, signal: events.signal });
+    }
+  }
+  if (options.compact || host.clientWidth < 760) setList(!scene);
   filter(true); applyMotion();
   const disposeSelects = observeSelects(host);
   return {
     diagnostics: () => ({ ...scene?.diagnostics(), playing, progress, outro, selected }),
     setData(input: PublicGraph) {
-      value = validatePublicGraph(input); graph = publicGraphLayout(value);
+      value = validatePublicGraph(input); graph = layout();
       projects = new Map(graph.lanes.flatMap(lane => lane.nodes.map(node => [Number(node.session.projectID), lane.label] as const)));
       preferences.messageDots = value.settings.messageTimestamps; days = defaultDays(); selected = null;
       populateFilters(); filter(true); applyMotion();

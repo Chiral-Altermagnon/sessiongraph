@@ -26,7 +26,7 @@
     <canvas class="graph-background" aria-hidden="true"></canvas>
     <a class="skip-link" href="#main">Skip to content</a>
     <div class="page-shell">
-      <header class="header">
+      <header class="header header-compact">
         <a class="brand" href="/" aria-label="SessionGraph home">
           <img src="/assets/brand/mark.svg" width="32" height="32" alt="">
           <span>SessionGraph</span>
@@ -41,9 +41,9 @@
       <main id="main">
         <section class="hero" aria-labelledby="hero-title">
           <div class="hero-copy">
-            <h1 id="hero-title">Visualize your<br><span>coding agent history</span></h1>
+            <h1 id="hero-title">Visualize &amp; search<br><span>your coding agent history</span></h1>
             <div class="hero-intro">
-              <p>Bring all your coding agent sessions together. Visualize them in a graph and compare with your friends. Fully local and private.</p>
+              <p>Bring all your coding agent sessions together in one interactive graph. Compare with your friends and colleagues.</p>
               <div class="hero-actions">
                 <div class="command-box"><span class="command-prompt" aria-hidden="true">$</span><code>npx sessiongraph</code><button type="button" data-copy-command aria-label="Copy npx sessiongraph"><!-- icon:copy copy-idle --><!-- icon:check copy-done --><span class="command-copy-hint" aria-hidden="true">Copy command</span></button></div>
                 <a class="explore-cta" href="/explore">Explore graphs <!-- icon:arrow-up-right --></a>
@@ -51,14 +51,25 @@
             </div>
           </div>
 
-          <figure class="product" id="demo">
-            <div class="product-screen">
-              <video id="product-video" width="1280" height="800" autoplay loop muted playsinline preload="metadata" poster="/assets/sessiongraph.webp" aria-label="SessionGraph showing a branching graph of coding sessions, searchable conversations, and timeline playback using synthetic sessions.">
-                <source src="/assets/demo.mp4" type="video/mp4">
-                <img src="/assets/sessiongraph.webp" width="1600" height="1000" alt="SessionGraph showing a branching graph of coding sessions and a timeline.">
-              </video>
-            </div>
+          <figure class="hero-graph" id="demo" aria-label="Interactive graph of example sessions">
+            <div id="landing-graph"><noscript>Enable JavaScript to explore the example sessions.</noscript></div>
+            <figcaption class="graph-gestures"><span>Click a session · Drag to rotate · Pinch or Ctrl + scroll to zoom</span><span>Tap a session · Pinch to zoom · Swipe up to keep reading</span></figcaption>
           </figure>
+        </section>
+
+        <section class="sources" aria-labelledby="sources-title">
+          <h2 class="landing-section-title" id="sources-title">Supports your harness</h2>
+          <p class="sources-intro">SessionGraph normalizes each harness’s session format so you can search and explore them all together.</p>
+          <ul class="source-list">
+            <!-- featured-sources -->
+          </ul>
+          <details class="more-sources">
+            <summary aria-label="All supported sources"><!-- icon:chevron-down --></summary>
+            <ul class="source-list">
+              <!-- more-sources -->
+            </ul>
+          </details>
+          <a class="text-link" href="https://github.com/arvindell/sessiongraph/blob/main/docs/import-coverage.md">All sources &amp; coverage <!-- icon:arrow-up-right --></a>
         </section>
 
         <section class="downloads" id="download" aria-labelledby="download-title">
@@ -70,7 +81,6 @@
               <p>Paste this into your terminal to open SessionGraph.</p>
             </div>
             <div class="install-terminal">
-              <div class="install-terminal-bar"><!-- icon:terminal -->Terminal</div>
               <div class="command-box">
                 <span class="command-prompt" aria-hidden="true">$</span><code>npx sessiongraph</code>
                 <button type="button" data-copy-command aria-label="Copy npx sessiongraph">
@@ -101,20 +111,6 @@
               </div></details>
             </div>
           </div></div>
-        </section>
-
-        <section class="sources" aria-labelledby="sources-title">
-          <h2 class="landing-section-title" id="sources-title">Supports your harness</h2>
-          <ul class="source-list">
-            <!-- featured-sources -->
-          </ul>
-          <details class="more-sources">
-            <summary aria-label="All supported sources"><!-- icon:chevron-down --></summary>
-            <ul class="source-list">
-              <!-- more-sources -->
-            </ul>
-          </details>
-          <a class="text-link" href="https://github.com/arvindell/sessiongraph/blob/main/docs/import-coverage.md">All sources &amp; coverage <!-- icon:arrow-up-right --></a>
         </section>
 
         <section class="session-database" id="session-database" aria-labelledby="database-title">

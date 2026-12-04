@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { renderExplorePage } from '../server/explore-page';
 import { galleryCard, type GalleryEntry } from '../gallery';
 import { publicResponse, purgePublicCache } from '../server/public-cache';
-import { galleryQuery } from '../server/publications';
+import { GALLERY_THUMBNAIL_BYTES, galleryQuery, readGallery } from '../server/publications';
 import { handle } from '../server/handler';
 import { errorResponse } from '../server/error-page';
 import { HttpError } from '../server/security';
@@ -13,22 +13,79 @@ import type { DB } from '../server/db';
 const entry: GalleryEntry = { username: 'sample', sessionCount: 25, tokenCount: 36_000_000_000, tokensPartial: false, updatedAt: '2026-11-27T12:00:00.000Z', revision: 'example-revision' };
 test('Explore HTML includes usable cards, forms and paging before JavaScript runs', async () => {
   const source = await readFile(new URL('../explore.html', import.meta.url), 'utf8');
-  const html = renderExplorePage(source, { graphs: [entry], nextPage: 1 }, { q: 'sample', sort: 'tokens', page: 0 });
+  const html = renderExplorePage(source, { graphs: [entry], nextPage: 1, showControls: true }, { q: 'sample', sort: 'tokens', page: 0 });
   assert.match(html, /id="graph-gallery"[^>]*aria-busy="false"><a class="graph-card"/);
   assert.match(html, /id="gallery-loading" hidden/);
   assert.match(html, /id="gallery-search" value="sample"/);
   assert.match(html, /value="tokens" selected/);
-  assert.match(html, /href="\/explore\?q=sample&amp;sort=tokens&amp;page=1"/);
+  assert.match(html, /href="\/explore\?q=sample&amp;page=1"/);
+  assert.match(html, /id="gallery-controls" class=/);
   assert.match(html, /36B tokens/);
   assert.match(html, /fetchpriority="high"/);
   assert.match(html, /id="gallery-data"/);
   assert.match(galleryCard(entry, 4), /loading="lazy"/);
 });
 
+test('gallery cards show an overlay caption without an updated date or separate body', () => {
+  const html = galleryCard(entry, 0);
+  assert.match(html, /<header class="graph-card-caption"><h2>@sample/);
+  assert.match(html, /25 sessions/);
+  assert.match(html, /36B tokens/);
+  assert.doesNotMatch(html, /graph-card-body|graph-card-date|Updated|<time|2026-11-27/);
+});
+
+test('gallery images arrive in the HTML once, isolated from the document, with metadata-only hydration', async () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>"</script><script>alert(1)</script></text></svg>';
+  const thumbnail = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
+  const source = await readFile(new URL('../explore.html', import.meta.url), 'utf8');
+  const html = renderExplorePage(source, { graphs: [{ ...entry, thumbnail }], nextPage: null, showControls: false }, { q: '', sort: 'tokens', page: 0 });
+  assert.ok(html.includes(`<img src="${thumbnail}"`));
+  assert.equal(html.split(thumbnail).length - 1, 1, 'image bytes are not duplicated in bootstrap data');
+  assert.doesNotMatch(html, /<script>alert|\/api\/profiles\/sample\/thumbnail/);
+  const bootstrap = JSON.parse(html.match(/<script type="application\/json" id="gallery-data">(.*?)<\/script>/s)![1]);
+  assert.deepEqual(bootstrap.result.graphs, [entry]);
+  assert.match(galleryCard({ ...entry, thumbnail: 'javascript:alert(1)' }, 0), /src="\/api\/profiles\/sample\/thumbnail\.svg/);
+});
+
+test('embedded previews respect a per-page byte budget, pagination and current publication revisions', async () => {
+  const row = { ...entry, updatedAt: new Date(entry.updatedAt), tokenCount: 1n };
+  const large = ' '.repeat(GALLERY_THUMBNAIL_BYTES);
+  const rows = [
+    { ...row, username: 'large', thumbnail: large },
+    { ...row, username: 'overflow', thumbnail: '<svg/>' },
+    ...Array.from({ length: 10 }, (_, i) => ({ ...row, username: `missing-${i}`, thumbnail: null })),
+    { ...row, username: 'next-page', thumbnail: large },
+  ];
+  const db = { $queryRaw: async (query: { sql: string }) => query.sql.includes('SELECT EXISTS') ? [{ showControls: true }] : rows } as unknown as DB;
+  const result = await readGallery(db, { q: '', sort: 'tokens', page: 0 });
+  assert.equal(result.graphs.length, 12);
+  assert.equal(result.nextPage, 1);
+  assert.equal(Buffer.from(result.graphs[0].thumbnail!.split(',')[1], 'base64').byteLength, GALLERY_THUMBNAIL_BYTES);
+  assert.ok(result.graphs.slice(1).every(graph => graph.thumbnail === undefined));
+  assert.match(galleryCard(result.graphs[1], 1), /src="\/api\/profiles\/overflow\/thumbnail\.svg/);
+  const oversized = { ...row, thumbnail: large + 'x' };
+  const stale = { ...row, revision: null, thumbnail: '<svg/>' };
+  const small = { ...row, thumbnail: '<svg/>' };
+  const changed = { $queryRaw: async (query: { sql: string }) => query.sql.includes('SELECT EXISTS') ? [{ showControls: false }] : [oversized, stale, small] } as unknown as DB;
+  const current = await readGallery(changed, { q: '', sort: 'tokens', page: 0 });
+  assert.equal(current.graphs[0].thumbnail, undefined);
+  assert.equal(current.graphs[1].thumbnail, undefined);
+  assert.equal(current.previewsPending, true);
+  assert.equal(Buffer.from(current.graphs[2].thumbnail!.split(',')[1], 'base64').toString(), '<svg/>');
+});
+
+test('small galleries hide search and sort, even when there is a second page', async () => {
+  const source = await readFile(new URL('../explore.html', import.meta.url), 'utf8');
+  const html = renderExplorePage(source, { graphs: [entry], nextPage: 1, showControls: false }, galleryQuery(new URL('https://example.com/explore')));
+  assert.match(html, /id="gallery-controls" hidden/);
+  assert.match(html, /value="tokens" selected/);
+  assert.match(html, /href="\/explore\?page=1"/);
+});
+
 test('server-rendered content and bootstrap data cannot break out of HTML', async () => {
   const source = await readFile(new URL('../explore.html', import.meta.url), 'utf8');
   const hostile = { ...entry, username: '</script><img src=x onerror=alert(1)>' };
-  const html = renderExplorePage(source, { graphs: [hostile], nextPage: null }, { q: '"><script>oops</script>', sort: 'updated', page: 0 });
+  const html = renderExplorePage(source, { graphs: [hostile], nextPage: null, showControls: true }, { q: '"><script>oops</script>', sort: 'updated', page: 0 });
   assert.doesNotMatch(html, /<img src=x|<script>oops|<\/script><img/);
   assert.match(html, /\\u003c\/script>/);
 });

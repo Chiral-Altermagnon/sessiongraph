@@ -28,6 +28,11 @@ import { eventIcon } from './event-icons';
 
 type Label = { element: HTMLDivElement; point: THREE.Vector3; priority?: boolean; month?: boolean; constellation?: boolean; visible?: boolean; transform?: string; x?: number; y?: number };
 const gridY = -105, gridDepth = 70;
+// Look back along time (+X) from the recent end: new branches in front,
+// older sessions receding to screen right.
+const heroOverviewYaw = THREE.MathUtils.degToRad(132);
+const heroOverviewElevation = THREE.MathUtils.degToRad(9);
+const heroOverviewTime = .69;
 
 function clearGroup(group: THREE.Group) {
   group.traverse((object) => {
@@ -92,6 +97,9 @@ export class TimelineScene {
   private resizeObserver: ResizeObserver;
   private targetPosition?: THREE.Vector3;
   private targetLook?: THREE.Vector3;
+  private frameTrails: { start: number; end: THREE.Vector3 }[] = [];
+  private framePoint = new THREE.Vector3();
+  private manualFraming = false;
   private playing = false;
   private playbackPath?: THREE.CatmullRomCurve3;
   private playbackRadii: number[] = [];
@@ -101,6 +109,7 @@ export class TimelineScene {
   private playbackOutro: number | null = null;
   private playbackOrbit?: { theta: number; phi: number; radius: number; focus: THREE.Vector3; incomingTurnsPerSecond: number };
   private playbackYawSpeed = 0;
+  private captureDistanceScale = 1;
   private glowMaterial?: THREE.ShaderMaterial;
   private glowPositions?: THREE.BufferAttribute;
   private time = 0;
@@ -155,7 +164,7 @@ export class TimelineScene {
     /** Similarity arcs are interactive only when these are provided. */
     onLinkHover?: (link: SimilarityLink | null, x: number, y: number) => void;
     onLink?: (link: SimilarityLink) => void;
-  }, private options: { manual?: boolean; panels?: HTMLElement[]; focusTop?: number } = {}) {
+  }, private options: { manual?: boolean; panels?: HTMLElement[]; focusTop?: number; transparent?: boolean; boundedCamera?: boolean } = {}) {
     this.onSelect = callbacks.onSelect;
     this.onHover = callbacks.onHover;
     this.onEvent = callbacks.onEvent;
@@ -168,7 +177,7 @@ export class TimelineScene {
     this.renderer.setPixelRatio(Math.min(Math.max(devicePixelRatio, 1.5), 2));
     this.renderer.localClippingEnabled = true;
     // Linear background stays below bloom and matches the dark surrounding UI.
-    this.renderer.setClearColor(new THREE.Color().setRGB(0.001, 0.0017, 0.0024), 1);
+    this.renderer.setClearColor(options.transparent ? 0 : new THREE.Color().setRGB(0.001, 0.0017, 0.0024), options.transparent ? 0 : 1);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.domElement.setAttribute('aria-label', 'Interactive 3D session timeline. Drag to orbit, scroll to zoom. Sessions are also available in the list.');
@@ -187,6 +196,7 @@ export class TimelineScene {
     // A second update() can return false even though the camera has moved.
     this.controls.addEventListener('change', () => { this.cameraDirty = true; });
     this.controls.addEventListener('start', () => {
+      this.manualFraming = true;
       this.targetPosition = undefined; this.targetLook = undefined;
       this.focusedSession = null;
       if (this.playing) callbacks.onPlaybackInterrupt();
@@ -210,7 +220,17 @@ export class TimelineScene {
     this.composer.addPass(this.bloom);
     this.smaa = new SMAAPass();
     this.composer.addPass(this.smaa);
-    this.composer.addPass(new OutputPass());
+    const output = new OutputPass();
+    if (options.transparent) {
+      // Bloom writes opaque black around its glow. Reconstruct coverage from
+      // the final display color for the browser's premultiplied-alpha canvas.
+      output.material.fragmentShader = `#define main outputColor\n${output.material.fragmentShader}\n#undef main
+        void main() {
+          outputColor();
+          gl_FragColor.a = max(gl_FragColor.r, max(gl_FragColor.g, gl_FragColor.b));
+        }`;
+    }
+    this.composer.addPass(output);
     // SMAA lookup images are embedded in the module and decode asynchronously.
     // r180 renamed these fields before the corresponding typings were updated.
     const lookups = this.smaa as SMAAPass & { _areaTexture?: THREE.Texture; _searchTexture?: THREE.Texture };
@@ -435,6 +455,7 @@ export class TimelineScene {
     if (!this.graph.nodes.length) return;
     const points = this.graph.nodes.flatMap((node) => [new THREE.Vector3(...node.position), new THREE.Vector3(...node.startPosition)]);
     const overview = new THREE.Box3().setFromPoints(points).getBoundingSphere(new THREE.Sphere());
+    if (this.options.boundedCamera) overview.center.x = progressX(heroOverviewTime, this.graph);
     const centers: THREE.Vector3[] = [];
     const span = Math.max(1, progressX(1, this.graph) - progressX(0, this.graph));
     // Sample the activity frontier once per graph. Recency-weighted framing
@@ -456,7 +477,7 @@ export class TimelineScene {
       const cluster = bounds.isEmpty() ? new THREE.Sphere(center, 0) : bounds.getBoundingSphere(new THREE.Sphere());
       const radius = Math.max(50, cluster.radius + cluster.center.distanceTo(center));
       // Pull back gently for the closing wide shot as the last nodes arrive.
-      const outro = THREE.MathUtils.smoothstep(progress, .86, 1);
+      const outro = this.options.boundedCamera ? THREE.MathUtils.smoothstep(progress, .72, .95) : THREE.MathUtils.smoothstep(progress, .86, 1);
       center.lerp(overview.center, outro);
       centers.push(center);
       this.playbackRadii.push(THREE.MathUtils.lerp(radius, overview.radius + 20, outro));
@@ -471,6 +492,7 @@ export class TimelineScene {
     this.playbackYawSpeed = 0;
     if (!playing) { this.playbackPath = undefined; this.playbackRadii = []; this.camera.clearViewOffset(); }
     if (playing) { this.focusedSession = null; this.camera.clearViewOffset(); }
+    if (playing) this.manualFraming = false;
     if (playing && this.cutoff === 0) { this.nodeBorn.fill(NaN); this.nodeReveal.fill(0); this.revealsActive = true; }
     if (playing && this.motion) {
       if (!this.playbackPath) this.buildPlaybackPath();
@@ -512,11 +534,13 @@ export class TimelineScene {
     const sample = this.cutoff * (this.playbackRadii.length - 1);
     const first = Math.floor(sample), last = Math.min(first + 1, this.playbackRadii.length - 1);
     const radius = THREE.MathUtils.lerp(this.playbackRadii[first], this.playbackRadii[last], sample - first);
-    // A tighter activity shot for both live playback and the export renderer.
-    const distance = THREE.MathUtils.clamp(radius / Math.sin(framingFov) * .84, 110, 1100);
+    // Frame the hero more tightly; video capture can independently bring the graph closer.
+    const shotScale = this.options.boundedCamera ? .62 : .84;
+    const distance = THREE.MathUtils.clamp(radius / Math.sin(framingFov) * shotScale, 110, 1100) * this.captureDistanceScale;
     // Sweep a half-turn around the activity frontier, ending on the far side.
-    const yaw = -.3 + this.cutoff * Math.PI;
-    const elevation = .16 + Math.sin(this.cutoff * Math.PI) * .12;
+    const turn = this.options.boundedCamera ? THREE.MathUtils.smoothstep(this.cutoff, 0, .96) : this.cutoff;
+    const yaw = this.options.boundedCamera ? THREE.MathUtils.lerp(-.3, heroOverviewYaw, turn) : -.3 + turn * Math.PI;
+    const elevation = (this.options.boundedCamera ? heroOverviewElevation : .16) + Math.sin(this.cutoff * Math.PI) * .12;
     const angle = Math.atan2(Math.sin(yaw - this.playbackSphere.theta), Math.cos(yaw - this.playbackSphere.theta));
     const yawStep = angle * -Math.expm1(-3 * delta);
     this.playbackSphere.theta += yawStep;
@@ -807,6 +831,7 @@ export class TimelineScene {
   }
 
   private framePlayback() {
+    if (this.options.boundedCamera) return;
     // Keep the closer graph above the compact date/counters without changing zoom controls.
     this.camera.setViewOffset(this.width, this.height, 0, Math.min(70, this.height * .08), this.width, this.height);
   }
@@ -816,7 +841,7 @@ export class TimelineScene {
     this.camera.clearViewOffset();
     if (!this.graph.nodes.length) return;
     const bounds = new THREE.Box3().setFromPoints(this.graph.nodes.flatMap((node) => [new THREE.Vector3(...node.startPosition), new THREE.Vector3(...node.position)]));
-    if (this.preferences.labels && this.labels.some(label => label.month)) bounds.min.y = Math.min(bounds.min.y, gridY - 12);
+    if (!this.options.boundedCamera && this.preferences.labels && this.labels.some(label => label.month)) bounds.min.y = Math.min(bounds.min.y, gridY - 12);
     const size = bounds.getSize(new THREE.Vector3());
     const center = bounds.getCenter(new THREE.Vector3());
     const tangent = 2 * Math.tan(THREE.MathUtils.degToRad(22.5));
@@ -825,6 +850,44 @@ export class TimelineScene {
     const distance = Math.max(vertical, horizontal, 100) + size.z / 2 + 20;
     this.targetLook = center;
     this.targetPosition = center.clone().add(new THREE.Vector3(18, 45, distance));
+    if (this.options.boundedCamera) {
+      this.manualFraming = false;
+      center.x = progressX(heroOverviewTime, this.graph);
+      this.targetPosition.setFromSphericalCoords(distance * .68, Math.PI / 2 - heroOverviewElevation, heroOverviewYaw).add(center);
+      this.frameTrails = this.graph.nodes.map(node => ({
+        start: node.startPosition[0], end: new THREE.Vector3(...node.position),
+      }));
+      // Keep the hero explorable around its fitted center, even after a long pan.
+      const fitDistance = center.distanceTo(this.targetPosition);
+      this.controls.cursor.copy(center);
+      this.controls.maxTargetRadius = size.length() * .5;
+      this.controls.minDistance = fitDistance * .15;
+      this.controls.maxDistance = fitDistance * 1.7;
+    }
+  }
+
+  /** Fit actual trails, rather than backing away from empty corners of their bounding box. */
+  private containGraph() {
+    this.camera.updateMatrixWorld();
+    const tanY = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * .97;
+    const tanX = tanY * this.camera.aspect;
+    const frontier = this.playing ? this.clipPlane.constant : Infinity;
+    // Ease forthcoming branches into the fit before they appear, so an outlying
+    // session doesn't force the camera backward on its first visible frame.
+    const lookAhead = (progressX(1, this.graph) - progressX(0, this.graph)) * .06;
+    // Leave clearance around each trail for fork curves and glowing heads.
+    const padX = 8 * Math.hypot(1, 1 / tanX), padY = 8 * Math.hypot(1, 1 / tanY);
+    let retreat = 0;
+    for (const { start, end } of this.frameTrails) {
+      if (start > frontier + lookAhead) continue;
+      const weight = start <= frontier ? 1 : THREE.MathUtils.smoothstep(frontier, start - lookAhead, start);
+      for (let i = 0; i < 2; i++) {
+        const p = this.framePoint.set(i === 0 ? start : Math.max(start, Math.min(end.x, frontier)), end.y, end.z)
+          .applyMatrix4(this.camera.matrixWorldInverse);
+        retreat = Math.max(retreat, weight * Math.max(Math.abs(p.x) / tanX + p.z + padX, Math.abs(p.y) / tanY + p.z + padY));
+      }
+    }
+    if (retreat > .0001) this.camera.translateZ(retreat);
   }
 
   setMotion(enabled: boolean) {
@@ -1097,6 +1160,7 @@ export class TimelineScene {
     const ratio = Math.min(desired, Math.sqrt(budget / (width * height)), this.renderer.capabilities.maxTextureSize / Math.max(width, height));
     if (this.renderer.getPixelRatio() !== ratio) { this.renderer.setPixelRatio(ratio); this.composer.setPixelRatio(ratio); }
     this.camera.aspect = width / height;
+    if (this.options.boundedCamera) this.reset();
     if (this.playing && this.motion) this.framePlayback();
     else if (this.camera.view?.enabled) this.frameFocus();
     this.camera.updateProjectionMatrix();
@@ -1130,6 +1194,8 @@ export class TimelineScene {
       if (this.camera.position.distanceTo(this.targetPosition) < 0.05) { this.targetPosition = undefined; this.targetLook = undefined; }
     }
     this.controls.update();
+    // Keep the intro and fitted view in frame; let deliberate close-ups extend past the edges.
+    if (this.options.boundedCamera && !this.manualFraming && (this.cameraDirty || animatingCamera || this.dirty)) this.containGraph();
     const changed = this.cameraDirty;
     if (changed || animatingCamera) this.cameraSettlesAt = this.time + .15;
     // Balanced navigation retains geometry MSAA, supersampling, and node halos.
@@ -1219,6 +1285,7 @@ export class TimelineScene {
   /** A separate manual scene uses fixed simulation steps, never wall-clock recording. */
   prepareCapture() {
     this.setPlaying(false);
+    this.captureDistanceScale = .8;
     this.time = 0; this.graphBorn = 0;
     this.particles.reset();
     // Wide HDR bloom and overlapping halos wash out dense libraries.
@@ -1232,6 +1299,7 @@ export class TimelineScene {
     }
     this.reset();
     if (this.targetPosition && this.targetLook) { this.camera.position.copy(this.targetPosition); this.controls.target.copy(this.targetLook); }
+    this.camera.position.sub(this.controls.target).multiplyScalar(this.captureDistanceScale).add(this.controls.target);
     this.targetPosition = undefined; this.targetLook = undefined;
     this.controls.enableDamping = false; this.controls.update();
     this.setCutoff(0); this.setPlaying(true);

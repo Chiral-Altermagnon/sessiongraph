@@ -79,7 +79,7 @@ test('public API authentication, ownership, publication and organization lifecyc
       assert.equal(await db.publicationPreview.count(), 0);
     });
     await t.test('gallery pagination and thumbnails expose only current public snapshots and honor disabled fields', async () => {
-      assert.deepEqual(await (await request('graphs')).json(), { graphs: [], nextPage: null });
+      assert.deepEqual(await (await request('graphs')).json(), { graphs: [], nextPage: null, showControls: false });
       const partial = publishableGraph([{ ...blankSession('opencode', 'secret-a'), tokens: 123 }, { ...blankSession('codex', 'secret-b'), tokens: null }], DEFAULT_PUBLISHING);
       const hidden = publishableGraph([blankSession('opencode', 'private')], { tokens: false, timestamps: false, messageCounts: false, messageTimestamps: false, model: false, harness: false, similarity: false });
       await request('publication', 'PUT', { confirmed: true, graph: partial }, 'alice');
@@ -97,13 +97,19 @@ test('public API authentication, ownership, publication and organization lifecyc
       const first = await request('graphs'); assert.equal(first.headers.get('vercel-cache-tag'), 'public-gallery');
       const a = await first.json(), b = await (await request(`graphs?page=${a.nextPage}`)).json();
       assert.equal(a.graphs.length, 12); assert.equal(a.nextPage, 1); assert.equal(b.graphs.length, 1); assert.equal(b.nextPage, null);
+      assert.equal(a.showControls, false); assert.equal(b.showControls, false);
       const rows = [...a.graphs, ...b.graphs]; assert.equal(new Set(rows.map(r => r.username)).size, 13);
-      for (const row of rows) assert.deepEqual(Object.keys(row).sort(), ['revision', 'sessionCount', 'tokenCount', 'tokensPartial', 'updatedAt', 'username']);
+      for (const row of rows) {
+        assert.deepEqual(Object.keys(row).sort(), ['revision', 'sessionCount', 'thumbnail', 'tokenCount', 'tokensPartial', 'updatedAt', 'username']);
+        assert.match(row.thumbnail, /^data:image\/svg\+xml;base64,/);
+      }
       assert.equal(rows.find(r => r.username === 'alice').tokenCount, 123); assert.equal(rows.find(r => r.username === 'alice').tokensPartial, true);
       assert.equal(rows.find(r => r.username === 'bob').tokenCount, null);
       assert.doesNotMatch(JSON.stringify(rows), /secret-a|secret-b|private|accountId|graph"|hash/);
       const image = await request('profiles/alice/thumbnail.svg'); assert.equal(image.status, 200); assert.equal(image.headers.get('vercel-cache-tag'), 'public-profile:alice');
-      assert.equal(image.headers.get('content-type'), 'image/svg+xml'); assert.match(await image.text(), /^<svg/);
+      assert.equal(image.headers.get('content-type'), 'image/svg+xml');
+      const svg = await image.text(); assert.match(svg, /^<svg/);
+      assert.equal(Buffer.from(rows.find(r => r.username === 'alice').thumbnail.split(',')[1], 'base64').toString(), svg);
       assert.equal(queries.some(sql => /\."graph"/.test(sql)), false, 'gallery and thumbnail reads never fetch compressed graphs');
       const search = await (await request('graphs?q=%40ALIce')).json();
       assert.deepEqual(search.graphs.map((r: any) => r.username), ['alice']);
@@ -112,6 +118,7 @@ test('public API authentication, ownership, publication and organization lifecyc
       const bySessions = await (await request('graphs?sort=sessions')).json();
       assert.equal(bySessions.graphs[0].username, 'alice');
       const byTokens = await (await request('graphs?sort=tokens')).json();
+      assert.deepEqual(a, byTokens, 'token count is the default order');
       const lastTokens = await (await request(`graphs?sort=tokens&page=${byTokens.nextPage}`)).json();
       assert.equal(lastTokens.graphs.at(-1).username, 'bob', 'unknown token totals sort after known totals');
       const secondTokens = await (await request('graphs?sort=tokens')).json();
@@ -123,6 +130,11 @@ test('public API authentication, ownership, publication and organization lifecyc
       await request('publication', 'DELETE', undefined, 'alice');
       assert.equal((await request('profiles/alice/thumbnail.svg')).status, 404);
       assert.equal((await (await request('graphs')).json()).graphs.some((r: any) => r.username === 'alice'), false);
+      for (let i = 11; i < 19; i++) {
+        await db.account.create({ data: { id: `gallery-${i}`, username: `gallery-${i}` } });
+        await db.publication.create({ data: { accountId: `gallery-${i}`, graph: gzipSync(JSON.stringify(graph)) } });
+        if (i >= 17) assert.equal((await (await request('graphs?q=bob')).json()).showControls, i === 18, 'the threshold uses all public graphs, not search matches');
+      }
       await db.publication.deleteMany(); await db.publicationPreview.deleteMany(); await db.account.deleteMany({ where: { id: { startsWith: 'gallery-' } } });
     });
     await t.test('missing, stale, or unavailable previews never hide published graphs or serve stale statistics', async () => {
@@ -140,6 +152,7 @@ test('public API authentication, ownership, publication and organization lifecyc
         assert.equal(data.previewsPending, true);
         for (const row of data.graphs) {
           assert.equal(row.sessionCount, null); assert.equal(row.tokenCount, null); assert.equal(row.revision, null);
+          assert.equal(row.thumbnail, undefined);
         }
       }
       const thumbnail = await request('profiles/alice/thumbnail.svg');
@@ -156,6 +169,7 @@ test('public API authentication, ownership, publication and organization lifecyc
         const data = await response.json();
         assert.deepEqual(data.graphs.map((row: any) => row.username), ['alice']);
         assert.equal(data.graphs[0].sessionCount, null);
+        assert.equal(data.graphs[0].thumbnail, undefined);
         assert.equal((await request('profiles/alice/thumbnail.svg')).status, 200);
         assert.equal((await request('profiles/missing/thumbnail.svg')).status, 404);
         assert.deepEqual((await (await request('profiles/alice')).json()).graph, graph);

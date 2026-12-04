@@ -6,6 +6,8 @@ import { iconElement } from '@sessiongraph/core/icons';
 import { shareHeader } from './share-modes';
 import type { preloadPublishingAccount } from './publishing-account';
 import { requestLocal } from './local-api';
+import { publishedGraphShare } from './publishing-share';
+import { shareCancelled } from './share-files';
 
 export function createPublishing(visibility: () => void, exportAnimation: () => void, account: ReturnType<typeof preloadPublishingAccount>) {
   const dialog = document.createElement('dialog'); dialog.className = 'publishing-dialog'; dialog.setAttribute('aria-labelledby', 'publishing-title');
@@ -16,19 +18,27 @@ export function createPublishing(visibility: () => void, exportAnimation: () => 
     <div class="publishing-error" hidden><p role="alert" data-preview-error></p><button class="secondary-button" data-retry>Retry preview</button></div>
     <div class="publishing-preview"></div><pre class="publishing-json" id="publishing-json" tabindex="0" aria-label="Public graph JSON" hidden></pre>
     <p role="status" class="publishing-status"></p>
-    <footer><a class="publishing-link text-button" target="_blank" rel="noopener noreferrer" hidden>View profile ↗</a><button class="text-button" data-remove hidden>Unpublish</button><button class="primary-button" data-publish disabled>Publish graph</button></footer>`;
+    <footer><a class="publishing-link text-button" target="_blank" rel="noopener noreferrer" hidden>View profile ↗</a><button class="text-button" data-remove hidden>Unpublish</button><button class="secondary-button" data-share aria-controls="published-share-tray" aria-expanded="false" hidden>Share…</button><button class="primary-button" data-publish disabled>Publish graph</button></footer>
+    <section id="published-share-tray" class="share-tray" aria-label="Share published graph" hidden><textarea class="share-caption" aria-label="Share text" readonly rows="3"></textarea><div><button class="secondary-button" data-share-copy>Copy text</button><a class="secondary-button share-x" data-share-x target="_blank" rel="noopener noreferrer">Share in X</a><button class="secondary-button" data-share-system aria-label="Open system sharing" hidden>More…</button></div></section>`;
   document.body.append(dialog);
   dialog.prepend(shareHeader(dialog, 'publish', () => exportAnimation()));
   const $ = <T extends HTMLElement>(selector: string) => dialog.querySelector<T>(selector)!;
   $('.publishing-disclosure').textContent = PUBLIC_GRAPH_DISCLOSURE;
   $('[data-login]').prepend(iconElement('github'));
+  $('[data-share]').prepend(iconElement('share-2'));
   let ids: string[] = [], settings = { ...DEFAULT_PUBLISHING }, viewer: ReturnType<typeof createPublicViewer> | undefined;
   let preview: { id: string; graph: PublicGraph } | undefined, username = account.preloadedUsername, published = false;
   let accountState: 'checking' | 'ready' | 'failed' = 'checking';
   let generation = 0, busy = false, preparing = false, submitted = false, timer = 0, pollBusy = false;
   let loginBusy = false, loginAttempt = 0, connectionUrl: string | undefined;
   let previewController: AbortController | undefined;
+  let shareTarget: ReturnType<typeof publishedGraphShare>, sharing = false;
   const notice = (text: string) => { $('.publishing-status').textContent = text; };
+  const toggleShare = (open: boolean) => {
+    $('#published-share-tray').hidden = !open;
+    $('[data-share]').setAttribute('aria-expanded', String(open));
+    if (open) $('[data-share-copy]').focus();
+  };
   const api = (action: string, method = 'GET', body?: unknown, signal?: AbortSignal) => requestLocal<any>(`/api/sessiongraph/publishing/${action}`,
     'Could not reach publishing.', { method, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000), headers: { 'Content-Type': 'application/json', 'x-sessiongraph-action': '1' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   function controls() {
@@ -55,6 +65,16 @@ export function createPublishing(visibility: () => void, exportAnimation: () => 
     }
     const link = $<HTMLAnchorElement>('.publishing-link'); link.hidden = !username || !published;
     if (username) link.href = `https://sessiongraph.ai/@${username}`;
+    const target = accountReady ? publishedGraphShare(username, published) : undefined;
+    if (target?.url !== shareTarget?.url || busy) toggleShare(false);
+    shareTarget = target;
+    $('[data-share]').hidden = !target;
+    $<HTMLButtonElement>('[data-share]').disabled = busy;
+    $<HTMLTextAreaElement>('.share-caption').value = target?.text ?? '';
+    const xLink = $<HTMLAnchorElement>('[data-share-x]');
+    if (target) xLink.href = target.xUrl; else xLink.removeAttribute('href');
+    $('[data-share-system]').hidden = !navigator.share;
+    $<HTMLButtonElement>('[data-share-system]').disabled = sharing;
   }
   function showJSON(show: boolean) {
     $('.publishing-json').hidden = !show; $('.publishing-preview').hidden = show;
@@ -202,9 +222,37 @@ export function createPublishing(visibility: () => void, exportAnimation: () => 
     finally { busy = false; controls(); }
   };
   $<HTMLButtonElement>('[data-json]').onclick = () => { if (preview) showJSON($('.publishing-json').hidden); };
+  $<HTMLButtonElement>('[data-share]').onclick = () => {
+    if (shareTarget && !busy) toggleShare($('#published-share-tray').hidden);
+  };
+  $<HTMLButtonElement>('[data-share-copy]').onclick = async () => {
+    const target = shareTarget;
+    if (!target || busy) return;
+    try {
+      await navigator.clipboard.writeText(target.text);
+      if (dialog.open && shareTarget?.url === target.url) notice('Share text copied.');
+    } catch {
+      if (!dialog.open || shareTarget?.url !== target.url) return;
+      const caption = $<HTMLTextAreaElement>('.share-caption'); caption.focus(); caption.select();
+      notice('Copy the selected share text.');
+    }
+  };
+  $<HTMLButtonElement>('[data-share-system]').onclick = async () => {
+    const target = shareTarget;
+    if (!target || busy || sharing || !navigator.share) return;
+    sharing = true; controls();
+    try { await navigator.share({ title: 'SessionGraph', text: target.text }); }
+    catch (error) {
+      if (dialog.open && shareTarget?.url === target.url && !shareCancelled(error)) notice('Could not open system sharing. Copy the text or share in X.');
+    } finally { sharing = false; controls(); }
+  };
+  dialog.addEventListener('cancel', event => {
+    if ($('#published-share-tray').hidden) return;
+    event.preventDefault(); toggleShare(false); $('[data-share]').focus();
+  });
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
-    generation++; loginAttempt++; loginBusy = false; window.clearInterval(timer); timer = 0;
+    generation++; loginAttempt++; loginBusy = false; toggleShare(false); shareTarget = undefined; window.clearInterval(timer); timer = 0;
     previewController?.abort();
     viewer?.dispose(); viewer = undefined; preview = undefined; visibility();
   });
@@ -212,6 +260,7 @@ export function createPublishing(visibility: () => void, exportAnimation: () => 
     async open(sessionIDs: string[]) {
       if (dialog.open) return;
       generation++; loginAttempt++; window.clearInterval(timer); timer = 0; viewer?.dispose(); viewer = undefined;
+      toggleShare(false); shareTarget = undefined;
       settings = { ...DEFAULT_PUBLISHING };
       $<HTMLDetailsElement>('.publishing-settings').open = false;
       ids = [...sessionIDs]; accountState = 'checking'; preview = undefined; submitted = false; preparing = true; loginBusy = false; notice(''); previewError(''); showJSON(false);

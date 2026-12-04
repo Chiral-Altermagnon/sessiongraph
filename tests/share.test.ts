@@ -4,7 +4,8 @@ import { makeGraph } from '@sessiongraph/core/layout';
 import { projectAliases, shareGraph } from '../src/share-graph';
 import { playbackTokens } from '../src/playback-tokens';
 import { PLAYBACK_DURATION, PLAYBACK_ORBIT_DURATION, PLAYBACK_END_HOLD, PLAYBACK_FRAMES, SHARE_FRAMES, SHARE_FPS, overviewTurn, playbackSessions, shareFrameProgress, shareFrameOutro } from '@sessiongraph/core/playback';
-import { SHARE_CAPTION, SHARE_FORMATS, SHARE_X_URL } from '../src/share-files';
+import { SHARE_FORMATS } from '../src/share-files';
+import { publishedGraphShare } from '../src/publishing-share';
 import { switchShareMode } from '../src/share-modes';
 import type { Session } from '@sessiongraph/core/types';
 import { DEFAULT_PUBLISHING, publishableGraph, publicGraphLayout } from '@sessiongraph/core/public-graph';
@@ -76,12 +77,22 @@ test('session counter follows creation and rewind, including unknown usage and a
   assert.equal(playbackSessions([])(5000), 0);
 });
 
-test('share captions and X links point to the public website', () => {
-  assert.equal(SHARE_CAPTION, 'My coding sessions, visualized with SessionGraph.\nhttps://sessiongraph.ai');
-  const url = new URL(SHARE_X_URL);
-  assert.equal(url.origin, 'https://x.com');
-  assert.equal(url.pathname, '/intent/tweet');
-  assert.equal(url.searchParams.get('text'), SHARE_CAPTION);
+test('graph sharing requires a published graph and a signed-in username', () => {
+  assert.equal(publishedGraphShare(null, false), undefined);
+  assert.equal(publishedGraphShare(null, true), undefined);
+  assert.equal(publishedGraphShare('', true), undefined);
+  assert.equal(publishedGraphShare('example', false), undefined);
+});
+
+test('published graph share text and X draft include the user’s graph URL', () => {
+  const share = publishedGraphShare('example-user', true)!;
+  assert.equal(share.url, 'https://sessiongraph.ai/@example-user');
+  assert.equal(share.text, 'My coding sessions, visualized with SessionGraph.\nhttps://sessiongraph.ai/@example-user');
+  const x = new URL(share.xUrl);
+  assert.equal(x.origin, 'https://x.com');
+  assert.equal(x.pathname, '/intent/tweet');
+  assert.equal(x.searchParams.get('text'), share.text);
+  assert.equal(publishedGraphShare('another-user', true)!.text.includes('@example-user'), false);
 });
 
 test('video is MP4-only and covers the full timeline, overview orbit, and ending hold', () => {

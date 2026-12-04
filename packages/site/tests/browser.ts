@@ -33,13 +33,13 @@ try {
   for (const entry of (await readdir(migrations, { withFileTypes: true })).filter(entry => entry.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) {
     await pool.query((await readFile(new URL(`${entry.name}/migration.sql`, migrations), 'utf8')).replaceAll('INDEX ASYNC', 'INDEX'));
   }
-  for (let i = 0; i < 18; i++) {
+  for (let i = 0; i < 20; i++) {
     const accountId = `fixture-${String(i).padStart(2, '0')}`, username = `person-${String(i).padStart(2, '0')}`;
     const updatedAt = new Date('2026-11-27T12:00:00Z');
     const graph = publishableGraph(Array.from({ length: 4000 + i * 50 }, (_, j) => ({
       ...blankSession('codex', `synthetic-${j}`), directory: `/synthetic/group-${j % 16}`, projectID: `group-${j % 16}`,
       created: 1_790_000_000_000 + j * 60_000, tokens: (i + 1) * 1000,
-    })), { ...DEFAULT_PUBLISHING, tokens: i !== 17 });
+    })), { ...DEFAULT_PUBLISHING, tokens: i !== 19 });
     await db.account.create({ data: { id: accountId, username } });
     await db.publication.create({ data: { accountId, graph: gzipSync(JSON.stringify(graph)), publishedAt: updatedAt, updatedAt } });
     await db.publicationPreview.create({ data: { accountId, updatedAt, ...publicationPreview(graph) } });
@@ -94,6 +94,8 @@ try {
   const staticPage = await noJS.newPage();
   await staticPage.goto(`${origin}/explore`);
   assert.equal(await staticPage.locator('#graph-gallery .graph-card').count(), 12);
+  await staticPage.locator('#graph-gallery img').first().evaluate((image: HTMLImageElement) => image.decode());
+  assert.match(await staticPage.locator('#graph-gallery img').first().getAttribute('src') ?? '', /^data:image\/svg\+xml;base64,/, 'first preview paints without another request or JavaScript');
   assert.equal(await staticPage.locator('#gallery-loading').isVisible(), false);
   await staticPage.getByRole('searchbox').fill('PERSON-17');
   await staticPage.getByRole('button', { name: 'Search', exact: true }).click();
@@ -109,7 +111,7 @@ try {
   await page.route('**/api/graphs?**', async route => {
     if (new URL(route.request().url()).searchParams.get('q') === 'person-00') {
       await new Promise<void>(done => { releaseOld = done; });
-      await route.fulfill({ json: { graphs: [], nextPage: null } }).catch(() => {});
+      await route.fulfill({ json: { graphs: [], nextPage: null, showControls: true } }).catch(() => {});
     } else await route.continue();
   });
   const start = performance.now();
@@ -117,21 +119,30 @@ try {
   await page.waitForFunction(() => document.querySelector('#gallery-controls')?.classList.contains('is-enhanced'));
   const populatedMs = performance.now() - start;
   assert.equal(await page.locator('#graph-gallery .graph-card').count(), 12);
+  const firstPreviews = await page.locator('#graph-gallery img').evaluateAll(async (images: HTMLImageElement[]) => {
+    await Promise.all(images.slice(0, 3).map(image => image.decode()));
+    return images.slice(0, 3).map(image => ({ source: image.getAttribute('src'), width: image.naturalWidth }));
+  });
+  assert.ok(firstPreviews.every(image => image.source?.startsWith('data:image/svg+xml;base64,') && image.width > 0));
+  for (const username of ['person-18', 'person-17', 'person-16']) {
+    assert.ok(!requests.includes(`/api/profiles/${username}/thumbnail.svg`), 'above-the-fold previews avoid per-card API requests');
+  }
   assert.ok(!requests.includes('/api/graphs'), 'server HTML avoids a bootstrap gallery fetch');
   assert.ok(!requests.some(path => /three-|public-viewer-/.test(path)), 'Explore downloads no 3D runtime');
   await page.locator('#gallery-more').click();
-  await page.waitForFunction(() => document.querySelectorAll('#graph-gallery .graph-card').length === 18);
+  await page.waitForFunction(() => document.querySelectorAll('#graph-gallery .graph-card').length === 20);
   assert.equal(await page.locator('#gallery-more').isVisible(), false);
   await page.getByRole('searchbox').fill('@PERSON-17');
   await page.waitForFunction(() => document.querySelectorAll('#graph-gallery .graph-card').length === 1);
   assert.match(await page.locator('#graph-gallery').innerText(), /person-17/);
+  assert.match(await page.locator('#graph-gallery img').getAttribute('src') ?? '', /^data:image\/svg\+xml;base64,/, 'search results carry their preview too');
   await page.getByRole('searchbox').fill('does-not-exist');
   await page.waitForFunction(() => document.querySelector('#gallery-status')?.textContent?.includes('No public graphs match'));
   await page.getByRole('searchbox').fill('');
   await page.locator('#gallery-sort').selectOption('sessions');
-  await page.waitForFunction(() => document.querySelector('#graph-gallery h2')?.textContent?.includes('person-17'));
+  await page.waitForFunction(() => document.querySelector('#graph-gallery h2')?.textContent?.includes('person-19'));
   await page.locator('#gallery-sort').selectOption('tokens');
-  await page.waitForFunction(() => document.querySelector('#graph-gallery h2')?.textContent?.includes('person-16'));
+  await page.waitForFunction(() => document.querySelector('#graph-gallery h2')?.textContent?.includes('person-18'));
   await page.getByRole('searchbox').fill('person-00');
   await page.waitForRequest(request => new URL(request.url()).searchParams.get('q') === 'person-00');
   await page.getByRole('searchbox').fill('person-17');
@@ -177,7 +188,7 @@ try {
   assert.equal(await profilePage.locator('#profile-retry').isVisible(), true);
   assert.equal(await profilePage.locator('#public-graph').isVisible(), false);
   await profilePage.close();
-  await writeFile(resolve(output, 'local.json'), JSON.stringify({ measuredAt: new Date().toISOString(), synthetic: true, publications: 18, sessionsPerPublication: '4000–4850', populatedMs, measurements }, null, 2));
+  await writeFile(resolve(output, 'local.json'), JSON.stringify({ measuredAt: new Date().toISOString(), synthetic: true, publications: 20, sessionsPerPublication: '4000–4950', populatedMs, measurements }, null, 2));
   console.log(`Verified server-rendered HTML, no-JS search, pagination, global search/sorts, cancellation, mobile layout, branded outage recovery, missing previews, and renderer failure. Local populated page: ${populatedMs.toFixed(1)} ms.`);
 } finally {
   await browser.close();

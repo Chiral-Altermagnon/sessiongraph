@@ -5,6 +5,7 @@ import { sourceName, sourceIcon } from '@sessiongraph/core/sources';
 import { contentVersion } from './persistence';
 import type { ContentPage, IndexStatus, SearchHit, SearchRequest, SearchResponse } from './types';
 import { SearchClient } from './client';
+import { bindQueryInput } from './input';
 import { describeSemantic, semanticApi } from '../semantic';
 
 const escape = (text: string) => text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -43,7 +44,7 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
   let sessions = new Map<string, Session>(), projects = new Map<string, string>();
   let sourceID: string | undefined;
   let hits: SearchHit[] = [], active = 0, total = 0, request = 0, limit = 80;
-  let queryFrame = 0, started = 0, elapsed = 0, pending = false, composing = false;
+  let queryFrame = 0, started = 0, elapsed = 0, pending = false;
   let status: IndexStatus | undefined;
   let returnFocus: HTMLElement | null = null;
   let previewController: AbortController | undefined;
@@ -212,9 +213,7 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
     if (dialog.open) { renderRows(); schedulePreview(); }
   };
   worker.onerror = () => { errorMessage = 'Search is unavailable. Reload to retry.'; pending = false; renderRows(); };
-  input.addEventListener('input', () => { if (!composing) changeQuery(); }, options);
-  input.addEventListener('compositionstart', () => { composing = true; }, options);
-  input.addEventListener('compositionend', () => { composing = false; changeQuery(); }, options);
+  bindQueryInput(input, changeQuery, events.signal);
   scope.addEventListener('change', changeQuery, options);
   list.addEventListener('scroll', scheduleRows, { ...options, passive: true });
   list.addEventListener('click', (event) => {
@@ -233,7 +232,7 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
   dialog.addEventListener('cancel', (event) => { event.preventDefault(); close(); }, options);
   dialog.addEventListener('keydown', (event) => {
     event.stopPropagation();
-    if (composing || event.isComposing) return;
+    if (event.isComposing) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); move(event.key === 'ArrowDown' ? 1 : -1); }
     if (event.key === 'PageDown' || event.key === 'PageUp') { event.preventDefault(); move((event.key === 'PageDown' ? 1 : -1) * Math.max(1, Math.floor(list.clientHeight / ROW_HEIGHT))); }
     if (event.key === 'Enter' && event.target === input) { event.preventDefault(); choose(); }

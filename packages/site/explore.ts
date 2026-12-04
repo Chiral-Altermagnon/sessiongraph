@@ -1,4 +1,4 @@
-import { galleryCard, galleryMessage, galleryParams, type GalleryEntry, type GalleryQuery, type GalleryResult } from './gallery';
+import { DEFAULT_GALLERY_SORT, galleryCard, galleryMessage, galleryParams, type GalleryEntry, type GalleryQuery, type GalleryResult } from './gallery';
 
 const gallery = document.querySelector<HTMLElement>('#graph-gallery')!;
 const skeleton = document.querySelector<HTMLElement>('#gallery-loading')!;
@@ -17,7 +17,7 @@ let controller: AbortController | undefined, sequence = 0, debounce = 0;
 
 function fromURL(): GalleryQuery {
   const params = new URLSearchParams(location.search), value = params.get('sort');
-  return { q: (params.get('q') || '').trim().replace(/^@/, '').toLowerCase(), sort: value === 'tokens' || value === 'sessions' ? value : 'updated', page: Number(params.get('page')) || 0 };
+  return { q: (params.get('q') || '').trim().replace(/^@/, '').toLowerCase(), sort: value === 'updated' || value === 'sessions' ? value : DEFAULT_GALLERY_SORT, page: Number(params.get('page')) || 0 };
 }
 function previews() {
   for (const image of gallery.querySelectorAll<HTMLImageElement>('img')) {
@@ -29,10 +29,11 @@ function previews() {
 function finish() {
   delete more.dataset.retry;
   skeleton.hidden = true; gallery.hidden = !entries.length; gallery.setAttribute('aria-busy', 'false');
-  status.classList.remove('sr-only'); status.textContent = galleryMessage(entries.length, query);
+  const empty = !entries.length && !query.q && query.page === 0;
+  status.classList.toggle('sr-only', empty); status.textContent = galleryMessage(entries.length, query);
   more.hidden = nextPage === null; more.removeAttribute('aria-disabled'); more.textContent = 'Show more graphs';
   if (nextPage !== null) more.href = `/explore?${galleryParams({ ...query, page: nextPage })}`;
-  create.hidden = entries.length > 0 || Boolean(query.q);
+  create.hidden = !empty;
   previews();
 }
 async function load(append = false) {
@@ -52,7 +53,7 @@ async function load(append = false) {
     const seen = new Set(entries.map(entry => entry.username));
     const added = result.graphs.filter(entry => !seen.has(entry.username));
     gallery.insertAdjacentHTML('beforeend', added.map((entry, i) => galleryCard(entry, entries.length + i)).join(''));
-    entries.push(...added); nextPage = result.nextPage; finish();
+    entries.push(...added); nextPage = result.nextPage; form.hidden = !result.showControls; finish();
   } catch {
     if (signal.aborted || current !== sequence) return;
     skeleton.hidden = true; gallery.setAttribute('aria-busy', 'false');

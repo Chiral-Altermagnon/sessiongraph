@@ -64,7 +64,7 @@ export async function startAgentHttp(library: LibraryService, port: number, cred
         }
         for (const [key, value] of url.searchParams) {
           if (!Object.hasOwn(q.inputSchema.properties || {}, key) || Object.hasOwn(args, key)) invalid('Unknown or duplicate query parameter.');
-          args[key] = ['limit', 'since', 'until'].includes(key) && /^\d+$/.test(value) ? Number(value) : value;
+          args[key] = ['limit', 'since', 'until', 'context', 'offset'].includes(key) && /^\d+$/.test(value) ? Number(value) : value;
         }
         return send(res, 200, { schemaVersion: 1, data: await q.call(library, args) });
       }

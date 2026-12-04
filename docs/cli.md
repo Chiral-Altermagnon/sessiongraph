@@ -175,9 +175,14 @@ and MCP remain read-only.
 Use the full executable path if a GUI client cannot find `ssg`. The client starts
 the process as your OS user. Pass `--data-dir` to select another library.
 
-Start with `search_sessions` or `list_sessions`, then use returned IDs with
-inspection tools. Use `get_stats` for counts and breakdowns rather than counting
-a page of sessions. MCP `tools/list` provides current schemas.
+MCP lists four tools. `search_sessions` returns matching sessions with the
+passages that matched, each with an event ID. `read_session` reads one session
+around an event ID, finds passages inside it with `query`, or reads it in order;
+`view` selects the conversation (default), your prompts, tool calls with their
+results, or everything. `get_session` returns metadata and, on request, file
+changes, commits and relationships. Use `get_stats` for counts and breakdowns
+rather than counting a page of sessions. MCP `tools/list` provides current
+schemas; the REST API also keeps the per-view routes listed in `/openapi.json`.
 
 For sessions started on a particular UTC day, for example:
 

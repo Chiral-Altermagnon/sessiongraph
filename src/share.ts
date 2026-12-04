@@ -1,13 +1,10 @@
-import { iconElement } from '@sessiongraph/core/icons';
 import { TimelineScene } from '@sessiongraph/core/scene';
 import { BRAND_TEXT, drawBrandMark } from '@sessiongraph/core/brand';
 import { shareGraph } from './share-graph';
 import { SHARE_FPS, SHARE_FRAMES, playbackDate, playbackSessions, shareFrameProgress, shareFrameOutro, timelineBuckets } from '@sessiongraph/core/playback';
 import { playbackTokens } from './playback-tokens';
-import { SHARE_FORMATS, SHARE_CAPTION, SHARE_X_URL, saveAnimation, shareCancelled } from './share-files';
+import { SHARE_FORMATS, saveAnimation } from './share-files';
 import { shareHeader } from './share-modes';
-import { isTauri } from '@tauri-apps/api/core';
-import { openDesktopUrl } from './external-links';
 import { sessionEnd } from '@sessiongraph/core/layout';
 import type { Graph } from '@sessiongraph/core/types';
 import type { Preferences } from '@sessiongraph/core/preferences';
@@ -57,7 +54,7 @@ async function exportAnimation(safe: Graph, preferences: Preferences, signal: Ab
   try {
     if (!context) throw new Error('Canvas export is unavailable.');
     scene = new TimelineScene(host, { onSelect() {}, onHover() {}, onPlaybackInterrupt() {}, onEvent() {}, onEventHover() {} }, { manual: true });
-    scene.applyPreferences({ ...preferences, quality: 'balanced', motion: 'on', labels: true, focusDimming: false, trails: preferences.trails === 'selected' ? 'all' : preferences.trails });
+    scene.applyPreferences({ ...preferences, quality: 'balanced', motion: 'on', stars: false, labels: true, focusDimming: false, trails: preferences.trails === 'selected' ? 'all' : preferences.trails });
     scene.setGraph(safe, true); scene.prepareCapture();
     await document.fonts.ready;
     signal.throwIfAborted();
@@ -92,46 +89,29 @@ export function createPlaybackShare(visibility: () => void, publish: () => void)
   dialog.innerHTML = `<p>Create a private MP4 video, saved on this computer with project and session names anonymized.</p>
     <div class="share-preview"><video aria-label="SessionGraph playback with hidden project and session names" muted loop playsinline controls hidden></video><div class="share-progress"><progress max="100" value="0" aria-label="Creating video"></progress><span role="status">Creating video… 0%</span></div></div>
     <p class="share-notice" role="status" hidden></p>
-    <div class="share-actions"><button class="text-button share-close">Cancel</button><button class="secondary-button share-retry" hidden>Try again</button><a class="secondary-button share-x" target="_blank" rel="noopener noreferrer" hidden>Share in X</a><button class="secondary-button share-system" aria-label="Open share tray" aria-controls="playback-share-tray" aria-expanded="false" hidden>Share…</button><button class="primary-button share-save" hidden>Save MP4</button></div>
-    <section id="playback-share-tray" class="share-tray" aria-label="Share options" hidden><p>Save the video to attach it in any app.</p><textarea class="share-caption" aria-label="Share caption" readonly rows="3"></textarea><div><button class="secondary-button share-copy">Copy caption</button><a class="secondary-button share-x" target="_blank" rel="noopener noreferrer">Share in X</a><button class="secondary-button share-tray-save">Save MP4</button></div></section>`;
+    <div class="share-actions"><button class="text-button share-close">Cancel</button><button class="secondary-button share-retry" hidden>Try again</button><button class="primary-button share-save" hidden>Save MP4</button></div>`;
   dialog.prepend(shareHeader(dialog, 'video', () => publish()));
   document.body.append(dialog);
   const video = dialog.querySelector('video')!, meter = dialog.querySelector('progress')!, status = dialog.querySelector<HTMLElement>('[role="status"]')!;
   const pending = dialog.querySelector<HTMLElement>('.share-progress')!, close = dialog.querySelector<HTMLButtonElement>('.share-close')!;
   const save = dialog.querySelector<HTMLButtonElement>('.share-save')!, retry = dialog.querySelector<HTMLButtonElement>('.share-retry')!;
-  const share = dialog.querySelector<HTMLButtonElement>('.share-system')!, xButton = dialog.querySelector<HTMLAnchorElement>('.share-actions .share-x')!;
-  const tray = dialog.querySelector<HTMLElement>('.share-tray')!, notice = dialog.querySelector<HTMLElement>('.share-notice')!;
-  const traySave = dialog.querySelector<HTMLButtonElement>('.share-tray-save')!, copy = dialog.querySelector<HTMLButtonElement>('.share-copy')!;
-  const caption = dialog.querySelector<HTMLTextAreaElement>('.share-caption')!; caption.value = SHARE_CAPTION;
-  share.prepend(iconElement('share-2'));
-  let controller: AbortController | undefined, blob: Blob | undefined, file: File | undefined, url: string | undefined, graph: Graph | undefined, preferences: Preferences | undefined;
+  const notice = dialog.querySelector<HTMLElement>('.share-notice')!;
+  let controller: AbortController | undefined, blob: Blob | undefined, url: string | undefined, graph: Graph | undefined, preferences: Preferences | undefined;
   let generation = Promise.resolve();
   const showNotice = (text: string) => { notice.textContent = text; notice.hidden = !text; };
-  const toggleTray = (open: boolean) => { tray.hidden = !open; share.setAttribute('aria-expanded', String(open)); if (open) copy.focus(); };
   const cleanup = () => {
     controller?.abort(); controller = undefined;
     video.pause(); video.removeAttribute('src'); video.load();
     if (url) URL.revokeObjectURL(url);
-    url = undefined; blob = undefined; file = undefined; toggleTray(false); showNotice(''); dialog.setAttribute('aria-busy', 'false');
+    url = undefined; blob = undefined; showNotice(''); dialog.setAttribute('aria-busy', 'false');
   };
-  for (const link of dialog.querySelectorAll<HTMLAnchorElement>('.share-x')) {
-    link.href = SHARE_X_URL; link.title = 'Open an X draft, then attach your saved animation';
-    link.onclick = event => {
-      showNotice('Attach your saved MP4 in X to include the video.');
-      if (isTauri()) {
-        event.preventDefault();
-        void openDesktopUrl(link.href).catch(() => showNotice('Could not open your browser. Copy the caption and attach your saved video manually.'));
-      }
-    };
-  }
   close.onclick = () => dialog.close();
-  dialog.addEventListener('cancel', event => { if (!tray.hidden) { event.preventDefault(); toggleTray(false); share.focus(); } });
   dialog.addEventListener('close', () => { if (dialog.open) return; cleanup(); graph = undefined; preferences = undefined; visibility(); });
   function generate() {
     cleanup(); const job = new AbortController(); controller = job;
-    const { label, mime, filename } = SHARE_FORMATS.mp4;
-    save.textContent = traySave.textContent = `Save ${label}`;
-    video.hidden = true; pending.hidden = false; save.hidden = true; share.hidden = true; xButton.hidden = true; retry.hidden = true; close.textContent = 'Cancel';
+    const { label } = SHARE_FORMATS.mp4;
+    save.textContent = `Save ${label}`;
+    video.hidden = true; pending.hidden = false; save.hidden = true; retry.hidden = true; close.textContent = 'Cancel';
     meter.hidden = false; meter.value = 0; meter.setAttribute('aria-label', `Creating ${label}`); status.textContent = `Creating ${label}… 0%`; dialog.setAttribute('aria-busy', 'true');
     // Finish cancellation before allocating another renderer/encoder on retry or reopen.
     generation = generation.then(async () => {
@@ -142,9 +122,9 @@ export function createPlaybackShare(visibility: () => void, publish: () => void)
           const percent = Math.round(value * 100); meter.value = percent; status.textContent = `Creating ${label}… ${percent}%`;
         });
         if (job.signal.aborted) return;
-        blob = output; file = new File([output], filename, { type: mime }); url = URL.createObjectURL(output);
+        blob = output; url = URL.createObjectURL(output);
         video.src = url; video.hidden = false; void video.play().catch(() => {});
-        pending.hidden = true; save.hidden = false; share.hidden = false; xButton.hidden = false; close.textContent = 'Done';
+        pending.hidden = true; save.hidden = false; close.textContent = 'Done';
       } catch (error) {
         if (job.signal.aborted) return;
         meter.hidden = true; status.textContent = error instanceof Error ? error.message : `Could not create the ${label}.`; retry.hidden = false; close.textContent = 'Close';
@@ -155,28 +135,14 @@ export function createPlaybackShare(visibility: () => void, publish: () => void)
   const saveOutput = async () => {
     if (!blob || !url || save.disabled) return;
     const output = blob, { label } = SHARE_FORMATS.mp4;
-    save.disabled = true; traySave.disabled = true; showNotice(`Choose where to save your ${label}…`);
+    save.disabled = true; showNotice(`Choose where to save your ${label}…`);
     try {
       const result = await saveAnimation(output, url, 'mp4');
       if (blob === output) showNotice(result === 'saved' ? `${label} saved.` : result === 'downloaded' ? `${label} download started. Check your downloads.` : `Save cancelled. Your ${label} is still ready.`);
     } catch { if (blob === output) showNotice(`Could not save the ${label}. Try choosing another location.`); }
-    finally { save.disabled = false; traySave.disabled = false; }
+    finally { save.disabled = false; }
   };
-  save.onclick = saveOutput; traySave.onclick = saveOutput;
-  share.onclick = async () => {
-    if (!file || share.disabled) return;
-    const output = file, data: ShareData = { files: [output], title: 'SessionGraph', text: SHARE_CAPTION };
-    if (!navigator.share || !navigator.canShare?.({ files: [output] })) { toggleTray(tray.hidden); return; }
-    share.disabled = true; showNotice('');
-    try { await navigator.share(data); }
-    catch (error) {
-      if (file === output && !shareCancelled(error)) { toggleTray(true); showNotice('Could not open system sharing. Save the animation or choose an option below.'); }
-    } finally { share.disabled = false; }
-  };
-  copy.onclick = async () => {
-    try { await navigator.clipboard.writeText(SHARE_CAPTION); showNotice('Caption copied. Attach your saved animation with it.'); }
-    catch { caption.focus(); caption.select(); showNotice('Copy the selected caption, then attach your saved animation.'); }
-  };
+  save.onclick = saveOutput;
   return {
     open(value: Graph, values: Preferences) {
       if (dialog.open) return;

@@ -6,28 +6,44 @@
     <title>Explore graphs — SessionGraph</title><link rel="canonical" href="https://sessiongraph.ai/explore">
     <link rel="icon" href="/assets/favicon.svg"><link rel="apple-touch-icon" href="/assets/apple-touch-icon.png"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/explore.css"><script type="module" src="/explore.ts"></script>
   </head>
-  <body>
+  <body class="explore-page">
     <a class="skip-link" href="#main">Skip to content</a>
     <div class="page-shell">
-      <header class="header"><a class="brand" href="/"><img src="/assets/brand/mark.svg" width="32" height="32" alt="">SessionGraph</a><nav aria-label="Main navigation"><a class="nav-download" href="/#download">Create yours <span aria-hidden="true">↗</span></a></nav></header>
+      <header class="header header-compact">
+        <a class="brand" href="/" aria-label="SessionGraph home">
+          <img src="/assets/brand/mark.svg" width="32" height="32" alt="">
+          <span>SessionGraph</span>
+        </a>
+        <nav aria-label="Main navigation">
+          <a class="github-link" href="https://github.com/arvindell/sessiongraph"><!-- icon:github -->GitHub <!-- icon:arrow-up-right --></a>
+          <a href="/explore" aria-current="page">Explore</a>
+          <a class="nav-download" href="/#download"><code>npx sessiongraph</code> <!-- icon:arrow-down --></a>
+        </nav>
+      </header>
       <main id="main" class="gallery-main">
-        <div class="gallery-heading"><h1>Explore graphs</h1></div>
-        <form id="gallery-controls" class="gallery-controls" action="/explore" method="get" role="search">
+        <div class="gallery-heading"><h1>Explore graphs</h1><p>These are session graphs that users choose to share.</p></div>
+        <form id="gallery-controls" hidden class="gallery-controls" action="/explore" method="get" role="search">
           <label class="gallery-search"><span class="sr-only">Search usernames</span><span aria-hidden="true">@</span><input id="gallery-search" type="search" name="q" placeholder="Search usernames" maxlength="40" autocomplete="off" spellcheck="false" aria-controls="graph-gallery"></label>
-          <label class="gallery-sort"><span>Sort by</span><select id="gallery-sort" name="sort" aria-controls="graph-gallery"><option value="updated">Recently updated</option><option value="tokens">Most tokens</option><option value="sessions">Most sessions</option></select></label>
+          <label class="gallery-sort"><span>Sort by</span><select id="gallery-sort" name="sort" aria-controls="graph-gallery"><option value="tokens">Most tokens</option><option value="updated">Recently updated</option><option value="sessions">Most sessions</option></select></label>
           <button class="button gallery-submit" type="submit">Search</button>
         </form>
         <template id="gallery-data"></template>
         <div id="graph-gallery" class="graph-gallery" aria-busy="true" hidden></div>
         <div id="gallery-loading" class="graph-gallery" aria-hidden="true">
-          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><div class="graph-card-body"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line"></span><span class="skeleton skeleton-line skeleton-short"></span></div></div>
-          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><div class="graph-card-body"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line"></span><span class="skeleton skeleton-line skeleton-short"></span></div></div>
-          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><div class="graph-card-body"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line"></span><span class="skeleton skeleton-line skeleton-short"></span></div></div>
-          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><div class="graph-card-body"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line"></span><span class="skeleton skeleton-line skeleton-short"></span></div></div>
-          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><div class="graph-card-body"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line"></span><span class="skeleton skeleton-line skeleton-short"></span></div></div>
-          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><div class="graph-card-body"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line"></span><span class="skeleton skeleton-line skeleton-short"></span></div></div>
+          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><header class="graph-card-caption"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line skeleton-short"></span></header></div>
+          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><header class="graph-card-caption"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line skeleton-short"></span></header></div>
+          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><header class="graph-card-caption"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line skeleton-short"></span></header></div>
+          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><header class="graph-card-caption"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line skeleton-short"></span></header></div>
+          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><header class="graph-card-caption"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line skeleton-short"></span></header></div>
+          <div class="graph-card graph-card-skeleton"><div class="graph-card-preview skeleton"></div><header class="graph-card-caption"><span class="skeleton skeleton-line skeleton-title"></span><span class="skeleton skeleton-line skeleton-short"></span></header></div>
         </div>
-        <div class="gallery-state"><p id="gallery-status" class="sr-only" role="status">Loading public graphs…</p><a id="gallery-more" class="button" href="/explore?page=1" hidden>Show more graphs</a><a id="gallery-create" class="text-link" href="/#download" hidden>Create your first graph <span aria-hidden="true">↗</span></a></div>
+        <section id="gallery-create" hidden class="gallery-empty" aria-labelledby="gallery-empty-title">
+          <img src="/assets/brand/mark.svg" width="48" height="48" alt="">
+          <h2 id="gallery-empty-title">No public graphs yet</h2>
+          <p>Publish a graph from SessionGraph to share your projects and sessions here.</p>
+          <a class="button" href="/#download">Create your graph <span aria-hidden="true">↗</span></a>
+        </section>
+        <div class="gallery-state"><p id="gallery-status" class="sr-only" role="status">Loading public graphs…</p><a id="gallery-more" class="button" href="/explore?page=1" hidden>Show more graphs</a></div>
       </main>
       <footer class="footer"><a class="brand footer-brand" href="/" aria-label="SessionGraph home"><img src="/assets/brand/mark.svg" width="28" height="28" alt="">SessionGraph</a><p>Only what you choose to share.</p><div><a href="https://github.com/arvindell/sessiongraph">GitHub ↗</a><a href="/privacy">Privacy</a></div></footer>
     </div>

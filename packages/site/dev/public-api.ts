@@ -46,10 +46,18 @@ export function mountPublicApi(server: ViteDevServer) {
       else {
         db ??= new PrismaClient({ adapter: new PrismaPg({ connectionString: localDatabaseUrl() }, { schema: 'sessiongraph' }) });
         const request = new Request(`http://localhost${req.url}`);
-        if (path === '/explore') {
+        if (path === '/explore' || path === '/api/graphs') {
           const query = galleryQuery(new URL(request.url));
-          const template = await server.transformIndexHtml('/explore', await readFile(new URL('../explore.html', import.meta.url), 'utf8'));
-          response = await explorePage(request, await readGallery(db, query), query, template);
+          const result = await readGallery(db, query).catch(error => {
+            // Allow a UI-only preview without the optional default local Postgres service.
+            if (!process.env.SESSIONGRAPH_DEV_DATABASE_URL && error?.meta?.driverAdapterError?.cause?.kind === 'DatabaseNotReachable') return { graphs: [], nextPage: null, showControls: false };
+            throw error;
+          });
+          if (path === '/api/graphs') response = json(result);
+          else {
+            const template = await server.transformIndexHtml('/explore', await readFile(new URL('../explore.html', import.meta.url), 'utf8'));
+            response = await explorePage(request, result, query, template);
+          }
         } else response = await publicRoute(request, db, path) ?? json({ error: 'Not found.' }, 404);
       }
     } catch (error) {
