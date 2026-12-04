@@ -3,28 +3,20 @@ import { animateGraphBackground } from './graph-background.js';
 const background = document.querySelector('.graph-background');
 if (background) animateGraphBackground(background).catch(() => {}); // The static SVG remains if canvas is unavailable.
 
-const video = document.querySelector('#product-video');
-
-if (video) {
-  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  let inView = !('IntersectionObserver' in window);
-  // Keep the poster as a quiet fallback for reduced motion or blocked autoplay.
-  // Playback only consumes resources while the demo is actually visible.
-  video.autoplay = false;
-  video.muted = true;
-  const updatePlayback = () => {
-    if (reducedMotion.matches || document.hidden || !inView) video.pause();
-    else video.play().catch(() => {});
-  };
+const graphHost = document.querySelector('#landing-graph');
+if (graphHost) {
+  const load = () => import('./landing-graph.ts')
+    .then(({ mountLandingGraph }) => {
+      const viewer = mountLandingGraph(graphHost);
+      if (import.meta.hot) import.meta.hot.dispose(() => viewer.dispose());
+    })
+    .catch(() => { graphHost.textContent = 'Interactive graph unavailable.'; });
   if ('IntersectionObserver' in window) {
-    new IntersectionObserver(([entry]) => {
-      inView = entry.isIntersecting;
-      updatePlayback();
-    }, { threshold: 0 }).observe(video);
-  }
-  reducedMotion.addEventListener('change', updatePlayback);
-  document.addEventListener('visibilitychange', updatePlayback);
-  updatePlayback();
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) { observer.disconnect(); load(); }
+    }, { rootMargin: '150px' });
+    observer.observe(graphHost);
+  } else load();
 }
 
 const copyStatus = document.querySelector('#copy-status');

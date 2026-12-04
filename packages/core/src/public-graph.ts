@@ -181,16 +181,18 @@ export function validatePublicGraph(value: unknown): PublicGraph {
   return value as unknown as PublicGraph;
 }
 
-export function publicGraphLayout(value: PublicGraph, included?: ReadonlySet<number>): Graph {
+/** Optional display labels for authored examples; never part of the publication format. */
+export interface GraphLabels { sessions: readonly string[]; projects: readonly string[] }
+export function publicGraphLayout(value: PublicGraph, included?: ReadonlySet<number>, labels?: GraphLabels): Graph {
   const graph = validatePublicGraph(value);
   const sessions: Session[] = graph.sessions.filter(s => !included || included.has(s.id)).map(s => ({
-    id: String(s.id), projectID: String(s.group), title: `Session ${s.id + 1}`, directory: '',
+    id: String(s.id), projectID: String(s.group), title: labels?.sessions[s.id] ?? `Session ${s.id + 1}`, directory: '',
     created: s.timestamps?.created ?? s.id * 3_600_000, updated: s.timestamps?.created ?? s.id * 3_600_000,
     tokens: s.tokens ?? null, cost: null, archived: false, model: s.model ?? '', provider: '', agent: '', source: s.harness ?? undefined,
     activity: { firstMessageAt: null, lastMessageAt: s.timestamps?.lastMessageAt ?? null, userMessages: 0, untimedUserMessages: 0 },
     ...(s.parent === null ? {} : { parentID: String(s.parent) }), ...(s.fork === null ? {} : { forkID: String(s.fork) }),
   }));
-  const names = projectAliases(Math.max(...graph.sessions.map(s => s.group)) + 1);
+  const names = labels?.projects ?? projectAliases(Math.max(...graph.sessions.map(s => s.group)) + 1);
   const projects = [...new Set(graph.sessions.map(s => s.group))].map(id => ({ id: String(id), name: names[id], directory: '', worktrees: [] }));
   // Anonymous groups already encode the publisher's grouping. A shared harness
   // field must not split a group that originally spanned several coding agents.

@@ -1,12 +1,13 @@
 export type GallerySort = 'updated' | 'tokens' | 'sessions';
 export type GalleryQuery = { q: string; sort: GallerySort; page: number };
 export type GalleryEntry = { username: string; updatedAt: string; sessionCount: number | null; tokenCount: number | null; tokensPartial: boolean; revision: string | null };
-export type GalleryResult = { graphs: GalleryEntry[]; nextPage: number | null; previewsPending?: boolean };
+export type GalleryResult = { graphs: GalleryEntry[]; nextPage: number | null; showControls: boolean; previewsPending?: boolean };
+export const DEFAULT_GALLERY_SORT: GallerySort = 'tokens';
 
 export function galleryParams(query: GalleryQuery) {
   const params = new URLSearchParams();
   if (query.q) params.set('q', query.q);
-  if (query.sort !== 'updated') params.set('sort', query.sort);
+  if (query.sort !== DEFAULT_GALLERY_SORT) params.set('sort', query.sort);
   if (query.page) params.set('page', String(query.page));
   return params.toString();
 }
@@ -25,5 +26,5 @@ export function galleryCard(entry: GalleryEntry, index: number) {
 }
 
 export function galleryMessage(count: number, query: GalleryQuery) {
-  return count ? '' : query.q ? `No public graphs match “${query.q}”.` : 'No graphs have been published yet. Yours could be the first.';
+  return count ? '' : query.page ? 'No graphs on this page.' : query.q ? `No public graphs match “${query.q}”.` : 'No public graphs yet.';
 }

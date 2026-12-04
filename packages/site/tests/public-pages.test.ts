@@ -13,22 +13,31 @@ import type { DB } from '../server/db';
 const entry: GalleryEntry = { username: 'sample', sessionCount: 25, tokenCount: 36_000_000_000, tokensPartial: false, updatedAt: '2026-11-27T12:00:00.000Z', revision: 'example-revision' };
 test('Explore HTML includes usable cards, forms and paging before JavaScript runs', async () => {
   const source = await readFile(new URL('../explore.html', import.meta.url), 'utf8');
-  const html = renderExplorePage(source, { graphs: [entry], nextPage: 1 }, { q: 'sample', sort: 'tokens', page: 0 });
+  const html = renderExplorePage(source, { graphs: [entry], nextPage: 1, showControls: true }, { q: 'sample', sort: 'tokens', page: 0 });
   assert.match(html, /id="graph-gallery"[^>]*aria-busy="false"><a class="graph-card"/);
   assert.match(html, /id="gallery-loading" hidden/);
   assert.match(html, /id="gallery-search" value="sample"/);
   assert.match(html, /value="tokens" selected/);
-  assert.match(html, /href="\/explore\?q=sample&amp;sort=tokens&amp;page=1"/);
+  assert.match(html, /href="\/explore\?q=sample&amp;page=1"/);
+  assert.match(html, /id="gallery-controls" class=/);
   assert.match(html, /36B tokens/);
   assert.match(html, /fetchpriority="high"/);
   assert.match(html, /id="gallery-data"/);
   assert.match(galleryCard(entry, 4), /loading="lazy"/);
 });
 
+test('small galleries hide search and sort, even when there is a second page', async () => {
+  const source = await readFile(new URL('../explore.html', import.meta.url), 'utf8');
+  const html = renderExplorePage(source, { graphs: [entry], nextPage: 1, showControls: false }, galleryQuery(new URL('https://example.com/explore')));
+  assert.match(html, /id="gallery-controls" hidden/);
+  assert.match(html, /value="tokens" selected/);
+  assert.match(html, /href="\/explore\?page=1"/);
+});
+
 test('server-rendered content and bootstrap data cannot break out of HTML', async () => {
   const source = await readFile(new URL('../explore.html', import.meta.url), 'utf8');
   const hostile = { ...entry, username: '</script><img src=x onerror=alert(1)>' };
-  const html = renderExplorePage(source, { graphs: [hostile], nextPage: null }, { q: '"><script>oops</script>', sort: 'updated', page: 0 });
+  const html = renderExplorePage(source, { graphs: [hostile], nextPage: null, showControls: true }, { q: '"><script>oops</script>', sort: 'updated', page: 0 });
   assert.doesNotMatch(html, /<img src=x|<script>oops|<\/script><img/);
   assert.match(html, /\\u003c\/script>/);
 });
