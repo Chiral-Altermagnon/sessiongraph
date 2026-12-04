@@ -7,11 +7,14 @@ const escape = (text: string) => text.replace(/[&<>"']/g, c => ({ '&': '&amp;', 
 export function renderExplorePage(html: string, result: GalleryResult, query: GalleryQuery) {
   const data = JSON.stringify({ result, query }).replace(/</g, '\\u003c');
   const next = result.nextPage === null ? '' : `/explore?${galleryParams({ ...query, page: result.nextPage })}`;
+  const empty = !result.graphs.length && !query.q && query.page === 0;
   return html
     .replace(/<div id="graph-gallery"[^>]*><\/div>/, `<div id="graph-gallery" class="graph-gallery" aria-busy="false"${result.graphs.length ? '' : ' hidden'}>${result.graphs.map(galleryCard).join('')}</div>`)
     .replace('id="gallery-loading"', 'id="gallery-loading" hidden')
-    .replace(/<p id="gallery-status"[^>]*>[^<]*<\/p>/, `<p id="gallery-status" role="status">${escape(galleryMessage(result.graphs.length, query))}</p>`)
+    .replace('id="gallery-create" hidden', empty ? 'id="gallery-create"' : 'id="gallery-create" hidden')
+    .replace(/<p id="gallery-status"[^>]*>[^<]*<\/p>/, `<p id="gallery-status"${empty ? ' class="sr-only"' : ''} role="status">${escape(galleryMessage(result.graphs.length, query))}</p>`)
     .replace(/<a id="gallery-more"[^>]*>[^<]*<\/a>/, `<a id="gallery-more" class="button" href="${escape(next)}"${next ? '' : ' hidden'}>Show more graphs</a>`)
+    .replace('id="gallery-controls" hidden', result.showControls ? 'id="gallery-controls"' : 'id="gallery-controls" hidden')
     .replace('id="gallery-search"', `id="gallery-search" value="${escape(query.q)}"`)
     .replace(`value="${query.sort}">`, `value="${query.sort}" selected>`)
     .replace('<template id="gallery-data"></template>', `<script type="application/json" id="gallery-data">${data}</script>`);

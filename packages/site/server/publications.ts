@@ -1,6 +1,6 @@
 import { Prisma } from '../generated/prisma/client';
 import type { DB } from './db';
-import type { GalleryEntry, GalleryQuery, GalleryResult } from '../gallery';
+import { DEFAULT_GALLERY_SORT, type GalleryEntry, type GalleryQuery, type GalleryResult } from '../gallery';
 import { HttpError, validUsername } from './security';
 import { decodePublication } from './publication-preview';
 import { galleryTag, profileTag, publicResponse } from './public-cache';
@@ -9,7 +9,7 @@ import { explorePage } from './explore-page';
 export function galleryQuery(url: URL): GalleryQuery {
   const raw = url.searchParams.get('page') ?? '0';
   const q = (url.searchParams.get('q') || '').trim().replace(/^@/, '').toLowerCase();
-  const sort = url.searchParams.get('sort') || 'updated';
+  const sort = url.searchParams.get('sort') || DEFAULT_GALLERY_SORT;
   if (!/^\d{1,5}$/.test(raw)) throw new HttpError(400, 'Invalid page.');
   if (!/^[a-z\d-]{0,39}$/.test(q)) throw new HttpError(400, 'Search for a GitHub username.');
   if (sort !== 'updated' && sort !== 'tokens' && sort !== 'sessions') throw new HttpError(400, 'Invalid sort order.');
@@ -18,6 +18,26 @@ export function galleryQuery(url: URL): GalleryQuery {
 
 export async function readGallery(db: DB, query: GalleryQuery): Promise<GalleryResult> {
   const size = 12;
+  const [rows, [catalog]] = await Promise.all([
+    readGalleryRows(db, query, size),
+    // Only ask whether a twentieth public graph exists, independent of search and pagination.
+    db.$queryRaw<{ showControls: boolean }[]>(Prisma.sql`
+      SELECT EXISTS (
+        SELECT 1 FROM "sessiongraph"."Publication" p
+        JOIN "sessiongraph"."Account" a ON a."id" = p."accountId"
+        WHERE a."username" IS NOT NULL LIMIT 1 OFFSET 19
+      ) AS "showControls"
+    `),
+  ]);
+  return {
+    graphs: rows.slice(0, size).map(row => ({ ...row, updatedAt: row.updatedAt.toISOString(), tokenCount: row.tokenCount === null ? null : Number(row.tokenCount) })),
+    nextPage: rows.length > size ? query.page + 1 : null,
+    showControls: catalog.showControls,
+    ...(rows.some(row => row.revision === null) ? { previewsPending: true } : {}),
+  };
+}
+
+async function readGalleryRows(db: DB, query: GalleryQuery, size: number) {
   const order = query.sort === 'tokens' ? Prisma.sql`s."tokenCount" DESC NULLS LAST`
     : query.sort === 'sessions' ? Prisma.sql`s."sessionCount" DESC NULLS LAST` : Prisma.sql`p."updatedAt" DESC`;
   // Join immutable account ownership to the current username. Fetch scalar
@@ -46,11 +66,7 @@ export async function readGallery(db: DB, query: GalleryQuery): Promise<GalleryR
     `);
     rows = publications.map(row => ({ ...row, sessionCount: null, tokenCount: null, tokensPartial: false, revision: null }));
   }
-  return {
-    graphs: rows.slice(0, size).map(row => ({ ...row, updatedAt: row.updatedAt.toISOString(), tokenCount: row.tokenCount === null ? null : Number(row.tokenCount) })),
-    nextPage: rows.length > size ? query.page + 1 : null,
-    ...(rows.some(row => row.revision === null) ? { previewsPending: true } : {}),
-  };
+  return rows;
 }
 
 export async function publicRoute(request: Request, db: DB, path: string) {

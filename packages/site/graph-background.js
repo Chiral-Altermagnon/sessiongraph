@@ -109,7 +109,7 @@ export async function animateGraphBackground(canvas) {
     canvas.width = Math.round(width * ratio);
     canvas.height = Math.round(height * ratio);
     // Keep this in sync with the CSS background-size for the SVG underneath.
-    const sceneWidth = Math.max(900, width);
+    const sceneWidth = Math.min(1920, Math.max(900, width));
     scale = sceneWidth / 1600;
     offset = (width - sceneWidth) / 2;
     if (!motion.matches) draw();
