@@ -50,6 +50,31 @@ test('saved events retain all blocks and long payloads; reads clip previews with
   } finally { store.close(); }
 });
 
+test('reads keep prompts and replies when newer tool output fills the page budget', () => {
+  const store = new SessionGraphStore(':memory:'), session = blankSession('test', 'tool-heavy');
+  const candidate = { session, revision: 'tool-heavy', locator: {} }, output = 'tool output '.repeat(20_000);
+  try {
+    store.upsert(candidate);
+    const prompt = blankMessage('prompt', 100, 'user'), reply = blankMessage('reply', 200, 'assistant'), tools = blankMessage('tools', 300, 'assistant');
+    prompt.fragments = [{ text: 'Why do we check the session on the server?', kind: 'You', time: 100 }];
+    reply.fragments = [{ text: 'To avoid an auth flicker.', kind: 'Assistant', time: 200 }, { text: 'older tool output', kind: 'Tool', time: 200 }];
+    tools.fragments = [{ text: output, kind: 'Tool', time: 300 }];
+    store.replace(candidate, [prompt, reply, tools], false);
+
+    const [newest, middle, oldest] = store.messages(session.id).messages;
+    assert.equal(newest.fragments[0].text.length, 64_000); assert.equal(newest.partial, true);
+    assert.equal(middle.fragments[0].text, 'To avoid an auth flicker.');
+    assert.equal(middle.fragments[1].text, ''); assert.equal(middle.fragments[1].truncated, true, 'tool output past the budget is disclosed');
+    assert.equal(oldest.fragments[0].text, 'Why do we check the session on the server?'); assert.equal(oldest.partial, false);
+
+    const preview = store.content(session.id);
+    assert.ok(preview.fragments.some(f => f.kind === 'You' && f.text === 'Why do we check the session on the server?'));
+    assert.ok(preview.fragments.some(f => f.kind === 'Assistant' && f.text === 'To avoid an auth flicker.'));
+    assert.ok(preview.fragments.filter(f => f.kind === 'Tool').reduce((n, f) => n + f.text.length, 0) <= 64_000);
+    assert.equal(preview.truncated, true);
+  } finally { store.close(); }
+});
+
 test('paged staging retains more than 75,000 messages, stays invisible until commit, and rolls back failed refreshes', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'sessiongraph-retention-'));
   const path = join(directory, 'library.sqlite'), store = new SessionGraphStore(path), reader = new SessionGraphStore(path);
