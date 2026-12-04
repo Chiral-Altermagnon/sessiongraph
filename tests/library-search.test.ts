@@ -105,6 +105,10 @@ test('background indexing waits for imports, stops between sessions, and resumes
   const resumed = new HistoryIndexer(store);
   resumed.start(); await resumed.idle();
   assert.deepEqual(resumed.status(), { indexed: 2, total: 2, active: false });
+  const checked = new HistoryIndexer(store);
+  checked.start();
+  assert.equal(checked.status().active, false, 'a status check with nothing to index reports idle, so clients stop polling');
+  await checked.idle();
   assert.equal(store.messages('codex:one').messages[0].fragments[0].text, 'first saved history');
 });
 

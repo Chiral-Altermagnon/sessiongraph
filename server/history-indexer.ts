@@ -13,7 +13,11 @@ export class HistoryIndexer {
   error?: string;
   constructor(private store: SessionGraphStore, private options: { pauseMs?: number } = {}) {}
   get active() { return Boolean(this.loop); }
-  status() { return { ...this.store.derivedStatus(), active: this.active, ...(this.error ? { error: this.error } : {}) }; }
+  /** Active only while saved history remains to index, so a status check that starts a pass with nothing to do reports idle. */
+  status() {
+    const coverage = this.store.derivedStatus();
+    return { ...coverage, active: this.active && coverage.indexed < coverage.total, ...(this.error ? { error: this.error } : {}) };
+  }
   start() {
     if (this.closed || this.loop) return;
     this.error = undefined;
