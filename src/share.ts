@@ -57,7 +57,7 @@ async function exportAnimation(safe: Graph, preferences: Preferences, signal: Ab
   try {
     if (!context) throw new Error('Canvas export is unavailable.');
     scene = new TimelineScene(host, { onSelect() {}, onHover() {}, onPlaybackInterrupt() {}, onEvent() {}, onEventHover() {} }, { manual: true });
-    scene.applyPreferences({ ...preferences, quality: 'balanced', motion: 'on', labels: true, focusDimming: false, trails: preferences.trails === 'selected' ? 'all' : preferences.trails });
+    scene.applyPreferences({ ...preferences, quality: 'balanced', motion: 'on', stars: false, labels: true, focusDimming: false, trails: preferences.trails === 'selected' ? 'all' : preferences.trails });
     scene.setGraph(safe, true); scene.prepareCapture();
     await document.fonts.ready;
     signal.throwIfAborted();
