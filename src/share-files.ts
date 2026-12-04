@@ -5,7 +5,6 @@ export const SHARE_FORMATS = {
 } as const;
 export type ShareFormat = keyof typeof SHARE_FORMATS;
 export const SHARE_CAPTION = 'My coding sessions, visualized with SessionGraph.\nhttps://sessiongraph.ai';
-export const SHARE_X_URL = `https://x.com/intent/tweet?text=${encodeURIComponent(SHARE_CAPTION)}`;
 
 type SavePicker = (options: {
   suggestedName: string;

@@ -101,6 +101,7 @@ export class TimelineScene {
   private playbackOutro: number | null = null;
   private playbackOrbit?: { theta: number; phi: number; radius: number; focus: THREE.Vector3; incomingTurnsPerSecond: number };
   private playbackYawSpeed = 0;
+  private captureDistanceScale = 1;
   private glowMaterial?: THREE.ShaderMaterial;
   private glowPositions?: THREE.BufferAttribute;
   private time = 0;
@@ -512,8 +513,8 @@ export class TimelineScene {
     const sample = this.cutoff * (this.playbackRadii.length - 1);
     const first = Math.floor(sample), last = Math.min(first + 1, this.playbackRadii.length - 1);
     const radius = THREE.MathUtils.lerp(this.playbackRadii[first], this.playbackRadii[last], sample - first);
-    // A tighter activity shot for both live playback and the export renderer.
-    const distance = THREE.MathUtils.clamp(radius / Math.sin(framingFov) * .84, 110, 1100);
+    // Capture brings the graph closer while preserving live playback framing.
+    const distance = THREE.MathUtils.clamp(radius / Math.sin(framingFov) * .84, 110, 1100) * this.captureDistanceScale;
     // Sweep a half-turn around the activity frontier, ending on the far side.
     const yaw = -.3 + this.cutoff * Math.PI;
     const elevation = .16 + Math.sin(this.cutoff * Math.PI) * .12;
@@ -1219,6 +1220,7 @@ export class TimelineScene {
   /** A separate manual scene uses fixed simulation steps, never wall-clock recording. */
   prepareCapture() {
     this.setPlaying(false);
+    this.captureDistanceScale = .8;
     this.time = 0; this.graphBorn = 0;
     this.particles.reset();
     // Wide HDR bloom and overlapping halos wash out dense libraries.
@@ -1232,6 +1234,7 @@ export class TimelineScene {
     }
     this.reset();
     if (this.targetPosition && this.targetLook) { this.camera.position.copy(this.targetPosition); this.controls.target.copy(this.targetLook); }
+    this.camera.position.sub(this.controls.target).multiplyScalar(this.captureDistanceScale).add(this.controls.target);
     this.targetPosition = undefined; this.targetLook = undefined;
     this.controls.enableDamping = false; this.controls.update();
     this.setCutoff(0); this.setPlaying(true);

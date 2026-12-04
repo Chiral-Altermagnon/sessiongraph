@@ -4,10 +4,8 @@ import { BRAND_TEXT, drawBrandMark } from '@sessiongraph/core/brand';
 import { shareGraph } from './share-graph';
 import { SHARE_FPS, SHARE_FRAMES, playbackDate, playbackSessions, shareFrameProgress, shareFrameOutro, timelineBuckets } from '@sessiongraph/core/playback';
 import { playbackTokens } from './playback-tokens';
-import { SHARE_FORMATS, SHARE_CAPTION, SHARE_X_URL, saveAnimation, shareCancelled } from './share-files';
+import { SHARE_FORMATS, SHARE_CAPTION, saveAnimation, shareCancelled } from './share-files';
 import { shareHeader } from './share-modes';
-import { isTauri } from '@tauri-apps/api/core';
-import { openDesktopUrl } from './external-links';
 import { sessionEnd } from '@sessiongraph/core/layout';
 import type { Graph } from '@sessiongraph/core/types';
 import type { Preferences } from '@sessiongraph/core/preferences';
@@ -92,14 +90,14 @@ export function createPlaybackShare(visibility: () => void, publish: () => void)
   dialog.innerHTML = `<p>Create a private MP4 video, saved on this computer with project and session names anonymized.</p>
     <div class="share-preview"><video aria-label="SessionGraph playback with hidden project and session names" muted loop playsinline controls hidden></video><div class="share-progress"><progress max="100" value="0" aria-label="Creating video"></progress><span role="status">Creating video… 0%</span></div></div>
     <p class="share-notice" role="status" hidden></p>
-    <div class="share-actions"><button class="text-button share-close">Cancel</button><button class="secondary-button share-retry" hidden>Try again</button><a class="secondary-button share-x" target="_blank" rel="noopener noreferrer" hidden>Share in X</a><button class="secondary-button share-system" aria-label="Open share tray" aria-controls="playback-share-tray" aria-expanded="false" hidden>Share…</button><button class="primary-button share-save" hidden>Save MP4</button></div>
-    <section id="playback-share-tray" class="share-tray" aria-label="Share options" hidden><p>Save the video to attach it in any app.</p><textarea class="share-caption" aria-label="Share caption" readonly rows="3"></textarea><div><button class="secondary-button share-copy">Copy caption</button><a class="secondary-button share-x" target="_blank" rel="noopener noreferrer">Share in X</a><button class="secondary-button share-tray-save">Save MP4</button></div></section>`;
+    <div class="share-actions"><button class="text-button share-close">Cancel</button><button class="secondary-button share-retry" hidden>Try again</button><button class="secondary-button share-system" aria-label="Open share tray" aria-controls="playback-share-tray" aria-expanded="false" hidden>Share…</button><button class="primary-button share-save" hidden>Save MP4</button></div>
+    <section id="playback-share-tray" class="share-tray" aria-label="Share options" hidden><p>Save the video to attach it in any app.</p><textarea class="share-caption" aria-label="Share caption" readonly rows="3"></textarea><div><button class="secondary-button share-copy">Copy caption</button><button class="secondary-button share-tray-save">Save MP4</button></div></section>`;
   dialog.prepend(shareHeader(dialog, 'video', () => publish()));
   document.body.append(dialog);
   const video = dialog.querySelector('video')!, meter = dialog.querySelector('progress')!, status = dialog.querySelector<HTMLElement>('[role="status"]')!;
   const pending = dialog.querySelector<HTMLElement>('.share-progress')!, close = dialog.querySelector<HTMLButtonElement>('.share-close')!;
   const save = dialog.querySelector<HTMLButtonElement>('.share-save')!, retry = dialog.querySelector<HTMLButtonElement>('.share-retry')!;
-  const share = dialog.querySelector<HTMLButtonElement>('.share-system')!, xButton = dialog.querySelector<HTMLAnchorElement>('.share-actions .share-x')!;
+  const share = dialog.querySelector<HTMLButtonElement>('.share-system')!;
   const tray = dialog.querySelector<HTMLElement>('.share-tray')!, notice = dialog.querySelector<HTMLElement>('.share-notice')!;
   const traySave = dialog.querySelector<HTMLButtonElement>('.share-tray-save')!, copy = dialog.querySelector<HTMLButtonElement>('.share-copy')!;
   const caption = dialog.querySelector<HTMLTextAreaElement>('.share-caption')!; caption.value = SHARE_CAPTION;
@@ -114,16 +112,6 @@ export function createPlaybackShare(visibility: () => void, publish: () => void)
     if (url) URL.revokeObjectURL(url);
     url = undefined; blob = undefined; file = undefined; toggleTray(false); showNotice(''); dialog.setAttribute('aria-busy', 'false');
   };
-  for (const link of dialog.querySelectorAll<HTMLAnchorElement>('.share-x')) {
-    link.href = SHARE_X_URL; link.title = 'Open an X draft, then attach your saved animation';
-    link.onclick = event => {
-      showNotice('Attach your saved MP4 in X to include the video.');
-      if (isTauri()) {
-        event.preventDefault();
-        void openDesktopUrl(link.href).catch(() => showNotice('Could not open your browser. Copy the caption and attach your saved video manually.'));
-      }
-    };
-  }
   close.onclick = () => dialog.close();
   dialog.addEventListener('cancel', event => { if (!tray.hidden) { event.preventDefault(); toggleTray(false); share.focus(); } });
   dialog.addEventListener('close', () => { if (dialog.open) return; cleanup(); graph = undefined; preferences = undefined; visibility(); });
@@ -131,7 +119,7 @@ export function createPlaybackShare(visibility: () => void, publish: () => void)
     cleanup(); const job = new AbortController(); controller = job;
     const { label, mime, filename } = SHARE_FORMATS.mp4;
     save.textContent = traySave.textContent = `Save ${label}`;
-    video.hidden = true; pending.hidden = false; save.hidden = true; share.hidden = true; xButton.hidden = true; retry.hidden = true; close.textContent = 'Cancel';
+    video.hidden = true; pending.hidden = false; save.hidden = true; share.hidden = true; retry.hidden = true; close.textContent = 'Cancel';
     meter.hidden = false; meter.value = 0; meter.setAttribute('aria-label', `Creating ${label}`); status.textContent = `Creating ${label}… 0%`; dialog.setAttribute('aria-busy', 'true');
     // Finish cancellation before allocating another renderer/encoder on retry or reopen.
     generation = generation.then(async () => {
@@ -144,7 +132,7 @@ export function createPlaybackShare(visibility: () => void, publish: () => void)
         if (job.signal.aborted) return;
         blob = output; file = new File([output], filename, { type: mime }); url = URL.createObjectURL(output);
         video.src = url; video.hidden = false; void video.play().catch(() => {});
-        pending.hidden = true; save.hidden = false; share.hidden = false; xButton.hidden = false; close.textContent = 'Done';
+        pending.hidden = true; save.hidden = false; share.hidden = false; close.textContent = 'Done';
       } catch (error) {
         if (job.signal.aborted) return;
         meter.hidden = true; status.textContent = error instanceof Error ? error.message : `Could not create the ${label}.`; retry.hidden = false; close.textContent = 'Close';
