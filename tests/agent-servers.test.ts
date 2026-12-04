@@ -38,7 +38,8 @@ test('agent reporting distinguishes dated evidence, provenance and same-name rep
   assert.equal(root.created, '2026-05-13T12:00:00.000Z');
   const groups = (await call('get_stats', { ...day, dateField: 'created', groupBy: 'relationship' })).groups.items;
   assert.deepEqual(groups.find((g: any) => g.key === 'root').origins, { human: 0, automated: 1, unknown: 1 });
-  assert.ok((await call('get_session', { id: root.id })).coverage);
+  const details = await call('get_session', { id: root.id });
+  assert.deepEqual([details.title, details.project, details.created, details.relationship, details.origin], ['Nightly bot roadmap', 'lantern', '2026-05-13T12:00:00.000Z', 'root', 'unknown']);
   const repos = (await call('get_stats', { groupBy: 'repository' })).groups.items;
   assert.deepEqual(repos.map((g: any) => g.sessions).sort(), [2, 6]);
   assert.ok(repos.every((g: any) => g.label === 'lantern'));

@@ -11,7 +11,8 @@ import { filterSessions, fingerprint, invalid, LibraryError, localPath, nextCurs
 import { parseQuery, semanticEligible } from '../src/search/engine';
 import { SemanticService, type SemanticOptions } from './semantic/service';
 import { searchLibrary } from './search-index';
-import { SEARCH_TOOL_CHARACTERS } from './history-derive';
+import { DERIVED_VERSION, SEARCH_TOOL_CHARACTERS } from './history-derive';
+import { readCommits } from './commit-store';
 import { MAX_SESSION_RECORDS } from './history-limits';
 import { findPurgeHandoffs, removePurgeHandoffs } from './purge-handoffs';
 import { findPassages, readSession, type ReadOptions } from './session-reader';
@@ -20,6 +21,8 @@ const utc = (ms: number) => ms > 0 && ms <= 8.64e15 ? new Date(ms).toISOString()
 /** The session fields an agent needs to pick a result; get_session has the rest. */
 const summary = (s: Session, projects: Map<string, string>) => ({ id: s.id, title: s.title, source: s.source,
   project: projects.get(s.projectID) || basename(s.directory) || 'Unknown project', ...(s.directory ? { directory: s.directory } : {}), lastActivity: utc(sessionEnd(s)) });
+/** Drops unknown (null or undefined) values. */
+const known = <T extends Record<string, unknown>>(value: T) => Object.fromEntries(Object.entries(value).filter(([, v]) => v !== null && v !== undefined)) as Partial<T>;
 const READ_HINT = 'Read a passage in context with read_session { id: session.id, around: passage.event }. Search inside one session with read_session { id, query }.';
 export type SessionInclude = 'files' | 'commits' | 'relationships';
 
@@ -178,21 +181,26 @@ export class LibraryService {
     return this.store.detail(id, cursor);
   }
   getRelationships(id: string, options: PageOptions = {}) {
-    return this.snapshot(() => {
-      const session = this.getSession(id), sessions = this.sessions({ raw: true }).sessions;
-      const relation = (target: string, kind: string, direction: string) => ({ id: target, kind, direction, imported: sessions.some(s => s.id === target) });
-      const items = [
-        ...(session.parentID && session.parentID !== session.forkID ? [relation(session.parentID, 'child', 'parent')] : []),
-        ...(session.forkID ? [relation(session.forkID, 'fork', 'parent')] : []),
-        ...(session.linkedSessionIDs || []).map(target => relation(target, 'provider-link', 'outgoing')),
-        ...sessions.flatMap(s => [
-          ...(s.parentID === id && s.forkID !== id ? [relation(s.id, 'child', 'child')] : []),
-          ...(s.forkID === id ? [relation(s.id, 'fork', 'child')] : []),
-          ...(s.linkedSessionIDs?.includes(id) ? [relation(s.id, 'provider-link', 'incoming')] : []),
-        ]),
-      ];
-      return { sessionID: id, ...page(items, fingerprint(['relationships', id, items]), options) };
-    });
+    return this.snapshot(() => ({ sessionID: id, ...this.relationshipPage(this.getSession(id), options) }));
+  }
+  private relationshipPage(session: Session, options: PageOptions) {
+    const items = this.relationships(session);
+    return page(items, fingerprint(['relationships', session.id, items]), options);
+  }
+  /** Recorded parents, children, forks and provider links, in both directions. */
+  private relationships(session: Session) {
+    const id = session.id, sessions = this.sessions({ raw: true }).sessions;
+    const relation = (target: string, kind: string, direction: string) => ({ id: target, kind, direction, imported: sessions.some(s => s.id === target) });
+    return [
+      ...(session.parentID && session.parentID !== session.forkID ? [relation(session.parentID, 'child', 'parent')] : []),
+      ...(session.forkID ? [relation(session.forkID, 'fork', 'parent')] : []),
+      ...(session.linkedSessionIDs || []).map(target => relation(target, 'provider-link', 'outgoing')),
+      ...sessions.flatMap(s => [
+        ...(s.parentID === id && s.forkID !== id ? [relation(s.id, 'child', 'child')] : []),
+        ...(s.forkID === id ? [relation(s.id, 'fork', 'child')] : []),
+        ...(s.linkedSessionIDs?.includes(id) ? [relation(s.id, 'provider-link', 'incoming')] : []),
+      ]),
+    ];
   }
   async searchSessions(query: string, filters: SessionFilters = {}, options: PageOptions & { mode?: 'hybrid' | 'keyword' } = {}) {
     if (!query.trim() || query.length > 300) invalid('Search query must contain 1–300 characters.');
@@ -308,15 +316,47 @@ export class LibraryService {
   readSession(id: string, options: ReadOptions = {}) {
     return this.snapshot(() => readSession(this.store.db, this.getSession(id), options));
   }
-  /** Session metadata, with first pages of file changes, commits, or relationships when asked. */
+  /** An agent's view of one session, with first pages of file changes, commits, or relationships when asked. */
   getSessionDetails(id: string, include: SessionInclude[] = [], options: PageOptions = {}) {
-    const session = this.getSession(id);
-    if (!include.length) { if (options.cursor) invalid('cursor pages an include; pass one include with it.'); return session; }
-    if (options.cursor && include.length > 1) invalid('cursor pages one include at a time.');
-    return { ...session,
-      ...(include.includes('files') ? { fileChanges: this.getFileChanges(id, options.cursor) } : {}),
-      ...(include.includes('commits') ? { commitLog: this.getCommits(id, options) } : {}),
-      ...(include.includes('relationships') ? { relationships: this.getRelationships(id, options) } : {}) };
+    if (options.cursor && include.length !== 1) invalid('cursor pages one include; pass the include it came from, alone.');
+    return this.snapshot(() => {
+      const session = this.getSession(id), db = this.store.db, names = new Map(this.library().projects.map(p => [p.id, p.name]));
+      const usage = session.usage && session.usage.source !== 'unavailable'
+        ? known({ tokens: session.usage.total, costUSD: session.usage.cost, partial: session.usage.partial || undefined }) : {};
+      const changes = known({ additions: session.diff?.additions, deletions: session.diff?.deletions, files: session.diff?.files });
+      const pullRequests = db.prepare('SELECT url FROM session_pull_requests WHERE session_id=? ORDER BY host, repository, number').all(id).map(row => String(row.url));
+      const { lastActivity, ...about } = summary(session, names), parent = session.forkID ?? session.parentID;
+      const history = session.coverage?.history ?? 'pending';
+      return { ...about, created: utc(session.created), lastActivity, ...(session.model ? { model: session.model } : {}), ...(session.archived ? { archived: true } : {}),
+        relationship: relationshipOf(session), origin: session.origin ?? 'unknown', ...(parent ? { parent } : {}),
+        prompts: session.activity?.userMessages ?? null,
+        ...(Object.keys(usage).length ? { usage } : {}), ...(Object.keys(changes).length ? { changes } : {}), ...(pullRequests.length ? { pullRequests } : {}),
+        ...(history !== 'complete' ? { partial: true, note: session.coverage?.note || (history === 'pending' ? 'Waiting for import.' : 'Some saved history is missing.') } : {}),
+        ...(include.includes('files') ? { files: this.fileChanges(session, options) } : {}),
+        ...(include.includes('commits') ? { commits: this.commitList(session, options) } : {}),
+        ...(include.includes('relationships') ? { relationships: this.relationshipPage(session, options) } : {}) };
+    });
+  }
+  /** Files changed in a session, most changed first, each with its latest change event for read_session around. */
+  private fileChanges(session: Session, options: PageOptions) {
+    const db = this.store.db, coverage = db.prepare('SELECT revision, derived_version FROM timeline_coverage WHERE session_id=?').get(session.id);
+    const rows = db.prepare(`SELECT f.path, f.source, f.steps, f.event_id, f.time FROM file_changes f LEFT JOIN timeline_items t ON t.session_id=f.session_id AND t.id=f.event_id
+      WHERE f.session_id=? ORDER BY t.ordinal, f.time, f.event_id`).all(session.id);
+    const files = new Map<string, { path: string; changes: number; evidence: string; event: string; at: string | null }>();
+    for (const row of rows) {
+      const path = String(row.path), previous = files.get(path);
+      // Snapshots record the file itself; edit tools and change events only point at it.
+      files.set(path, { path, changes: (previous?.changes ?? 0) + Number(row.steps), evidence: previous?.evidence === 'snapshot' ? 'snapshot' : String(row.source), event: String(row.event_id), at: utc(Number(row.time)) });
+    }
+    const items = [...files.values()].sort((a, b) => b.changes - a.changes || a.path.localeCompare(b.path));
+    const pending = coverage?.derived_version !== DERIVED_VERSION;
+    return { ...page(items, fingerprint(['files', session.id, coverage?.revision ?? null, pending]), options),
+      ...(pending ? { partial: true, note: 'This session is still being indexed; file changes may be missing.' } : {}) };
+  }
+  private commitList(session: Session, options: PageOptions) {
+    const log = readCommits(this.store.db, session, options);
+    return { items: log.items.map(c => ({ sha: c.sha, operation: c.operation, repository: c.repositoryPath, at: utc(c.occurredAt ?? 0), event: c.evidenceEventID })),
+      total: log.total, nextCursor: log.nextCursor, ...(log.coverage.state !== 'indexed' ? { partial: true, note: log.coverage.note } : {}) };
   }
   semanticStatus() { return this.semantic.status(); }
   getStats(filters: SessionFilters = {}, groupBy = 'source', options: PageOptions = {}) {

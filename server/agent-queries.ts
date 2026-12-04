@@ -68,8 +68,10 @@ export const agentQueries = [
     cursor: text.optional().describe('earlier or later from the previous read_session response, with the same view.'),
     limit: z.number().int().min(1).max(100).optional().describe('Most events per page when reading in order, or passages for query (default 10).'),
   }, (s, v) => s.readSession(v.id, v)),
-  query('get_session', '/v1/sessions/{id}', 'Get one session\'s metadata, usage and history coverage. include adds file changes, commits (with evidence event IDs for read_session around), or relationships (parents, children, forks, provider links).', {
-    ...id, include: z.union([z.array(z.enum(includes)), z.string().max(64)]).optional().describe('Any of files, commits, relationships.'), ...page,
+  query('get_session', '/v1/sessions/{id}', 'Get one session: when it ran, model, prompt count, usage, code changes and pull requests. include adds the files it changed, its commits, or its relationships (parents, children, forks, provider links). Files and commits carry an event ID for read_session around.', {
+    ...id, include: z.union([z.array(z.enum(includes)), z.string().max(64)]).optional().describe('Any of files, commits, relationships.'),
+    cursor: text.optional().describe('nextCursor from one included list; pass that include alone with it.'),
+    limit: z.number().int().min(1).max(200).optional().describe('Items per included list (default 50).'),
   }, (s, v) => s.getSessionDetails(v.id, included(v.include), v)),
   query('get_stats', '/v1/stats', 'Count matched sessions without paging records. totals.sessions covers all pages. Usage is lifetime.', { ...filters, ...page,
     groupBy: z.enum(['source','model','project','directory','repository','origin','relationship']).optional().describe('relationship: counts by root/child/fork with origin counts inside each. project: source-specific IDs with labels; repository: verified local Git identity across sources/worktrees, unknown if unverified.') },

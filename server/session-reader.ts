@@ -31,10 +31,45 @@ export interface ReadOptions { around?: string; context?: number; offset?: numbe
 
 const iso = (time: number | null | undefined) => time && time > 0 && time <= 8.64e15 ? new Date(time).toISOString() : null;
 const typeOf = (item: Pick<TimelineItem, 'kind' | 'role'>) => item.kind === 'message' ? item.role || 'message' : item.kind;
+
+const CONTENT_TYPES = new Set(['image', 'audio', 'document', 'resource', 'resource_link', 'input_image']);
+type Block = { type: string; text?: unknown };
+const isBlock = (value: unknown): value is Block => Boolean(value) && typeof value === 'object' && !Array.isArray(value) && typeof (value as Block).type === 'string'
+  && (typeof (value as Block).text === 'string' || CONTENT_TYPES.has((value as Block).type));
+/** Content blocks ([{ type: "text", text }]) as their text; undefined for other arrays. */
+function blocks(value: unknown[]) {
+  if (!value.length || !value.every(isBlock)) return undefined;
+  return value.map(block => typeof block.text === 'string' ? block.text : `[${block.type}]`).join('\n\n');
+}
+function plain(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return blocks(value) ?? JSON.stringify(value);
+  if (!value || typeof value !== 'object') return undefined;
+  const record = { ...value } as Record<string, unknown>;
+  // MCP tool results repeat content as structuredContent, and _meta describes the transport.
+  if ('content' in record && ('structuredContent' in record || '_meta' in record)) { delete record.structuredContent; delete record._meta; }
+  const content = Array.isArray(record.content) ? blocks(record.content) : undefined;
+  if (content !== undefined && Object.keys(record).every(key => key === 'content' || key === 'isError')) return record.isError ? `Error:\n${content}` : content;
+  return Object.entries(record).map(([key, field]) => {
+    const text = typeof field === 'string' ? field : JSON.stringify(field);
+    return text.includes('\n') ? `${key}:\n${text}` : `${key}: ${text}`;
+  }).join('\n');
+}
+/**
+ * Tool inputs and results are saved as JSON text. Agents read them as plain text: content
+ * blocks become their text and objects one "key: value" line per field, so strings are not
+ * escaped twice. Anything that is not JSON stays as saved.
+ */
+export function readable(saved: string) {
+  if (!/^\s*[[{]/.test(saved)) return saved;
+  try { return plain(JSON.parse(saved)) || saved; } catch { return saved; }
+}
+const bodies = new WeakMap<TimelineItem, string>();
 function bodyOf(item: TimelineItem) {
-  if (item.kind === 'tool_call') return item.input || item.text || '';
-  if (item.kind === 'tool_result') return item.output || item.text || '';
-  return item.text || item.output || item.input || '';
+  if (item.kind !== 'tool_call' && item.kind !== 'tool_result') return item.text || item.output || item.input || '';
+  let body = bodies.get(item);
+  if (body === undefined) bodies.set(item, body = readable(item.kind === 'tool_call' ? item.input || item.text || '' : item.output || item.text || ''));
+  return body;
 }
 const named = (item: TimelineItem) => item.kind !== 'message' && item.kind !== 'reasoning' && item.name && item.name !== item.kind ? item.name : undefined;
 function present(item: TimelineItem, start: number, limit: number): ReadEvent {

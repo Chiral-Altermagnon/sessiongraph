@@ -13,6 +13,7 @@ import { cursorMessage } from '../server/adapters/cursor-message';
 import { LibraryService } from '../server/library-service';
 import { LibraryError } from '../server/library-query';
 import { agentQueries } from '../server/agent-queries';
+import { readable } from '../server/session-reader';
 
 const candidate = { session: { ...blankSession('test', 'events'), created: 100 }, revision: 'r1', locator: {} };
 const message = (id: string, time: number) => {
@@ -166,9 +167,9 @@ test('agent reader finds passages by in-session rarity, reads around them, pages
       say(2, 'system', 'Summary: moonstone portal, upload cap discussion', msg => [eventFor(msg, 'compaction', 'compaction', 'Compaction', 'Summary: moonstone portal, upload cap discussion')]),
       ...Array.from({ length: 40 }, (_, i) => say(3 + i, 'assistant', `Moonstone step ${i}`)),
       say(43, 'user', 'why did we pick a 20 MiB upload cap?'),
-      say(44, 'assistant', 'We chose a 20 MiB upload cap because the moonstone disk was nearly full.'),
-      say(45, 'assistant', 'df -h', msg => [eventFor(msg, 'call', 'tool_call', 'bash', '', { callID: 'c1', input: 'df -h' })]),
-      say(46, 'assistant', 'Filesystem 90%', msg => [eventFor(msg, 'result', 'tool_result', 'bash', '', { role: 'tool', callID: 'c1', output: 'Filesystem 90%' })]),
+      { ...say(44, 'assistant', 'We chose a 20 MiB upload cap because the moonstone disk was nearly full.'), files: [{ path: 'portal/upload.ts', source: 'edit tool' as const, steps: 2 }] },
+      say(45, 'assistant', 'df -h', msg => [eventFor(msg, 'call', 'tool_call', 'bash', '', { callID: 'c1', input: eventText({ command: 'df -h', description: 'Disk usage' }) })]),
+      say(46, 'assistant', 'Filesystem 90%', msg => [eventFor(msg, 'result', 'tool_result', 'bash', '', { role: 'tool', callID: 'c1', output: eventText([{ type: 'text', text: 'Filesystem 90%' }]) })]),
       say(47, 'assistant', `zebra ${'x'.repeat(10_000)}`),
     ];
     store.upsert(agent); store.replace(agent, messages, false);
@@ -204,7 +205,23 @@ test('agent reader finds passages by in-session rarity, reads around them, pages
 
     // A call brings its result even when the page holds only one of them.
     const tools = await call('read_session', { id, view: 'tools', from: 'end', limit: 1 });
-    assert.deepEqual(tools.events.map((e: any) => `${e.type}:${e.name}:${e.text}`), ['tool_call:bash:df -h', 'tool_result:bash:Filesystem 90%']);
+    // Saved JSON reads as plain text: one line per input field, result content blocks as their text.
+    assert.deepEqual(tools.events.map((e: any) => `${e.type}:${e.name}:${e.text}`), ['tool_call:bash:command: df -h\ndescription: Disk usage', 'tool_result:bash:Filesystem 90%']);
+    assert.equal(readable('{"cmd":"ls\\nwc -l"}'), 'cmd:\nls\nwc -l');
+    assert.equal(readable('{"content":[{"type":"text","text":"ok"},{"type":"image","data":"…"}],"structuredContent":{"ok":true}}'), 'ok\n\n[image]');
+    assert.equal(readable('{"content":{"shown":true},"structuredContent":{"shown":true},"_meta":{"server":"x"}}'), 'content: {"shown":true}');
+    assert.equal(readable('[{"fileName":"a.ts"}]'), '[{"fileName":"a.ts"}]');
+    assert.equal(readable('{"unfinished": "json'), '{"unfinished": "json');
+
+    // get_session: ISO times, recorded facts only, and files with an event to read around.
+    const details = await call('get_session', { id, include: ['files', 'commits'] });
+    assert.equal(details.created, '1970-01-01T00:00:01.000Z'); assert.equal(details.relationship, 'root');
+    assert.equal(details.revision, undefined); assert.equal(details.historyRevision, undefined);
+    assert.deepEqual(details.files.items.map((f: any) => [f.path, f.changes, f.evidence]), [['portal/upload.ts', 2, 'edit tool']]);
+    const atFile = await call('read_session', { id, around: details.files.items[0].event, context: 1 });
+    assert.match(atFile.events[0].text, /20 MiB upload cap because/); assert.equal(atFile.events[1].type, 'file_change');
+    assert.deepEqual(details.commits.items, []);
+    await assert.rejects(call('get_session', { id, include: ['files', 'commits'], cursor: 'x' }), /one include/);
 
     // Search passages are event IDs that read_session opens directly.
     const search = await call('search_sessions', { query: 'upload cap' });
