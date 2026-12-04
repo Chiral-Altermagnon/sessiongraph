@@ -44,7 +44,7 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
   let sessions = new Map<string, Session>(), projects = new Map<string, string>();
   let sourceID: string | undefined;
   let hits: SearchHit[] = [], active = 0, total = 0, request = 0, limit = 80;
-  let queryFrame = 0, started = 0, elapsed = 0, pending = false;
+  let started = 0, elapsed = 0, pending = false;
   let status: IndexStatus | undefined;
   let returnFocus: HTMLElement | null = null;
   let previewController: AbortController | undefined;
@@ -157,20 +157,28 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
       } catch { if (!controller.signal.aborted && key === previewKey) renderPreview(undefined, false, true); }
     }, 90);
   }
-  function runQuery() {
-    cancelAnimationFrame(queryFrame);
+  function runQuery(clear = true) {
     pending = true;
+    errorMessage = '';
     input.setAttribute('aria-busy', 'true');
+    $('#search-result-status').textContent = 'Searching…';
+    $('#search-more').hidden = true;
+    if (clear) {
+      hits = []; total = 0;
+      previewController?.abort(); window.clearTimeout(previewTimer); previewKey = '';
+      preview.replaceChildren();
+    }
+    renderRows();
     const current = ++request;
     started = performance.now();
-    queryFrame = requestAnimationFrame(() => send({ type: 'query', request: current, text: input.value, viewOnly: scope.value === 'view', limit }));
+    send({ type: 'query', request: current, text: input.value, viewOnly: scope.value === 'view', limit });
   }
   function changeQuery() {
     active = 0; selectionTouched = false; limit = 80; list.scrollTop = 0; previewKey = '';
     runQuery();
   }
   function move(offset: number) {
-    if (!hits.length) return;
+    if (!hits.length || pending) return;
     selectionTouched = true;
     active = Math.max(0, Math.min(hits.length - 1, active + offset));
     const y = active * ROW_HEIGHT;
@@ -181,6 +189,8 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
   function close() {
     dialog.close();
     onVisibility(false);
+    ++request; pending = false; input.setAttribute('aria-busy', 'false');
+    send({ type: 'warm', enabled: false });
     previewController?.abort(); window.clearTimeout(previewTimer); window.clearTimeout(semanticTimer);
     previewKey = '';
     returnFocus?.focus({ preventScroll: true });
@@ -194,14 +204,14 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
     if (!dialog.open) { returnFocus = document.activeElement as HTMLElement; dialog.showModal(); }
     onVisibility(true);
     input.focus({ preventScroll: true }); input.select();
-    runQuery();
+    changeQuery();
     send({ type: 'warm', enabled: true });
     void updateSemantic();
   }
   worker.onmessage = (event: { data: SearchResponse }) => {
     const message = event.data;
     if (message.type === 'status') { status = message.status; updateStatus(); onIndexStatus?.(status); return; }
-    if (message.type === 'error') { errorMessage = message.message; pending = false; input.setAttribute('aria-busy', 'false'); renderRows(); return; }
+    if (message.type === 'error') { showError(message.message); return; }
     if (message.request !== request) return;
     const selected = hits[active]?.id;
     elapsed = pending ? performance.now() - started : elapsed;
@@ -212,17 +222,25 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
     $('#search-more').hidden = hits.length >= total || limit >= 250;
     if (dialog.open) { renderRows(); schedulePreview(); }
   };
-  worker.onerror = () => { errorMessage = 'Search is unavailable. Reload to retry.'; pending = false; renderRows(); };
+  function showError(message: string) {
+    errorMessage = message; pending = false; hits = []; total = 0;
+    input.setAttribute('aria-busy', 'false');
+    $('#search-result-status').textContent = message;
+    $('#search-more').hidden = true;
+    renderRows(); schedulePreview();
+  }
+  worker.onerror = () => showError('Search is unavailable. Reload to retry.');
   bindQueryInput(input, changeQuery, events.signal);
   scope.addEventListener('change', changeQuery, options);
   list.addEventListener('scroll', scheduleRows, { ...options, passive: true });
   list.addEventListener('click', (event) => {
+    if (pending) return;
     const row = (event.target as Element).closest<HTMLElement>('[data-result-index]');
     if (!row) return;
     active = Number(row.dataset.resultIndex); selectionTouched = true; renderRows(); schedulePreview(); input.focus();
   }, options);
   list.addEventListener('dblclick', choose, options);
-  $('#search-more').addEventListener('click', () => { limit = Math.min(250, limit + 80); runQuery(); }, options);
+  $('#search-more').addEventListener('click', () => { limit = Math.min(250, limit + 80); runQuery(false); }, options);
   $('#search-clear-cache').addEventListener('click', () => {
     cache.clear(); previewKey = ''; previewController?.abort(); window.clearTimeout(previewTimer);
     $<HTMLDetailsElement>('.search-syntax').open = false;
@@ -260,6 +278,6 @@ export function createSessionSearch(onChoose: (id: string) => void, onVisibility
     },
     setScope(ids: string[]) { send({ type: 'scope', ids }); },
     diagnostics: () => ({ open: dialog.open, query: input.value, matches: total, renderedRows: inner.querySelectorAll('[role="option"]').length, roundTripMs: elapsed, pending, index: status }),
-    dispose() { worker.terminate(); events.abort(); observer.disconnect(); previewController?.abort(); window.clearTimeout(previewTimer); cancelAnimationFrame(queryFrame); cancelAnimationFrame(rowsFrame); dialog.remove(); },
+    dispose() { worker.terminate(); events.abort(); observer.disconnect(); previewController?.abort(); window.clearTimeout(previewTimer); window.clearTimeout(semanticTimer); cancelAnimationFrame(rowsFrame); dialog.remove(); },
   };
 }

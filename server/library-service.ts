@@ -259,7 +259,7 @@ export class LibraryService {
       const library = this.library(), scope = options.ids ? new Set(options.ids) : undefined;
       const sessions = scope ? library.visible.filter(s => scope.has(s.id)) : library.visible;
       const started = performance.now(), result = searchLibrary(this.store.db, { query, sessions, projects: library.projects, limit: options.limit ?? 80, semantic });
-      return { ...result, elapsed: performance.now() - started, mode: semantic ? 'hybrid' : 'keyword', status: this.store.derivedStatus() };
+      return { ...result, elapsed: performance.now() - started, mode: semantic ? 'hybrid' : 'keyword', semanticAvailable: this.semantic.ready(), status: this.store.derivedStatus() };
     });
   }
   warm() { this.semantic.warm(); }

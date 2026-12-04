@@ -30,6 +30,7 @@ test('app search validates requests, honors view scope and rebuilds saved histor
     const result = await (await post('', { query: 'moonstone', ids: ['codex:two'], mode: 'keyword' })).json();
     assert.deepEqual(result.hits.map((hit: { id: string }) => hit.id), ['codex:two']);
     assert.equal(result.total, 1); assert.equal(result.mode, 'keyword');
+    assert.equal(result.semanticAvailable, false);
     assert.equal((await (await post('', { query: '', ids: [] })).json()).total, 0);
     assert.equal((await post('/rebuild', {})).status, 202);
     await history.idle();
