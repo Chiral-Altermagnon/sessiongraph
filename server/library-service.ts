@@ -8,6 +8,7 @@ import { Importer } from './importer';
 import type { SessionAdapter } from './adapters/types';
 import { sourcePathHint } from './source-paths';
 import { filterSessions, fingerprint, invalid, LibraryError, localPath, nextCursor, page, pageLimit, pageOffset, relationshipOf, type PageOptions, type SessionFilters } from './library-query';
+import type { SemanticHit } from '../src/search/types';
 import { parseQuery, semanticEligible } from '../src/search/engine';
 import { SemanticService, type SemanticOptions } from './semantic/service';
 import { searchLibrary } from './search-index';
@@ -206,19 +207,19 @@ export class LibraryService {
     if (!query.trim() || query.length > 300) invalid('Search query must contain 1–300 characters.');
     const plan = parseQuery(query); if (plan.error) invalid(plan.error);
     if (options.mode !== undefined && !['hybrid', 'keyword'].includes(options.mode)) invalid('Search mode must be hybrid or keyword.');
-    // Embed the query before opening the read snapshot; inference runs in a worker.
-    const semantic = options.mode !== 'keyword' && semanticEligible(plan) && this.semantic.ready() ? await this.semantic.search(plan.query) : undefined;
-    return this.snapshot(() => {
-      const { sessions, projects } = this.sessions(filters);
-      const key = this.key('search', sessions, [query, filters, projects, Boolean(semantic), this.store.setting<number>('keywordRevision') ?? 0]),
-        offset = pageOffset(options.cursor, key), limit = pageLimit(options.limit);
-      const result = searchLibrary(this.store.db, { query, sessions, projects, limit, offset, semantic }), byID = new Map(sessions.map(s => [s.id, s]));
-      const status = this.store.derivedStatus();
-      return { query, mode: semantic ? 'hybrid' : 'keyword', hits: result.hits.map(hit => ({ ...hit, session: byID.get(hit.id)! })), total: result.total,
-        nextCursor: offset + limit < result.total ? nextCursor(key, offset + limit) : null,
-        coverage: { sessions: sessions.length, indexed: status.indexed, pending: status.total - status.indexed, toolOutputCharacters: SEARCH_TOOL_CHARACTERS, limited: status.indexed < status.total },
-        note: `Keyword search covers every saved prompt, reply and file path; tool output is indexed up to ${SEARCH_TOOL_CHARACTERS.toLocaleString('en')} characters per result.${status.indexed < status.total ? ` ${(status.total - status.indexed).toLocaleString('en')} sessions are still being indexed.` : ''}${semantic ? ' "Similar meaning" hits match saved prompts by meaning, not by keyword.' : this.semantic.enabled ? '' : ' Semantic search is off; enable it in SessionGraph Settings → Search for meaning-based results.'}` };
-    });
+    const vector = options.mode !== 'keyword' && semanticEligible(plan) ? await this.semantic.queryVector(plan.query) : undefined;
+    return this.snapshot(() => this.rankedPage(query, filters, options, vector && this.semantic.ready() ? this.semantic.rankQuery(vector) : undefined));
+  }
+  private rankedPage(query: string, filters: SessionFilters, options: PageOptions, semantic?: SemanticHit[]) {
+    const { sessions, projects } = this.sessions(filters);
+    const key = this.key('search', sessions, [query, filters, projects, Boolean(semantic), this.store.setting<number>('keywordRevision') ?? 0]),
+      offset = pageOffset(options.cursor, key), limit = pageLimit(options.limit);
+    const result = searchLibrary(this.store.db, { query, sessions, projects, limit, offset, semantic }), byID = new Map(sessions.map(s => [s.id, s]));
+    const status = this.store.derivedStatus();
+    return { query, mode: semantic ? 'hybrid' : 'keyword', hits: result.hits.map(hit => ({ ...hit, session: byID.get(hit.id)! })), total: result.total,
+      nextCursor: offset + limit < result.total ? nextCursor(key, offset + limit) : null,
+      coverage: { sessions: sessions.length, indexed: status.indexed, pending: status.total - status.indexed, toolOutputCharacters: SEARCH_TOOL_CHARACTERS, limited: status.indexed < status.total },
+      note: `Keyword search covers every saved prompt, reply and file path; tool output is indexed up to ${SEARCH_TOOL_CHARACTERS.toLocaleString('en')} characters per result.${status.indexed < status.total ? ` ${(status.total - status.indexed).toLocaleString('en')} sessions are still being indexed.` : ''}${semantic ? ' "Similar meaning" hits match saved prompts by meaning, not by keyword.' : this.semantic.enabled ? '' : ' Semantic search is off; enable it in SessionGraph Settings → Search for meaning-based results.'}` };
   }
   /** Derive every stale session from saved history, one transaction each. Sources are never read. */
   async indexHistory(options: { signal?: AbortSignal; progress?: (status: { indexed: number; total: number }) => void } = {}) {
@@ -261,11 +262,7 @@ export class LibraryService {
       return { ...result, elapsed: performance.now() - started, mode: semantic ? 'hybrid' : 'keyword', status: this.store.derivedStatus() };
     });
   }
-  /** Load the semantic model and the keyword index pages a first query needs. */
-  warm() {
-    this.semantic.warm();
-    this.snapshot(() => { const library = this.library(); for (const query of ['session', 'payment links enrollment', '"exact phrase" in:messages']) searchLibrary(this.store.db, { query, sessions: library.visible, projects: library.projects, limit: 20 }); });
-  }
+  warm() { this.semantic.warm(); }
   /** Sessions whose saved prompts are similar in meaning. Recorded relationships are listed separately. */
   similarSessions(id: string, options: PageOptions = {}) {
     return this.snapshot(() => {
@@ -298,19 +295,51 @@ export class LibraryService {
         return { total: result.total, nextCursor: result.nextCursor, order: 'latest-activity-first', hits: result.items.map(s => ({ session: summary(s, names) })) };
       });
     }
-    const result = await this.searchSessions(text, filters, { ...options, limit });
-    return this.snapshot(() => {
-      const names = new Map(this.library().projects.map(p => [p.id, p.name]));
-      const hits = result.hits.map(hit => {
-        // Conversation first; tool output and file paths only when the conversation has no match.
-        let passages = findPassages(this.store.db, hit.session, text, 'conversation', 3);
-        if (!passages.length) passages = findPassages(this.store.db, hit.session, text, 'all', 3);
-        return { session: summary(hit.session, names), match: hit.source, passages, ...(!passages.length && hit.excerpt ? { excerpt: hit.excerpt } : {}) };
-      });
-      return { query: text, mode: result.mode, total: result.total, nextCursor: result.nextCursor, hits,
-        ...(result.coverage.limited ? { note: `${result.coverage.pending.toLocaleString('en')} sessions are still being indexed; results may be incomplete.` } : {}),
-        next: hits.length ? READ_HINT : 'No matches. Try fewer or different words, or remove filters.' };
+    if (text.length > 300) invalid('Search query must contain 1–300 characters.');
+    const plan = parseQuery(text); if (plan.error) invalid(plan.error);
+    if (options.mode !== undefined && !['hybrid', 'keyword'].includes(options.mode)) invalid('Search mode must be hybrid or keyword.');
+    const hybrid = options.mode !== 'keyword' && semanticEligible(plan);
+    const pageKey = (ready: boolean) => JSON.stringify([text, filters, options.mode, limit, options.cursor, ready]);
+    // Check the cache inside a snapshot. If embedding is needed, release the snapshot
+    // before awaiting the worker and read both ranking and passages in a fresh one.
+    const first = this.snapshot(() => {
+      const ready = hybrid && this.semantic.ready();
+      const pages = this.agentPages(), cacheKey = pageKey(ready), saved = pages.get(cacheKey);
+      if (saved) return structuredClone(saved);
+      if (ready && this.sessions(filters).sessions.length) return undefined;
+      return this.agentPage(text, filters, { ...options, limit }, ready ? [] : undefined, pages, cacheKey);
     });
+    if (first) return first;
+    const vector = await this.semantic.queryVector(plan.query);
+    return this.snapshot(() => {
+      const semantic = vector && this.semantic.ready() ? this.semantic.rankQuery(vector) : undefined;
+      return this.agentPage(text, filters, { ...options, limit }, semantic, this.agentPages(), pageKey(Boolean(semantic)));
+    });
+  }
+  private pageCache?: { generation: string; pages: Map<string, ReturnType<LibraryService['agentResult']>> };
+  private agentPages() {
+    const generation = this.generation();
+    if (generation !== this.pageCache?.generation) this.pageCache = { generation, pages: new Map() };
+    return this.pageCache.pages;
+  }
+  private agentPage(text: string, filters: SessionFilters, options: PageOptions, semantic: SemanticHit[] | undefined,
+    pages: Map<string, ReturnType<LibraryService['agentResult']>>, cacheKey: string) {
+    const result = this.agentResult(text, this.rankedPage(text, filters, options, semantic));
+    if (pages.size >= 32) pages.delete(pages.keys().next().value!);
+    pages.set(cacheKey, structuredClone(result));
+    return result;
+  }
+  private agentResult(text: string, result: ReturnType<LibraryService['rankedPage']>) {
+    const names = new Map(this.library().projects.map(p => [p.id, p.name]));
+    const hits = result.hits.map(hit => {
+      // Conversation first; tool output and file paths only when the conversation has no match.
+      let passages = findPassages(this.store.db, hit.session, text, 'conversation', 3);
+      if (!passages.length) passages = findPassages(this.store.db, hit.session, text, 'all', 3);
+      return { session: summary(hit.session, names), match: hit.source, passages, ...(!passages.length && hit.excerpt ? { excerpt: hit.excerpt } : {}) };
+    });
+    return { query: text, mode: result.mode, total: result.total, nextCursor: result.nextCursor, hits,
+      ...(result.coverage.limited ? { note: `${result.coverage.pending.toLocaleString('en')} sessions are still being indexed; results may be incomplete.` } : {}),
+      next: hits.length ? READ_HINT : 'No matches. Try fewer or different words, or remove filters.' };
   }
   /** Agent reader: a session's saved events around one event, matching a query, or in order. */
   readSession(id: string, options: ReadOptions = {}) {

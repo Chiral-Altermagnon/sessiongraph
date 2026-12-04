@@ -19,7 +19,7 @@ const VIEWS: Record<ReadView, { events: string; columns: string }> = {
 };
 /** Characters of event text per response, per event on multi-event pages, and for one event read alone. */
 export const PAGE_CHARACTERS = 30_000, EVENT_CHARACTERS = 6_000, SINGLE_EVENT_CHARACTERS = 30_000;
-const MAX_PAGE_EVENTS = 100, MAX_CONTEXT = 20, DEFAULT_CONTEXT = 5, PARTNER_CHARACTERS = 2_000, MAX_PASSAGE_MESSAGES = 200, PASSAGE_BATCH = 25;
+const MAX_PAGE_EVENTS = 100, MAX_CONTEXT = 20, DEFAULT_CONTEXT = 5, PARTNER_CHARACTERS = 2_000, MAX_PASSAGE_MESSAGES = 200;
 
 export interface ReadEvent {
   id: string; at: string | null; type: string; name?: string; text: string;
@@ -195,31 +195,22 @@ export function findPassages(db: DatabaseSync, session: Session, query: string, 
     for (const rowid of rows) scores.set(rowid, (scores.get(rowid) ?? 0) + weight);
   }
   const ranked = [...scores].sort((a, b) => b[1] - a[1] || b[0] - a[0]).slice(0, MAX_PASSAGE_MESSAGES).map(([rowid]) => rowid);
-  // Some top-ranked messages have no events in this view (compaction summaries match nearly
-  // everything), so read ranked batches until enough passages are found.
-  const ids = new Map<number, string>();
-  for (let start = 0; start < ranked.length; start += 500) {
-    const batch = ranked.slice(start, start + 500);
-    for (const row of statement(db, `SELECT rowid, id FROM messages WHERE session_id=? AND rowid IN (${batch.map(() => '?').join(',')})`).all(session.id, ...batch)) ids.set(Number(row.rowid), String(row.id));
-  }
-  const messages = ranked.flatMap(rowid => ids.has(rowid) ? [ids.get(rowid)!] : []);
+  // Read just the ranked messages needed. A compaction summary may match in FTS
+  // but have no saved event in this view, so continue until the page is full.
   const passages: Passage[] = [];
-  for (let start = 0; start < messages.length && passages.length < limit; start += PASSAGE_BATCH) {
-    const batch = messages.slice(start, start + PASSAGE_BATCH);
-    const events = statement(db, `SELECT data FROM timeline_items WHERE session_id=? AND message_id IN (${batch.map(() => '?').join(',')}) AND (${VIEWS[view].events}) ORDER BY ordinal`)
-      .all(session.id, ...batch).map(row => item(row)!);
-    const byMessage = new Map<string, TimelineItem[]>();
-    for (const value of events) byMessage.set(value.messageID, [...byMessage.get(value.messageID) ?? [], value]);
-    for (const message of batch) {
-      let best: TimelineItem | undefined, bestCount = -1;
-      for (const value of byMessage.get(message) ?? []) {
-        const text = normalize(bodyOf(value)), count = terms.reduce((n, term) => n + Number(text.includes(term)), 0);
-        if (count > bestCount) { best = value; bestCount = count; }
-      }
-      if (!best || passages.some(value => value.event === best.id)) continue;
-      passages.push({ event: best.id, at: iso(best.time), type: typeOf(best), ...(named(best) ? { name: named(best) } : {}), text: excerpt(bodyOf(best), terms, 320) });
-      if (passages.length === limit) break;
+  const events = statement(db, `SELECT t.data FROM messages m JOIN timeline_items t ON t.session_id=m.session_id AND t.message_id=m.id
+    WHERE m.rowid=? AND m.session_id=? AND (${VIEWS[view].events}) ORDER BY t.ordinal`);
+  for (const rowid of ranked) {
+    let best: TimelineItem | undefined, bestCount = -1;
+    for (const row of events.iterate(rowid, session.id)) {
+      const value = item(row)!;
+      const text = normalize(bodyOf(value)), count = terms.reduce((n, term) => n + Number(text.includes(term)), 0);
+      if (count > bestCount) { best = value; bestCount = count; }
+      if (count === terms.length) break;
     }
+    if (!best || passages.some(value => value.event === best.id)) continue;
+    passages.push({ event: best.id, at: iso(best.time), type: typeOf(best), ...(named(best) ? { name: named(best) } : {}), text: excerpt(bodyOf(best), terms, 320) });
+    if (passages.length === limit) break;
   }
   return passages;
 }

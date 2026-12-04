@@ -130,3 +130,31 @@ test('queued backfill rechecks concurrent indexing and deletion, then picks up n
     assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), []);
   } finally { writer.close(); store.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test('agent result pages stay isolated across callers, filters, local imports and external purges', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agent-search-pages-'));
+  const local = new SessionGraphStore(join(dir, 'test.db')),
+    writer = new SessionGraphStore(local.path);
+  const service = new LibraryService(local, []);
+  try {
+    const a = save(local, 'a', 'nebula'),
+      b = save(local, 'b', 'nebula');
+    const find = (cursor?: string) => service.findSessions('nebula', {}, { limit: 1, mode: 'keyword', cursor });
+    const first = await find();
+    assert.equal(first.hits[0].session.id, a);
+    const next = first.nextCursor!;
+    first.hits[0].session.title = 'mutated by caller';
+    assert.notEqual((await find()).hits[0].session.title, first.hits[0].session.title);
+    assert.equal((await find(next)).hits[0].session.id, b);
+    assert.equal((await service.findSessions('nebula', { project: 'other' })).total, 0);
+    writer.db.prepare('DELETE FROM sessions WHERE id=?').run(a);
+    await assert.rejects(find(next), { code: 'STALE_CURSOR' });
+    assert.equal((await find()).hits[0].session.id, b);
+    save(local, 'b', 'galaxy', 'r2');
+    assert.equal((await find()).total, 0);
+  } finally {
+    writer.close();
+    service.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

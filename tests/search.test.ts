@@ -155,6 +155,31 @@ test('re-imports replace indexed text and deleted sessions leave the index', () 
   } finally { store.close(); }
 });
 
+test('matches find their session by message rowid range, and by message rows when ranges interleave', () => {
+  const a = session('a', 'First'),
+    b = session('b', 'Second');
+  const { store, ids } = library([
+    [a, [{ kind: 'You', time: 1, text: 'orion passage' }]],
+    [b, [{ kind: 'You', time: 1, text: 'nebula passage' }]],
+  ]);
+  try {
+    assert.deepEqual([ids('orion'), ids('nebula')], [[a.id], [b.id]]);
+    assert.deepEqual(ids('orion', [b.id]), [], 'matches outside the accepted sessions are skipped');
+    // A message of A after B's messages: A's range now spans B's, so ranges can't attribute it.
+    const { rowid } = store.db
+      .prepare(
+        "INSERT INTO messages (session_id,id,ordinal,data,time,is_user) VALUES (?, 'late', 9, '{}', NULL, 1) RETURNING rowid"
+      )
+      .get(a.id)!;
+    store.db
+      .prepare("INSERT INTO search_sessions (rowid, prompts, replies, tools, files) VALUES (?, 'comet', '', '', '')")
+      .run(rowid);
+    assert.deepEqual([ids('comet'), ids('orion'), ids('nebula')], [[a.id], [a.id], [b.id]]);
+  } finally {
+    store.close();
+  }
+});
+
 test('metadata changes apply without re-indexing saved text', () => {
   const original = session('kept', 'Original title');
   const { store, search } = library([[original, [{ kind: 'You', time: 1, text: 'nebula retained passage' }]]]);
@@ -204,4 +229,17 @@ test('content extraction discloses omitted nested and long-array tool data', () 
   assert.equal(array.truncated, true);
   assert.ok(!array.fragments.some((f) => f.text === 'entry 100'));
   assert.equal(extractContent(tool({ path: 'src/app.ts', query: 'hello' })).truncated, false);
+});
+
+test('an exact word in an eliminated session suppresses typo expansion inside the intersection', () => {
+  const { store, ids } = library([
+    [session('keep', 'Onlycandidate'), [{ kind: 'You', time: at, text: 'planets' }]],
+    [session('other', 'Other'), [{ kind: 'You', time: at, text: 'planetz' }]],
+  ]);
+  try {
+    assert.deepEqual(ids('onlycandidate planetz'), []);
+    assert.deepEqual(ids('onlycandidate planetz', [id('keep')]), [id('keep')]);
+  } finally {
+    store.close();
+  }
 });
