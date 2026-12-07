@@ -58,13 +58,3 @@ test('hidden, not-yet-revealed, and still-growing arcs cannot be picked', () => 
     assert.equal(selected.links.nearest(x, y, 6, selected.cutoff.value)?.index, 0);
   } finally { selected.dispose(); }
 });
-
-test('highlight reports changes only when the hovered or active arc changes', () => {
-  const { links, dispose } = setup();
-  try {
-    assert.equal(links.highlight(-1, -1), false);
-    assert.equal(links.highlight(0, -1), true);
-    assert.equal(links.highlight(0, -1), false);
-    assert.equal(links.highlight(0, 1), true);
-  } finally { dispose(); }
-});

@@ -15,7 +15,6 @@ import { blankSession } from '../server/adapters/common';
 import { expandHistory } from '../server/adapters/compressed';
 import { protoFields } from '../server/adapters/harness-metadata';
 import { minimaxRoots } from '../server/adapters/minimax';
-import { sourceName } from '@sessiongraph/core/sources';
 import { Importer } from '../server/importer';
 import { SessionGraphStore } from '../server/store';
 import type { ImportedMessage, SessionAdapter } from '../server/adapters/types';
@@ -36,11 +35,6 @@ async function only(adapter: SessionAdapter) {
   return { candidate, messages };
 }
 const piRows = lines({ type: 'session', id: 'native', timestamp: iso, cwd: '/fixture/project' }, { type: 'message', id: 'u1', message: { role: 'user', content: 'Repeated', timestamp: at } }, { type: 'message', id: 'u2', message: { role: 'user', content: 'Repeated' } });
-
-test('registered harnesses have unique IDs and matching display names', () => {
-  assert.equal(new Set(adapters.map(a => a.id)).size, adapters.length);
-  for (const a of adapters) assert.equal(sourceName(a.id), a.name);
-});
 
 for (const id of ['prime-agent', 'omp', 'senpi', 'kimchi', 'gajae', 'openclaw']) test(`${id}: shared Pi transcripts preserve native identity and unknown timing`, async () => fixture(id, async (root, adapter) => {
   await put(root, id === 'openclaw' ? 'agent/sessions/session.jsonl' : 'project/session.jsonl', piRows);

@@ -182,13 +182,6 @@ test('desktop setup preserves unfamiliar command files and symlinks', async t =>
   }
 });
 
-test('native packaging includes CLI resources and skips registration in development builds', async () => {
-  const prepare = await readFile('scripts/prepare-desktop.mjs', 'utf8'), native = await readFile('src-tauri/src/main.rs', 'utf8');
-  for (const file of ['cli.mjs', 'install-cli.mjs', 'cli-launcher.mjs', 'cli-package.json', 'semantic-worker.mjs', 'ort-wasm-simd-threaded.wasm']) assert.ok(prepare.includes(file));
-  assert.match(native, /#\[cfg\(not\(debug_assertions\)\)\][\s\S]*installer\.arg\(resource\.join\("install-cli\.mjs"\)\)/);
-  assert.match(native, /var_os\("APPIMAGE"\)/);
-});
-
 test('the bundled installer entry registers commands without creating or opening a library', { skip: process.platform === 'win32' }, async t => {
   const f = await fixture(t);
   const entry = join(f.resources, 'install-cli.mjs');

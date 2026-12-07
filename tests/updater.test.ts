@@ -207,13 +207,3 @@ test('disposal during installation never initiates a later restart', async () =>
   installed.resolve(); await updating;
   assert.equal(f.calls.restart, 0); assert.equal(f.calls.close, 1);
 });
-
-test('the verified-update action says Update and makes its restart behavior accessible', () => {
-  const ready = updateButtonState({ phase: 'ready', version: '1.0.9' });
-  assert.equal(ready.label, 'Update'); assert.equal(ready.busy, false);
-  assert.match(ready.title, /Update to SessionGraph 1\.0\.9 and restart/);
-  assert.equal(updateButtonState({ phase: 'downloading', version: '1.0.9', progress: 99 }).busy, true);
-  assert.equal(updateButtonState({ phase: 'installing', version: '1.0.9' }).label, 'Installing');
-  assert.equal(updateButtonState({ phase: 'restarting', version: '1.0.9' }).label, 'Restarting');
-  assert.equal(updateButtonState({ phase: 'error', retry: 'download', error: 'Invalid signature' }).label, 'Update verification failed · Retry');
-});

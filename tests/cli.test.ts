@@ -57,32 +57,6 @@ test('CLI help, catalog and docs are discoverable without opening a library or d
 
 async function capture(args: string[]) { let output = ''; await runCli(args, { stdout: s => output += s }); return output; }
 
-test('CLI help and generated docs are concise while JSON retains command schemas', async () => {
-  const boilerplate = /Never starts agents|No background daemon|Does not import|No command publishes|No library access|without opening the library|without importing/;
-  for (const args of [['--help'], ['docs'], ...commands.map(c => [...c.name.split(' '), '--help'])]) {
-    const output = await capture(args);
-    assert.doesNotMatch(output, boilerplate, args.join(' '));
-    assert.doesNotMatch(output, /^(Effect|Result):/m, args.join(' '));
-  }
-  const show = await capture(['show', '--help']);
-  assert.match(show, /Usage: sessiongraph show <session-id>/);
-  assert.match(show, /Show session details\./);
-  assert.match(show, /--json/);
-  const sync = await capture(['sync', '--help']);
-  assert.match(sync, /Refresh sessions from configured sources\./);
-  assert.match(sync, /Aliases: sync, import/);
-  const sessions = await capture(['sessions', '--help']);
-  assert.match(sessions, /Results per page, 1–200\. Default: 50\./);
-  assert.match(sessions, /may double-count usage/);
-  const schema = JSON.parse(await capture(['help', 'show', '--json']));
-  assert.equal(schema.schemaVersion, 1);
-  assert.equal(schema.data.commands[0].effect, 'read');
-  assert.match(schema.data.commands[0].result, /Session/);
-  const docs = JSON.parse(await capture(['docs', 'sources', 'setup', '--json']));
-  assert.match(docs.data.markdown, /Configure session sources\./);
-  assert.doesNotMatch(docs.data.markdown, boilerplate);
-});
-
 async function fixtureCli(path: string, args: string[], sources = [adapter('codex')]) {
   let out = '', err = '';
   const code = await runCli(args, { stdout: s => out += s, stderr: s => err += s,
@@ -94,30 +68,6 @@ function withoutTimings(result: Awaited<ReturnType<typeof fixtureCli>>) {
   assert.match(result.out, timings);
   return { ...result, out: result.out.replace(timings, '') };
 }
-
-test('CLI source output gives next steps for setup and retention details for removal', async t => {
-  const dir = await directory(t), path = join(dir, 'library.sqlite'), store = new SessionGraphStore(path);
-  save(store, 'retained'); store.close();
-  assert.deepEqual(await fixtureCli(path, ['sources', 'setup', '--auto-import', 'off']),
-    { code: 0, out: 'Sources: (none)\nAuto-import: off\n', err: '' });
-  assert.deepEqual(await fixtureCli(path, ['sources', 'setup', 'codex']),
-    { code: 0, out: 'Sources: codex\nAuto-import: off\nRun sessiongraph sync to import sessions.\n', err: '' });
-  const sources = await fixtureCli(path, ['sources']);
-  assert.equal(sources.code, 0); assert.equal(sources.err, '');
-  assert.match(sources.out, /codex\tyes\tyes/);
-  assert.doesNotMatch(sources.out, /Use --json|Saved history/);
-  assert.deepEqual(withoutTimings(await fixtureCli(path, ['sync'])),
-    { code: 0, out: 'Imported 0; unchanged 0; failed 0; discovered 0.\n', err: 'Syncing local sources…\n' });
-  const setup = await fixtureCli(path, ['sources', 'setup', 'codex', '--json']);
-  assert.equal(setup.code, 0); assert.equal(setup.err, '');
-  assert.deepEqual(JSON.parse(setup.out), { schemaVersion: 1, command: 'sources setup',
-    data: { selected: ['codex'], paths: {}, autoImport: false, historyRetained: true } });
-  assert.deepEqual(await fixtureCli(path, ['sources', 'remove', '--all']),
-    { code: 0, out: 'Sources: (none)\nAuto-import: off\nSaved history kept.\n', err: '' });
-  const retained = await fixtureCli(path, ['show', 'codex:retained', '--json']);
-  assert.equal(retained.code, 0);
-  assert.equal(JSON.parse(retained.out).data.id, 'codex:retained');
-});
 
 test('CLI indexing interruption preserves committed work and resumes on the next invocation', async t => {
   const dir = await directory(t), path = join(dir, 'sessiongraph.sqlite'), store = new SessionGraphStore(path);

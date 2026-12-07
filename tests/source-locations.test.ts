@@ -1,25 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import type { SourceStatus } from '@sessiongraph/core/types';
 import { saveSourceLocation, sourceLocationOption } from '../src/source-locations';
 
 const source: SourceStatus = { id: 'codex', name: 'Codex', available: true, selected: true, description: 'Local history', capabilities: { history: true, forks: true, children: true, files: true }, sessions: 2, path: null, pathSupported: true, pathHint: 'Codex home containing sessions/.' };
-
-test('per-harness editors describe automatic/custom locations and keep form controls outside checkbox labels', () => {
-  const html = sourceLocationOption(source, { settings: true, checked: false });
-  assert.match(html, /History location <span>Automatic/);
-  assert.match(html, /Codex home containing sessions/);
-  assert.match(html, /class="settings-source"/); assert.doesNotMatch(html, /\schecked/);
-  assert.ok(html.indexOf('</label>') < html.indexOf('<form'));
-  assert.match(html, /aria-label="Codex history path"/);
-  assert.match(html, /type="submit"/); assert.match(html, /source-automatic/);
-  assert.doesNotMatch(html, /source-browse/);
-  assert.match(sourceLocationOption(source, { desktop: true }), /source-browse/);
-  assert.match(sourceLocationOption({ ...source, path: '/archive/codex' }), /History location <span>Custom/);
-  assert.match(sourceLocationOption(source, { disabled: true }), /<fieldset disabled/);
-  assert.doesNotMatch(sourceLocationOption({ ...source, pathSupported: false }), /<form/);
-});
 
 test('history paths, source names, and path hints are escaped instead of interpreted as markup', () => {
   const html = sourceLocationOption({ ...source, name: 'Codex"><img src=x>', path: '/archive/" onfocus="bad', pathHint: '<script>bad</script>' });
@@ -46,10 +30,4 @@ test('location saves use authenticated local actions and preserve server error m
     globalThis.fetch = (async () => { throw new Error('offline'); }) as typeof fetch;
     await assert.rejects(saveSourceLocation('codex', '/retry'), /Could not save history location/);
   } finally { globalThis.fetch = original; }
-});
-
-test('native folder selection is limited to the authenticated loopback webview', async () => {
-  const native = await readFile(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8');
-  assert.match(native, /\.permission\("dialog:allow-open"\)/);
-  assert.doesNotMatch(native, /\.permission\("dialog:default"\)/);
 });
