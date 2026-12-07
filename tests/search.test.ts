@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseQuery } from '../src/search/engine';
+import { excerpt, parseQuery } from '../src/search/engine';
 import { extractContent } from '../server/search';
 import { searchLibrary } from '../server/search-index';
 import { SessionGraphStore } from '../server/store';
@@ -230,6 +230,42 @@ test('rank fusion keeps exact titles first and labels meaning-only hits', () => 
     const semantic = [{ id: id('meaning'), score: 0.62, excerpt: 'cobrar con tarjeta' }, { id: id('child'), score: 0.5, excerpt: 'x' }, { id: id('exact'), score: 0.2, excerpt: '' }, { id: 'missing', score: 0.9, excerpt: '' }];
     assert.deepEqual(search('saved card billing', undefined, semantic).hits.map((hit) => [hit.id, hit.source]), [[id('exact'), 'Title'], [id('meaning'), 'Similar meaning'], [id('child'), 'Similar meaning']]);
     assert.deepEqual(search('saved card billing is:root', undefined, semantic).hits.map((hit) => hit.id), [id('exact'), id('meaning')]);
+  } finally { store.close(); }
+});
+
+test('conversation outranks tool output and injected context, and excerpts show the strongest evidence', () => {
+  const store = new SessionGraphStore(':memory:');
+  const add = (native: string, messages: ImportedMessage[]) => {
+    const candidate = { session: session(native, `Session ${native}`), revision: 'r1', locator: {} };
+    store.upsert(candidate); store.replace(candidate, messages, false);
+  };
+  const as = (role: ImportedMessage['role'], native: string, fragments: Fragment[]): ImportedMessage => ({ ...blankMessage(native, at, role), fragments });
+  const search = (query: string, semantic?: Parameters<typeof searchLibrary>[1]['semantic']) =>
+    searchLibrary(store.db, { query, sessions: store.allSessions(), projects, limit: 10, semantic }).hits.map(hit => [hit.id, hit.source, hit.excerpt]);
+  try {
+    // Short tool and injected texts score higher in BM25 than the longer prompt.
+    add('tool', [as('assistant', 't', [{ kind: 'Tool', time: at, text: 'Error: illegal arguments' }])]);
+    add('injected', [as('system', 's', [{ kind: 'Assistant', time: at, text: 'Avoid illegal mixes' }])]);
+    // A harness can wrap injected context in tags inside a user message; the typed text stays a prompt.
+    add('reminder', [as('user', 'r', [{ kind: 'You', time: at, text: '<system-reminder>Avoid illegal collations</system-reminder>\nplease rename the login button' }])]);
+    add('prompt', [
+      as('user', 'p', [{ kind: 'You', time: at, text: `why does the import report an illegal state after ${'retrying '.repeat(30)}` }]),
+      as('assistant', 'later', [{ kind: 'Tool', time: at, text: 'illegal' }]),
+    ]);
+    add('meaning', [as('user', 'm', [{ kind: 'You', time: at, text: 'is this allowed by law' }])]);
+    const prompt = `why does the import report an illegal state after ${'retrying '.repeat(30)}`.trim();
+    // Results in a lowest tier are ordered by BM25 among themselves.
+    const order = (hits: ReturnType<typeof search>, top: number) =>
+      [...hits.slice(0, top), ...hits.slice(top).sort((a, b) => String(a[0]).localeCompare(String(b[0])))].map(([hit, source]) => [hit, source]);
+    assert.deepEqual(order(search('illegal'), 1), [[id('prompt'), 'Message'], [id('injected'), 'System'], [id('reminder'), 'System'], [id('tool'), 'Tool']]);
+    assert.deepEqual(search('login button'), [[id('reminder'), 'Message', 'please rename the login button']], 'the typed part of a prompt is its passage');
+    assert.equal(search('illegal')[0][2], excerpt(prompt, ['illegal']), 'a prompt passage is shown before newer tool output');
+    assert.deepEqual(search('illegal in:messages').map(([hit]) => hit), [id('prompt')], 'injected context is not part of the conversation');
+    assert.deepEqual(search('illegal in:tools').map(([hit]) => hit).sort(), [id('injected'), id('prompt'), id('reminder'), id('tool')]);
+    const semantic = [{ id: id('meaning'), score: 0.4, excerpt: 'is this allowed by law' }];
+    assert.deepEqual(order(search('illegal', semantic), 2),
+      [[id('prompt'), 'Message'], [id('meaning'), 'Similar meaning'], [id('injected'), 'System'], [id('reminder'), 'System'], [id('tool'), 'Tool']],
+      'a meaning match ranks above words found only in tool output or injected context');
   } finally { store.close(); }
 });
 

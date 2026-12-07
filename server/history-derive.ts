@@ -6,6 +6,7 @@ import type { ImportedMessage } from './adapters/types';
 import { normalizedEvents } from './events';
 import { eventWriter } from './event-store';
 import { isUserMessage, messageTime } from './activity';
+import { injectedBlocks, withoutInjected } from './injected-text';
 import { digest } from './adapters/common';
 import { mergeUsage } from './usage';
 import { statement } from './session-rows';
@@ -16,7 +17,7 @@ import { normalize } from '../src/search/engine';
  * Bump when anything derived from saved messages changes. Stale sessions are
  * re-derived from saved history in the background; sources are never re-read.
  */
-export const DERIVED_VERSION = 3;
+export const DERIVED_VERSION = 4;
 /** A turn's active run ends at the first idle gap longer than this. */
 export const TURN_IDLE_MS = 30 * 60_000;
 /** Tool output indexed per fragment for keyword search. Prompts, replies and paths are indexed in full. */
@@ -456,21 +457,25 @@ export function deriveHistory(
       )
     );
     // Keyword index: full prompts, replies and paths; tool output capped per fragment.
-    // Index one message at a time, so a multi-GB session never becomes one JS string.
+    // Text a harness injects (system messages, and tagged blocks such as reminders or
+    // tool results inside a user message) is indexed with tool output, so it ranks
+    // below the conversation. Index one message at a time, so a multi-GB session
+    // never becomes one JS string.
     const index = { prompts: [] as string[], replies: [] as string[], tools: [] as string[], files: [] as string[] };
     const parts: string[] = [];
+    const injected = message.role === 'system';
     for (const fragment of message.fragments) {
       const value = fragment.kind === 'Tool' ? fragment.text.slice(0, SEARCH_TOOL_CHARACTERS) : fragment.text;
       if (!value.trim()) continue;
       parts.push(value);
-      (fragment.kind === 'You'
-        ? index.prompts
-        : fragment.kind === 'Assistant'
-          ? index.replies
-          : fragment.kind === 'File'
-            ? index.files
-            : index.tools
-      ).push(value);
+      if (fragment.kind === 'File') index.files.push(value);
+      else if (injected || fragment.kind === 'Tool') index.tools.push(value);
+      else if (fragment.kind === 'Assistant') index.replies.push(value);
+      else {
+        const typed = withoutInjected(value, '\n').trim(), blocks = injectedBlocks(value);
+        if (typed) index.prompts.push(typed);
+        if (blocks.length) index.tools.push(blocks.join('\n'));
+      }
     }
     for (const tool of message.tools) {
       parts.push(tool);

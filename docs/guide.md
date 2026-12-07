@@ -265,8 +265,12 @@ to navigate; **All history / Current view** changes scope (**Alt+S**).
 
 - Filters include `source:codex`, `project:app`, `dir:worktree`, `model:claude`,
   `is:fork|child|root|archived`, `after:YYYY-MM-DD`, and `before:YYYY-MM-DD`.
-- Fields include `in:title`, `in:files`, `in:messages`, and `in:tools`;
+- Fields include `in:title`, `in:files`, `in:messages` (prompts and replies),
+  and `in:tools` (tool activity and harness-injected system messages);
   quoted phrases require adjacent words within one message field.
+- Results rank title matches first, then file paths, then prompts and replies.
+  Sessions whose words appear only in tool output or system messages come last,
+  labeled **Tool** or **System**.
 - SQLite full-text search indexes every saved prompt, reply, and file path.
   Matching uses accent-insensitive word prefixes, with typo fallback for longer
   unmatched words. It does not do arbitrary substring matching.

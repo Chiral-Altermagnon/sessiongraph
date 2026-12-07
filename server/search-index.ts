@@ -17,6 +17,7 @@ import {
   type Plan,
 } from '../src/search/engine';
 import { statement } from './session-rows';
+import { injectedBlocks, withoutInjected } from './injected-text';
 
 /**
  * Keyword search over the full-text index of every saved message, plus session
@@ -37,6 +38,8 @@ interface Meta {
   projectName: string;
   phrases: Record<string, string>;
 }
+/** Fusion weight of a keyword hit whose only evidence is tool output or injected context. */
+const TOOL_ONLY_WEIGHT = 0.25;
 const META_BOOST: Partial<Record<Field, number>> = { title: 12, sessionID: 12, project: 3, directory: 3, model: 2 };
 const META_FIELDS: Field[] = ['title', 'sessionID', 'project', 'directory', 'model'];
 // FTS columns: prompts, replies, tools, files. Weights mirror the former field boosts.
@@ -196,8 +199,8 @@ function matchingMessages(db: DatabaseSync, ids: string[], expression: string) {
     // Interleaved ranges: look up each session's rows by their owner instead.
     const rows = statement(
       db,
-      `SELECT f.rowid AS id FROM search_messages f CROSS JOIN messages m ON m.rowid = f.rowid
-      WHERE search_messages MATCH ? AND f.rowid BETWEEN ? AND ? AND m.session_id = ? ORDER BY f.rowid DESC LIMIT ${EXCERPT_MESSAGES}`
+      `SELECT f.rowid AS id FROM search_sessions f CROSS JOIN messages m ON m.rowid = f.rowid
+      WHERE search_sessions MATCH ? AND f.rowid BETWEEN ? AND ? AND m.session_id = ? ORDER BY f.rowid DESC LIMIT ${EXCERPT_MESSAGES}`
     );
     const bounds = statement(db, 'SELECT min(rowid) AS lo, max(rowid) AS hi FROM messages WHERE session_id=?');
     for (const id of ids) {
@@ -208,7 +211,7 @@ function matchingMessages(db: DatabaseSync, ids: string[], expression: string) {
   }
   const wanted = new Set(ids);
   let complete = 0;
-  for (const row of statement(db, 'SELECT rowid FROM search_messages WHERE search_messages MATCH ? ORDER BY rowid DESC').iterate(expression)) {
+  for (const row of statement(db, 'SELECT rowid FROM search_sessions WHERE search_sessions MATCH ? ORDER BY rowid DESC').iterate(expression)) {
     const id = sessionOf(ranges, Number(row.rowid));
     if (id === undefined || !wanted.has(id)) continue;
     const rowids = found.get(id) ?? [];
@@ -220,42 +223,68 @@ function matchingMessages(db: DatabaseSync, ids: string[], expression: string) {
   return found;
 }
 
-/** Best matching saved fragment of each session, found through the message index. */
-function bestFragments(db: DatabaseSync, ids: string[], terms: string[], plan: Plan) {
-  const best = new Map<string, Fragment>();
-  if (!terms.length || !ids.length) return best;
-  const allowed = (fragment: Fragment) =>
-    !plan.fields ||
-    plan.fields.includes(fragment.kind === 'File' ? 'files' : fragment.kind === 'Tool' ? 'tools' : 'body');
+/** Text groups in order of evidence strength: the conversation, then paths, then tool output and injected context. */
+const EVIDENCE: Field[] = ['body', 'files', 'tools'];
+interface Passage {
+  text: string;
+  kind: Fragment['kind'];
+  injected: boolean;
+}
+/**
+ * A fragment's text in one column group, split as the indexer splits it: system
+ * messages and tagged blocks inside a user message are indexed with tools. Without
+ * a group, the whole fragment: libraries indexed before that split still hold
+ * injected text with the conversation.
+ */
+function groupText(group: Field | undefined, fragment: Fragment, message: ImportedMessage): Passage | undefined {
+  const system = message.role === 'system',
+    whole = { text: fragment.text, kind: fragment.kind, injected: system };
+  if (!group) return whole;
+  if (fragment.kind === 'File') return group === 'files' ? whole : undefined;
+  if (group === 'files') return undefined;
+  if (fragment.kind === 'Tool' || system) return group === 'tools' ? whole : undefined;
+  if (fragment.kind === 'Assistant') return group === 'body' ? whole : undefined;
+  const text = group === 'body' ? withoutInjected(fragment.text, '\n') : injectedBlocks(fragment.text).join('\n');
+  return text.trim() ? { text, kind: fragment.kind, injected: group === 'tools' } : undefined;
+}
+/**
+ * Best matching saved passage of each session, from the strongest text group it
+ * matched in: a prompt or reply before a path, and a path before tool output.
+ * Within a group, a message with every term comes before one with some.
+ */
+function bestPassages(db: DatabaseSync, items: { id: string; fields: Set<Field> }[], terms: string[]) {
+  const best = new Map<string, Passage>();
+  if (!terms.length || !items.length) return best;
   const read = statement(db, 'SELECT data FROM messages WHERE rowid=? AND session_id=?');
   const expressions = [terms.map(term).join(' AND ')];
   if (terms.length > 1) expressions.push(terms.map(term).join(' OR '));
-  let pending = ids;
-  for (const expression of expressions) {
-    const matches = matchingMessages(db, pending, expression);
-    for (const id of pending) {
-      let fragment: Fragment | undefined,
-        bestCount = 0;
-      search: for (const rowid of matches.get(id) ?? []) {
-        const row = read.get(rowid, id);
-        if (!row) continue;
-        const message = JSON.parse(String(row.data)) as ImportedMessage;
-        for (const candidate of message.fragments ?? []) {
-          if (!allowed(candidate)) continue;
-          const text = normalize(candidate.text),
-            count = terms.reduce((n, value) => n + Number(text.includes(value)), 0);
-          if (count > bestCount) {
-            fragment = candidate;
-            bestCount = count;
+  for (const group of [...EVIDENCE, undefined])
+    for (const expression of expressions) {
+      const ids = items.filter(item => (!group || item.fields.has(group)) && !best.has(item.id)).map(item => item.id);
+      if (!ids.length) continue;
+      const matches = matchingMessages(db, ids, group ? `${BODY_COLUMNS[group]}: (${expression})` : expression);
+      for (const id of ids) {
+        let passage: Passage | undefined,
+          bestCount = 0;
+        search: for (const rowid of matches.get(id) ?? []) {
+          const row = read.get(rowid, id);
+          if (!row) continue;
+          const message = JSON.parse(String(row.data)) as ImportedMessage;
+          for (const fragment of message.fragments ?? []) {
+            const candidate = groupText(group, fragment, message);
+            if (!candidate) continue;
+            const text = normalize(candidate.text),
+              count = terms.reduce((n, value) => n + Number(text.includes(value)), 0);
+            if (count > bestCount) {
+              passage = candidate;
+              bestCount = count;
+            }
+            if (count === terms.length) break search;
           }
-          if (count === terms.length) break search;
         }
+        if (passage) best.set(id, passage);
       }
-      if (fragment) best.set(id, fragment);
     }
-    pending = pending.filter(id => !best.has(id));
-    if (!pending.length) break;
-  }
   return best;
 }
 
@@ -374,6 +403,7 @@ export function searchLibrary(
     }
     if (!ok) continue;
     const title = phrase(session.title);
+    // Words that occur only in tool output or injected context say least about what a session is about.
     const tier =
       plan.text && title.includes(plan.text) && metaFields.includes('title')
         ? 5
@@ -383,7 +413,9 @@ export function searchLibrary(
             ? 3
             : fields.has('body')
               ? 2
-              : 1;
+              : [...fields].some(field => field !== 'tools')
+                ? 1
+                : 0;
     ranked.push({ session, tier, score, fields });
   }
   ranked.sort(
@@ -395,29 +427,30 @@ export function searchLibrary(
   );
   const terms = [...highlighted];
   type Item = (typeof ranked)[number];
-  const fromText = (item: Item) => item.fields.has('body') || item.fields.has('files') || item.fields.has('tools');
   /** Excerpts are read for the returned page only. */
-  const fragmentsOf = (items: Item[]) =>
-    bestFragments(db, items.filter(fromText).map(item => item.session.id), terms, plan);
-  const hit = (item: Item, fragments: Map<string, Fragment>): SearchHit => {
-    const fragment = fragments.get(item.session.id);
+  const passagesOf = (items: Item[]) =>
+    bestPassages(db, items.map(item => ({ id: item.session.id, fields: item.fields })), terms);
+  const hit = (item: Item, passages: Map<string, Passage>): SearchHit => {
+    const passage = passages.get(item.session.id);
     const source =
       item.tier >= 4
         ? item.fields.has('sessionID') && !item.fields.has('title')
           ? 'Session ID'
           : 'Title'
-        : fragment
-          ? fragment.kind === 'File'
-            ? 'File'
-            : fragment.kind === 'Tool'
-              ? 'Tool'
-              : 'Message'
-          : 'Metadata';
+        : !passage
+          ? 'Metadata'
+          : passage.injected
+            ? 'System'
+            : passage.kind === 'File'
+              ? 'File'
+              : passage.kind === 'Tool'
+                ? 'Tool'
+                : 'Message';
     return {
       id: item.session.id,
       score: item.score,
       source,
-      excerpt: fragment ? excerpt(fragment.text, terms) : '',
+      excerpt: passage ? excerpt(passage.text, terms) : '',
       terms,
     };
   };
@@ -429,16 +462,21 @@ export function searchLibrary(
       : [];
   if (!meaning.length) {
     const items = page(ranked),
-      fragments = fragmentsOf(items);
-    return { hits: items.map(item => hit(item, fragments)), total: ranked.length };
+      passages = passagesOf(items);
+    return { hits: items.map(item => hit(item, passages)), total: ranked.length };
   }
-  // Score-weighted Reciprocal Rank Fusion: exact titles stay first; weak meaning matches trail keyword hits.
+  // Score-weighted Reciprocal Rank Fusion: exact titles stay first; weak meaning matches trail keyword hits,
+  // and a meaning match can rise above sessions that matched only in tool output or injected context.
   const fused = new Map<
     string,
     { score: number; exact: boolean; keyword?: (typeof ranked)[number]; semantic?: SemanticHit }
   >();
   ranked.forEach((item, i) =>
-    fused.set(item.session.id, { score: 1 / (FUSION + i + 1), exact: item.tier === 5, keyword: item })
+    fused.set(item.session.id, {
+      score: (item.tier === 0 ? TOOL_ONLY_WEIGHT : 1) / (FUSION + i + 1),
+      exact: item.tier === 5,
+      keyword: item,
+    })
   );
   meaning.forEach((value, i) => {
     const entry = fused.get(value.id) ?? { score: 0, exact: false };
@@ -452,11 +490,11 @@ export function searchLibrary(
     ([a, x], [b, y]) => Number(y.exact) - Number(x.exact) || y.score - x.score || a.localeCompare(b)
   );
   const shown = page(order),
-    fragments = fragmentsOf(shown.flatMap(([, value]) => (value.keyword ? [value.keyword] : [])));
+    passages = passagesOf(shown.flatMap(([, value]) => (value.keyword ? [value.keyword] : [])));
   return {
     hits: shown.map(([id, value]): SearchHit =>
       value.keyword
-        ? { ...hit(value.keyword, fragments), score: value.score }
+        ? { ...hit(value.keyword, passages), score: value.score }
         : { id, score: value.score, source: 'Similar meaning', excerpt: value.semantic!.excerpt, terms: [] }
     ),
     total: fused.size,

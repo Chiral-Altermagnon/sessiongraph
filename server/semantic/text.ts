@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Session } from '@sessiongraph/core/types';
 import { MODEL_KEY } from './model';
+import { withoutInjected } from '../injected-text';
 
 export const SEMANTIC_VERSION = 1;
 const CHUNK_CHARACTERS = 1_800, MAX_CHUNKS = 3, FIRST_PROMPT = 1_000, PROMPT = 600;
@@ -9,8 +10,7 @@ const FILLER = /^(ok(ay)?|yes|si|s√≠|no|go on|go ahead|continue|continua|contin√
 
 /** Remove injected tool, system and log blocks; keep what a person typed. */
 export function cleanPrompt(text: string) {
-  return text
-    .replace(/<([a-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+  return withoutInjected(text)
     .replace(/<\/?[a-z][\w-]*\b[^>]*>/gi, ' ')
     .replace(/```[\s\S]{300,}?```/g, ' [code] ')
     .replace(/\s+/g, ' ').trim();
