@@ -41,8 +41,36 @@ export const SEMANTIC_RESULTS = 60, FUSION = 60;
 export const semanticEligible = (plan: Plan) => !plan.error && plan.terms.length > 0 && !plan.phrases.length && !plan.fields && !/^[\w-]+:[\w-]{8,}$/.test(plan.query);
 
 export function excerpt(text: string, terms: string[], length = 220): string {
-  const value = normalize(text);
-  const at = terms.reduce((best, term) => { const index = value.indexOf(term); return index < 0 ? best : Math.min(best, index); }, Infinity);
+  // Choose a compact cluster of query words, rather than the first isolated hit
+  // in a long log. Token positions refer to original text so NFKD expansion does
+  // not move the excerpt away from the matching passage.
+  const wanted = [...new Set(terms)].filter(Boolean);
+  const matches: { start: number; end: number; terms: string[] }[] = [];
+  if (wanted.length) for (const match of text.matchAll(/[\p{L}\p{M}\p{N}]+/gu)) {
+    const word = normalize(match[0]);
+    const found = wanted.filter(term => term.length > 1 ? word.startsWith(term) : word === term);
+    if (found.length) matches.push({ start: match.index, end: match.index + match[0].length, terms: found });
+  }
+  const counts = new Map<string, number>();
+  let left = 0, bestCount = 0, bestSpan = Infinity, at = Infinity;
+  for (let right = 0; right < matches.length; right++) {
+    const match = matches[right];
+    for (const term of match.terms) counts.set(term, (counts.get(term) ?? 0) + 1);
+    while (left < right && (match.end - matches[left].start > Math.max(1, length - 55)
+      || matches[left].terms.every(term => counts.get(term)! > 1))) {
+      for (const term of matches[left++].terms) {
+        const count = counts.get(term)! - 1;
+        if (count) counts.set(term, count);
+        else counts.delete(term);
+      }
+    }
+    const span = match.end - matches[left].start;
+    if (counts.size > bestCount || counts.size === bestCount && counts.size > 1 && span < bestSpan) {
+      at = matches[left].start;
+      bestCount = counts.size;
+      bestSpan = span;
+    }
+  }
   const start = Number.isFinite(at) ? Math.max(0, at - 55) : 0;
   return `${start ? '…' : ''}${text.slice(start, start + length).replace(/\s+/g, ' ').trim()}${text.length > start + length ? '…' : ''}`;
 }

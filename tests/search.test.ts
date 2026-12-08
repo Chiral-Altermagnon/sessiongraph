@@ -269,6 +269,82 @@ test('conversation outranks tool output and injected context, and excerpts show 
   } finally { store.close(); }
 });
 
+test('multi-word searches reject scattered tool evidence and rank the evidence for the whole query', () => {
+  const store = new SessionGraphStore(':memory:');
+  const add = (native: string, title: string, fragments: Fragment[][], role: ImportedMessage['role'] = 'assistant') => {
+    const candidate = { session: session(native, title), revision: 'r1', locator: {} };
+    store.upsert(candidate);
+    store.replace(candidate, fragments.map((parts, i) => ({ ...blankMessage(`${native}-${i}`, at + i, role), fragments: parts })), false);
+  };
+  const tool = (text: string): Fragment => ({ kind: 'Tool', time: at, text });
+  const reply = (text: string): Fragment => ({ kind: 'Assistant', time: at, text });
+  const file = (text: string): Fragment => ({ kind: 'File', time: at, text });
+  const search = (query: string, options: Partial<Parameters<typeof searchLibrary>[1]> = {}) =>
+    searchLibrary(store.db, { query, sessions: store.allSessions(), projects, limit: 80, ...options });
+  try {
+    add('title', 'Illegal activity review', []);
+    add('conversation', 'Account review', [[reply('Check whether this counts as illegal activity.')], [reply('More activity today.')]]);
+    add('file', 'Detector', [[file('src/illegal-activity.ts')]]);
+    add('partial-title', 'Activity report', [[reply('We should discuss illegal activity.')]]);
+    add('scattered', 'Runtime monitoring', [[tool('cat: illegal option')], [tool('Scaling activity initiated')]]);
+    add('mixed-file', 'Lint migration', [[file('src/activity.ts')], [tool('cat: illegal option')]]);
+    add('mixed-title', 'Activity feed', [[tool('cat: illegal option')]]);
+    add('mixed-column', 'Deployment', [[reply('Scaling activity initiated'), tool('cat: illegal option')]]);
+    add('distant', 'Long log', [[tool(`illegal option ${'padding '.repeat(40)}scaling activity`)]]);
+    add('nearby-tool', 'Account check', [[tool('Investigate illegal account activity')], [tool('More activity today')]]);
+    add('nearby-system', 'Policy', [[reply('Review illegal account activity')]], 'system');
+    const result = search('illegal activity'), ids = result.hits.map(hit => hit.id);
+    assert.deepEqual(new Set(ids), new Set(['title', 'conversation', 'file', 'partial-title', 'nearby-tool', 'nearby-system'].map(id)));
+    assert.equal(ids[0], id('title'));
+    assert.ok(ids.indexOf(id('file')) < ids.indexOf(id('partial-title')), 'a partial title does not outrank complete path evidence');
+    assert.equal(result.hits.find(hit => hit.id === id('partial-title'))?.source, 'Message');
+    assert.equal(result.hits.find(hit => hit.id === id('conversation'))?.excerpt, 'Check whether this counts as illegal activity.');
+    assert.equal(result.hits.find(hit => hit.id === id('nearby-tool'))?.excerpt, 'Investigate illegal account activity');
+    assert.equal(result.hits.find(hit => hit.id === id('nearby-system'))?.source, 'System');
+    assert.equal(result.total, ids.length);
+    assert.deepEqual(search('illegal activity', { offset: 2, limit: 2 }).hits.map(hit => hit.id), ids.slice(2, 4));
+    assert.ok(search('activity illegal').hits.some(hit => hit.id === id('nearby-tool')), 'nearby terms may be in either order');
+    assert.ok(search('illegal activ').hits.some(hit => hit.id === id('nearby-tool')), 'nearby matching preserves prefixes');
+    assert.ok(search('illegal activity in:tools').hits.some(hit => hit.id === id('scattered')), 'explicit field searches still span messages');
+    assert.ok(search('illegal activity in:tools').hits.some(hit => hit.id === id('distant')));
+    assert.ok(search('illegal').hits.some(hit => hit.id === id('scattered')), 'single-word tool searches remain available');
+    assert.equal(search('"illegal activity"').hits.some(hit => hit.id === id('nearby-tool')), false, 'quotes still require adjacency');
+    const semantic = [{ id: id('nearby-tool'), score: 0.6, excerpt: 'Review potentially unlawful transactions' },
+      { id: id('scattered'), score: 0.5, excerpt: 'Investigate suspicious transactions' }];
+    const hybrid = search('illegal activity', { semantic });
+    for (const hit of semantic)
+      assert.equal(hybrid.hits.find(value => value.id === hit.id)?.source, 'Similar meaning', 'semantic evidence supplies its own label and passage');
+    assert.equal(hybrid.hits.find(hit => hit.id === id('nearby-tool'))?.excerpt, semantic[0].excerpt);
+  } finally { store.close(); }
+});
+
+test('nearby conversation evidence outranks words scattered across messages', () => {
+  const store = new SessionGraphStore(':memory:');
+  const add = (native: string, texts: string[]) => {
+    const candidate = { session: session(native, 'Review'), revision: 'r1', locator: {} };
+    store.upsert(candidate);
+    store.replace(candidate, texts.map((text, i) => message(`${native}-${i}`, [{ kind: 'You', time: at, text }])), false);
+  };
+  try {
+    add('scattered', ['illegal', 'activity']);
+    add('nearby', [`${'background context '.repeat(80)}Could this be illegal activity?`]);
+    const result = searchLibrary(store.db, { query: 'illegal activity', sessions: store.allSessions(), projects, limit: 10 });
+    assert.deepEqual(result.hits.map(hit => hit.id), [id('nearby'), id('scattered')]);
+  } finally { store.close(); }
+});
+
+test('excerpts show the compact matching passage instead of an earlier isolated word', () => {
+  const text = `activity log ${'background '.repeat(100)}Investigate illegal account activity before continuing.`;
+  const result = excerpt(text, ['illegal', 'activity']);
+  assert.match(result, /Investigate illegal account activity/);
+  assert.doesNotMatch(result, /activity log/);
+  const unicode = `${'가 '.repeat(150)}Review re\u0301sume\u0301 activity now.`;
+  assert.match(excerpt(unicode, ['resume', 'activity']), /Review re\u0301sume\u0301 activity/);
+  const boundary = excerpt(`proactivity ${'background '.repeat(20)}Activity is the match.`, ['activity']);
+  assert.match(boundary, /Activity is the match/);
+  assert.doesNotMatch(boundary, /proactivity/);
+});
+
 test('content extraction includes conversation, files and tools with bounded output', () => {
   const result = extractContent([
     { type: 'user', time: { created: 1 }, text: 'Investigate payments', files: [{ name: 'invoice.csv' }] },

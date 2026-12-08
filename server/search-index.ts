@@ -23,6 +23,7 @@ import { injectedBlocks, withoutInjected } from './injected-text';
  * Keyword search over the full-text index of every saved message, plus session
  * metadata. Each term must match somewhere in the session (title, project,
  * directory, model, ID, prompts, replies, tools, or files), as a word prefix.
+ * Unscoped multi-word matches that depend on tools need nearby evidence there.
  */
 type Field = 'title' | 'sessionID' | 'project' | 'directory' | 'model' | 'files' | 'body' | 'tools';
 interface Match {
@@ -40,10 +41,18 @@ interface Meta {
 }
 /** Fusion weight of a keyword hit whose only evidence is tool output or injected context. */
 const TOOL_ONLY_WEIGHT = 0.25;
+/** Keep a tool/system match's words in a short passage, not unrelated log entries. */
+const TOOL_NEAR_WORDS = 12;
 const META_BOOST: Partial<Record<Field, number>> = { title: 12, sessionID: 12, project: 3, directory: 3, model: 2 };
 const META_FIELDS: Field[] = ['title', 'sessionID', 'project', 'directory', 'model'];
 // FTS columns: prompts, replies, tools, files. Weights mirror the former field boosts.
 const BODY_COLUMNS: Record<string, string> = { body: '{prompts replies}', files: '{files}', tools: '{tools}' };
+function evidenceTier(fields: Set<Field>) {
+  return fields.has('title') || fields.has('sessionID') ? 4
+    : fields.has('files') ? 3
+      : fields.has('body') ? 2
+        : [...fields].some(field => field !== 'tools') ? 1 : 0;
+}
 
 const metaCache = new WeakMap<Session, Meta>();
 function meta(session: Session, project: string): Meta {
@@ -252,11 +261,11 @@ function groupText(group: Field | undefined, fragment: Fragment, message: Import
  * matched in: a prompt or reply before a path, and a path before tool output.
  * Within a group, a message with every term comes before one with some.
  */
-function bestPassages(db: DatabaseSync, items: { id: string; fields: Set<Field> }[], terms: string[]) {
+function bestPassages(db: DatabaseSync, items: { id: string; fields: Set<Field> }[], terms: string[], nearby?: string) {
   const best = new Map<string, Passage>();
   if (!terms.length || !items.length) return best;
   const read = statement(db, 'SELECT data FROM messages WHERE rowid=? AND session_id=?');
-  const expressions = [terms.map(term).join(' AND ')];
+  const expressions = [...(nearby ? [nearby] : []), terms.map(term).join(' AND ')];
   if (terms.length > 1) expressions.push(terms.map(term).join(' OR '));
   for (const group of [...EVIDENCE, undefined])
     for (const expression of expressions) {
@@ -331,6 +340,9 @@ export function searchLibrary(
     ...plan.phrases.map(value => ({ value, exact: true })),
     ...[...new Set(plan.terms)].filter(value => !quoted.has(value)).map(value => ({ value, exact: false })),
   ];
+  const nearby = expressions.length > 1
+    ? `NEAR(${expressions.map(({ value, exact }) => exact ? `"${value}"` : term(value)).join(' ')}, ${TOOL_NEAR_WORDS})`
+    : undefined;
   for (const { value, exact } of expressions) {
     if (!remaining.size) break;
     const metaHits = new Map<string, Set<Field>>();
@@ -379,11 +391,17 @@ export function searchLibrary(
     perTerm.push({ meta: metaHits, body });
     remaining = new Set([...remaining].filter(id => metaHits.has(id) || body.has(id)));
   }
-  const ranked: { session: Session; tier: number; score: number; fields: Set<Field> }[] = [];
+  // NEAR uses the existing positional index and stays within one message column.
+  // Explicit field searches retain session-wide AND matching, including typo fallback.
+  const close = !plan.fields && nearby && remaining.size
+    ? bodyMatches(db, remaining, nearby, groups)
+    : new Map<string, Match>();
+  const ranked: { session: Session; tier: number; score: number; fields: Set<Field>; nearby: boolean }[] = [];
   for (const id of remaining) {
     const session = candidates.get(id)!;
     let score = 0,
-      ok = true;
+      ok = true,
+      tier = 4;
     const fields = new Set<Field>();
     for (const { meta: metaHits, body } of perTerm) {
       const metaMatch = metaHits.get(session.id),
@@ -392,6 +410,9 @@ export function searchLibrary(
         ok = false;
         break;
       }
+      // A title/path match for just one word must not promote the other words'
+      // weaker evidence (e.g. a command error elsewhere in a long session).
+      tier = Math.min(tier, evidenceTier(new Set([...(metaMatch ?? []), ...(bodyMatch?.fields ?? [])])));
       for (const field of metaMatch ?? []) {
         fields.add(field);
         score += META_BOOST[field] ?? 0;
@@ -403,24 +424,22 @@ export function searchLibrary(
     }
     if (!ok) continue;
     const title = phrase(session.title);
-    // Words that occur only in tool output or injected context say least about what a session is about.
-    const tier =
-      plan.text && title.includes(plan.text) && metaFields.includes('title')
-        ? 5
-        : fields.has('title') || fields.has('sessionID')
-          ? 4
-          : fields.has('files')
-            ? 3
-            : fields.has('body')
-              ? 2
-              : [...fields].some(field => field !== 'tools')
-                ? 1
-                : 0;
-    ranked.push({ session, tier, score, fields });
+    if (plan.text && ` ${title} `.includes(` ${plan.text} `) && metaFields.includes('title')) tier = 5;
+    const nearbyFields = close.get(id)?.fields;
+    if (!plan.fields && nearby && tier === 0 && !nearbyFields?.has('tools')) continue;
+    // Tool-dependent matches should show the qualifying tool passage, rather than
+    // an isolated word from a stronger field. Quoted and single-word matches also
+    // retain the tool/system source label.
+    if (tier === 0) {
+      fields.clear();
+      fields.add('tools');
+    }
+    ranked.push({ session, tier, score, fields, nearby: Boolean(nearbyFields && evidenceTier(nearbyFields) >= tier) });
   }
   ranked.sort(
     (a, b) =>
       b.tier - a.tier ||
+      Number(b.nearby) - Number(a.nearby) ||
       b.score - a.score ||
       b.session.updated - a.session.updated ||
       a.session.id.localeCompare(b.session.id)
@@ -429,7 +448,7 @@ export function searchLibrary(
   type Item = (typeof ranked)[number];
   /** Excerpts are read for the returned page only. */
   const passagesOf = (items: Item[]) =>
-    bestPassages(db, items.map(item => ({ id: item.session.id, fields: item.fields })), terms);
+    bestPassages(db, items.map(item => ({ id: item.session.id, fields: item.fields })), terms, nearby);
   const hit = (item: Item, passages: Map<string, Passage>): SearchHit => {
     const passage = passages.get(item.session.id);
     const source =
@@ -493,7 +512,7 @@ export function searchLibrary(
     passages = passagesOf(shown.flatMap(([, value]) => (value.keyword ? [value.keyword] : [])));
   return {
     hits: shown.map(([id, value]): SearchHit =>
-      value.keyword
+      value.keyword && !(value.keyword.tier === 0 && value.semantic && semanticWeight(value.semantic.score) > TOOL_ONLY_WEIGHT)
         ? { ...hit(value.keyword, passages), score: value.score }
         : { id, score: value.score, source: 'Similar meaning', excerpt: value.semantic!.excerpt, terms: [] }
     ),
