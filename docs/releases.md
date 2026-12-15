@@ -17,6 +17,9 @@ See [CLI installation](cli.md#install) for desktop command/PATH setup.
 - Rerunning a tagged commit reuses its version. Published npm packages can only
   be skipped when they are public and identify that same commit.
 - Never force-move release tags; npm versions cannot be overwritten.
+- If GitHub cannot assign a hosted runner to a single native build, the
+  [retry workflow](../.github/workflows/retry-release.yml) retries that job and
+  its dependents while the commit is still `main`, up to three attempts total.
 - Retry through **Actions → Release → Run workflow** on `main`. GitHub assets
   can be replaced on a rerun.
 
