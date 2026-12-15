@@ -44,6 +44,35 @@ test('search ranks exact titles above transcript hits, handles typos, accents, a
   } finally { store.close(); }
 });
 
+test('title context recovers a typo despite unrelated prefix hits and respects literal scopes', t => {
+  const { store, ids } = library([
+    [session('target', 'Planet orbit simulator')],
+    [session('noise', 'Other'), [{ kind: 'You', time: at, text: 'Plenty of orbital plane reports for the simulator. Planter orbit simulator.' }]],
+    [session('unrelated', 'Planet catalog')],
+  ]);
+  t.after(() => store.close());
+  assert.equal(ids('plante orbit simulator')[0], id('target'), 'adjacent swap beats unrelated prefix');
+  assert.deepEqual(ids('"plante" orbit simulator'), []);
+  assert.deepEqual(ids('plante orbit simulator in:messages'), [id('noise')]);
+  assert.deepEqual(ids('plante orbit simulator', [id('noise')]), [id('noise')]);
+  assert.deepEqual(ids('plante orbit simulator in:title'), [id('target')]);
+});
+
+test('strong intent outranks scattered sentence terms, while a compact passage and exact title win', t => {
+  const query = 'why is my package missing after delivery';
+  const text = (value: string): Fragment => ({ kind: 'You', text: value, time: at });
+  const { store, search } = library([
+    [session('scattered', 'Long journal'), [text(query.split(' ').join(' unrelated '.repeat(25)))]],
+    [session('intent', 'Lost parcel'), [text('Courier marked the box delivered but it never arrived.')]],
+    [session('compact', 'Question'), [text(query)]],
+    [session('title', query)],
+  ]);
+  t.after(() => store.close());
+  const order = (score: number) => search(query, undefined, [{ id: id('intent'), score, excerpt: 'Courier' }]).hits.map(h => h.id);
+  assert.deepEqual(order(0.44), ['title', 'compact', 'intent', 'scattered'].map(id));
+  assert.deepEqual(order(0.28), ['title', 'compact', 'scattered', 'intent'].map(id));
+});
+
 test('every saved message is searchable, not a sample of each session', () => {
   const long = Array.from({ length: 400 }, (_, i) => message(`m${i}`, [{ kind: i % 2 ? 'Assistant' : 'You', time: 1, text: `${'filler text '.repeat(80)} marker${i}` }]));
   const store = new SessionGraphStore(':memory:'), s = session('long', 'Long session'), candidate = { session: s, revision: 'r1', locator: {} };
@@ -175,6 +204,7 @@ test('matches find their session by message rowid range, and by message rows whe
       .prepare("INSERT INTO search_sessions (rowid, prompts, replies, tools, files) VALUES (?, 'comet', '', '', '')")
       .run(rowid);
     assert.deepEqual([ids('comet'), ids('orion'), ids('nebula')], [[a.id], [a.id], [b.id]]);
+    assert.deepEqual(ids('nebula passage'), [b.id], 'proximity matches also use exact owners');
   } finally {
     store.close();
   }

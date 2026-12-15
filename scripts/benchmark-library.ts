@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import type { Session } from '@sessiongraph/core/types';
+import { makeGraph } from '@sessiongraph/core/layout';
 import { SessionGraphStore } from '../server/store';
 import { LibraryService } from '../server/library-service';
 import { addText, blankMessage, blankSession } from '../server/adapters/common';
@@ -40,7 +41,8 @@ function fixture(): { candidates: Candidate[]; histories: ImportedMessage[][] } 
     if (random() < .05) session.origin = 'automated';
     if (i % 9 === 0) session.outcome = 'completed';
     if (source === 't3-code') { const codex = bySource.get('codex') || []; session.linkedSessionIDs = codex.length ? [codex[codex.length - 1].id] : []; }
-    bySource.set(source, [...earlier, session]);
+    earlier.push(session);
+    bySource.set(source, earlier);
     const messages: ImportedMessage[] = [];
     for (let turn = 0; turn < 3; turn++) {
       const time = created + turn * 600_000;
@@ -117,12 +119,23 @@ metrics.libraryLoad = measure('library load (all sessions)', () => store.library
 metrics.getSession1000 = measure('getSession x1000', () => { for (const id of sample) store.getSession(id); });
 metrics.readMessages100 = measure('message pages x100', () => { for (const id of sample.slice(0, 100)) store.messages(id, { limit: 20 }); });
 metrics.readEvents100 = measure('event pages x100', () => { for (const id of sample.slice(0, 100)) store.events(id); });
-const saved = new Map(ids.map(id => [id, store.getSession(id)!]));
+const discovered = ids.map(id => {
+  const current = store.getSession(id)!;
+  return {
+    session: { ...current, activity: undefined, commits: undefined, coverage: undefined, usage: undefined },
+    revision: current.revision || '',
+    locator: { path: `/synthetic/${current.source}/${current.nativeID!.slice(7)}.jsonl` },
+  };
+});
 metrics.unchangedSync = measure('unchanged sync (all sessions)', () => {
-  // Mirrors the importer's fast path for sessions whose source revision is unchanged.
-  for (const session of saved.values()) {
-    const current = store.getSession(session.id)!; store.revision(session.id);
-    store.upsert({ session: { ...current, activity: undefined, commits: undefined, coverage: undefined, usage: undefined } as Session, revision: current.revision || '', locator: { path: `/synthetic/${current.source}/${current.nativeID!.slice(7)}.jsonl` } });
+  for (const candidate of discovered) {
+    if (typeof store.prepareImport === 'function') store.prepareImport(candidate);
+    else {
+      // Equivalent discovery steps when benchmarking earlier checkouts.
+      store.getSession(candidate.session.id);
+      store.revision(candidate.session.id);
+      store.upsert(candidate);
+    }
   }
 }, 3);
 let generation = 0;
@@ -132,7 +145,16 @@ metrics.changedUpsert200 = measure('changed upsert x200', () => {
 }, 3);
 metrics.serviceColdList = measure('service: cold list 2026', () => new LibraryService(store, []).listSessions({ since: Date.UTC(2026, 0, 1) }, { limit: 50 }));
 const service = new LibraryService(store, []);
+metrics.serviceWarmList = measure('service: warm list', () => service.listSessions());
 metrics.serviceWarmStats = measure('service: warm stats by source', () => service.getStats({}, 'source'));
+if (typeof service.getSessionDetails === 'function') {
+  metrics.serviceColdDetails = measure('service: detail with relationships', () => new LibraryService(store, []).getSessionDetails(ids[0], ['relationships']));
+}
+const { sessions, projects } = store.library([], false);
+metrics.graphLayout = measure('graph: default layout', () => makeGraph(sessions, projects));
+const separate = sessions.map(s => ({ ...s, projectID: s.id, directory: `/d/${s.id}` }));
+const lanes = separate.map(s => ({ id: s.id, name: s.id, directory: s.directory, worktrees: [s.directory] }));
+metrics.graphManyLanes = measure('graph: one lane per session', () => makeGraph(separate, lanes));
 const yearSQL = normalized(store)
   ? 'SELECT count(*) AS n, sum(tokens) AS tokens FROM sessions WHERE created >= ? AND created < ? AND parent_id IS NULL'
   : "SELECT count(*) AS n, sum(json_extract(metadata,'$.tokens')) AS tokens FROM sessions WHERE json_extract(metadata,'$.created') >= ? AND json_extract(metadata,'$.created') < ? AND json_extract(metadata,'$.parentID') IS NULL";

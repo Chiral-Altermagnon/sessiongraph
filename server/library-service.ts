@@ -1,4 +1,4 @@
-import type { Project, Session } from '@sessiongraph/core/types';
+import type { Session } from '@sessiongraph/core/types';
 import { basename, dirname, isAbsolute } from 'node:path';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { annotateGitCheckouts } from './git-checkouts';
@@ -7,7 +7,11 @@ import { SessionGraphStore } from './store';
 import { Importer } from './importer';
 import type { SessionAdapter } from './adapters/types';
 import { sourcePathHint } from './source-paths';
-import { filterSessions, fingerprint, invalid, LibraryError, localPath, nextCursor, page, pageLimit, pageOffset, relationshipOf, type PageOptions, type SessionFilters } from './library-query';
+import { fingerprint, invalid, LibraryError, localPath, page, pagination, relationshipOf, type PageOptions, type SessionFilters } from './library-query';
+import { LibraryCatalog } from './library-catalog';
+import { summarize } from './library-stats';
+import { readRelationships } from './session-relationships';
+import { databaseGeneration, statement } from './session-rows';
 import type { SemanticHit } from '../src/search/types';
 import { parseQuery, semanticEligible } from '../src/search/engine';
 import { SemanticService, type SemanticOptions } from './semantic/service';
@@ -20,8 +24,8 @@ import { findPassages, readSession, type ReadOptions } from './session-reader';
 
 const utc = (ms: number) => ms > 0 && ms <= 8.64e15 ? new Date(ms).toISOString() : null;
 /** The session fields an agent needs to pick a result; get_session has the rest. */
-const summary = (s: Session, projects: Map<string, string>) => ({ id: s.id, title: s.title, source: s.source,
-  project: projects.get(s.projectID) || basename(s.directory) || 'Unknown project', ...(s.directory ? { directory: s.directory } : {}), lastActivity: utc(sessionEnd(s)) });
+const summary = (s: Session, name?: string) => ({ id: s.id, title: s.title, source: s.source,
+  project: name || basename(s.directory) || 'Unknown project', ...(s.directory ? { directory: s.directory } : {}), lastActivity: utc(sessionEnd(s)) });
 /** Drops unknown (null or undefined) values. */
 const known = <T extends Record<string, unknown>>(value: T) => Object.fromEntries(Object.entries(value).filter(([, v]) => v !== null && v !== undefined)) as Partial<T>;
 const READ_HINT = 'Read a passage in context with read_session { id: session.id, around: passage.event }. Search inside one session with read_session { id, query }.';
@@ -43,27 +47,18 @@ export class LibraryService {
     try { const result = read(); this.store.db.exec('COMMIT'); return result; }
     catch (error) { this.store.db.exec('ROLLBACK'); throw error; }
   }
-  private libraryCache?: { generation: string; visible: Session[]; raw?: Session[]; projects: Project[] };
-  /** Changes whenever this or another connection commits to the library. */
-  private generation() { return fingerprint([this.store.db.prepare('PRAGMA data_version').get(), this.store.db.prepare('SELECT total_changes() AS n').get()]); }
-  /** Parsed session metadata, reused until the library changes; parsing thousands of sessions per query is slow. */
+  private libraryCache?: LibraryCatalog;
   private library() {
-    const generation = this.generation();
-    if (this.libraryCache?.generation !== generation) { const library = this.store.library([], false); this.libraryCache = { generation, visible: library.sessions, projects: library.projects }; }
+    const generation = databaseGeneration(this.store.db);
+    if (this.libraryCache?.generation !== generation) {
+      this.libraryCache = new LibraryCatalog(this.store.db, generation, this.store.setting<string>('libraryID'));
+    }
     return this.libraryCache;
   }
   private sessions(filters: SessionFilters) {
     this.validateSources(filters.sources || []);
-    const library = this.library();
-    const sessions = filters.raw ? library.raw ??= this.store.allSessions() : library.visible;
-    let matched = filterSessions(sessions, filters);
-    if (filters.dateField === 'message') {
-      const exists = this.store.db.prepare('SELECT 1 FROM messages WHERE session_id=? AND is_user IN (0,1) AND time BETWEEN ? AND ? LIMIT 1');
-      matched = matched.filter(s => exists.get(s.id, filters.since ?? 0, filters.until ?? Number.MAX_SAFE_INTEGER));
-    }
-    return { sessions: matched, projects: library.projects };
+    return this.library().select(filters);
   }
-  private key(kind: string, sessions: Session[], filters: unknown) { return fingerprint([this.store.setting('libraryID'), kind, filters, sessions]); }
   async discoverSources(ids?: string[]) {
     const paths = this.store.setting<Record<string, string>>('sourcePaths') || {};
     return { sources: (await this.importer.sources(ids)).map(source => ({ ...source, path: paths[source.id] || null, pathSupported: true, pathHint: sourcePathHint(source.id) })),
@@ -153,15 +148,15 @@ export class LibraryService {
   }
   listSessions(filters: SessionFilters = {}, options: PageOptions = {}) {
     return this.snapshot(() => {
-      const { sessions } = this.sessions(filters);
-      return { ...page(sessions, this.key('sessions', sessions, filters), options), filters, order: 'latest-message-first' };
+      const selection = this.sessions(filters);
+      const result = page(selection.sessions, selection.cursor('sessions', filters), options);
+      return { ...result, items: structuredClone(result.items), filters, order: 'latest-message-first' };
     });
   }
   listSessionSummaries(filters: SessionFilters, options: PageOptions) {
     return this.snapshot(() => {
-      const { sessions, projects } = this.sessions(filters);
-      const names = new Map(projects.map(p => [p.id, p.name]));
-      const result = page(sessions, this.key('session-summaries', sessions, [filters, projects]), options);
+      const selection = this.sessions(filters), { sessions, projects, names } = selection;
+      const result = page(sessions, selection.cursor('session-summaries', [filters, projects]), options);
       return { ...result, items: result.items.map(s => ({ id: s.id, title: s.title, source: s.source, projectID: s.projectID,
         projectLabel: names.get(s.projectID) || basename(s.directory) || 'Unknown project', created: utc(s.created), lastActivity: utc(sessionEnd(s)),
         relationship: relationshipOf(s), origin: s.origin ?? 'unknown' })), filters, order: 'latest-message-first' };
@@ -185,23 +180,8 @@ export class LibraryService {
     return this.snapshot(() => ({ sessionID: id, ...this.relationshipPage(this.getSession(id), options) }));
   }
   private relationshipPage(session: Session, options: PageOptions) {
-    const items = this.relationships(session);
+    const items = readRelationships(this.store.db, session);
     return page(items, fingerprint(['relationships', session.id, items]), options);
-  }
-  /** Recorded parents, children, forks and provider links, in both directions. */
-  private relationships(session: Session) {
-    const id = session.id, sessions = this.sessions({ raw: true }).sessions;
-    const relation = (target: string, kind: string, direction: string) => ({ id: target, kind, direction, imported: sessions.some(s => s.id === target) });
-    return [
-      ...(session.parentID && session.parentID !== session.forkID ? [relation(session.parentID, 'child', 'parent')] : []),
-      ...(session.forkID ? [relation(session.forkID, 'fork', 'parent')] : []),
-      ...(session.linkedSessionIDs || []).map(target => relation(target, 'provider-link', 'outgoing')),
-      ...sessions.flatMap(s => [
-        ...(s.parentID === id && s.forkID !== id ? [relation(s.id, 'child', 'child')] : []),
-        ...(s.forkID === id ? [relation(s.id, 'fork', 'child')] : []),
-        ...(s.linkedSessionIDs?.includes(id) ? [relation(s.id, 'provider-link', 'incoming')] : []),
-      ]),
-    ];
   }
   async searchSessions(query: string, filters: SessionFilters = {}, options: PageOptions & { mode?: 'hybrid' | 'keyword' } = {}) {
     if (!query.trim() || query.length > 300) invalid('Search query must contain 1–300 characters.');
@@ -211,13 +191,13 @@ export class LibraryService {
     return this.snapshot(() => this.rankedPage(query, filters, options, vector && this.semantic.ready() ? this.semantic.rankQuery(vector) : undefined));
   }
   private rankedPage(query: string, filters: SessionFilters, options: PageOptions, semantic?: SemanticHit[]) {
-    const { sessions, projects } = this.sessions(filters);
-    const key = this.key('search', sessions, [query, filters, projects, Boolean(semantic), this.store.setting<number>('keywordRevision') ?? 0]),
-      offset = pageOffset(options.cursor, key), limit = pageLimit(options.limit);
-    const result = searchLibrary(this.store.db, { query, sessions, projects, limit, offset, semantic }), byID = new Map(sessions.map(s => [s.id, s]));
+    const selection = this.sessions(filters), { sessions, projects } = selection;
+    const key = selection.cursor('search', [query, filters, projects, Boolean(semantic), this.store.setting<number>('keywordRevision') ?? 0]);
+    const { limit, offset, next } = pagination(key, options);
+    const result = searchLibrary(this.store.db, { query, sessions, projects, limit, offset, semantic });
     const status = this.store.derivedStatus();
-    return { query, mode: semantic ? 'hybrid' : 'keyword', hits: result.hits.map(hit => ({ ...hit, session: byID.get(hit.id)! })), total: result.total,
-      nextCursor: offset + limit < result.total ? nextCursor(key, offset + limit) : null,
+    return { query, mode: semantic ? 'hybrid' : 'keyword', hits: result.hits.map(hit => ({ ...hit, session: structuredClone(selection.byID.get(hit.id)!) })), total: result.total,
+      nextCursor: next(result.total),
       coverage: { sessions: sessions.length, indexed: status.indexed, pending: status.total - status.indexed, toolOutputCharacters: SEARCH_TOOL_CHARACTERS, limited: status.indexed < status.total },
       note: `Keyword search covers every saved prompt, reply and file path; tool output is indexed up to ${SEARCH_TOOL_CHARACTERS.toLocaleString('en')} characters per result.${status.indexed < status.total ? ` ${(status.total - status.indexed).toLocaleString('en')} sessions are still being indexed.` : ''}${semantic ? ' "Similar meaning" hits match saved prompts by meaning, not by keyword.' : this.semantic.enabled ? '' : ' Semantic search is off; enable it in SessionGraph Settings → Search for meaning-based results.'}` };
   }
@@ -266,7 +246,7 @@ export class LibraryService {
   /** Sessions whose saved prompts are similar in meaning. Recorded relationships are listed separately. */
   similarSessions(id: string, options: PageOptions = {}) {
     return this.snapshot(() => {
-      const session = this.getSession(id), sessions = this.sessions({}).sessions, byID = new Map(sessions.map(s => [s.id, s]));
+      const session = this.getSession(id), { sessions, byID } = this.sessions({});
       const related = new Set([session.parentID, session.forkID, ...(session.linkedSessionIDs || []), ...sessions.filter(s => s.parentID === id || s.forkID === id).map(s => s.id)].filter((value): value is string => Boolean(value)));
       const items = this.semantic.similar(id, related, 50).flatMap(hit => {
         const s = byID.get(hit.id);
@@ -283,16 +263,19 @@ export class LibraryService {
       if (text) invalid('Use query or like, not both.');
       const similar = this.similarSessions(options.like, { ...options, limit });
       return this.snapshot(() => {
-        const { visible, projects } = this.library(), names = new Map(projects.map(p => [p.id, p.name])), byID = new Map(visible.map(s => [s.id, s]));
+        const { byID, names } = this.sessions({});
         return { like: options.like, available: similar.available, total: similar.total, nextCursor: similar.nextCursor, note: similar.note,
-          hits: similar.items.flatMap(hit => byID.has(hit.id) ? [{ session: summary(byID.get(hit.id)!, names), similarity: hit.score }] : []) };
+          hits: similar.items.flatMap(hit => {
+            const session = byID.get(hit.id);
+            return session ? [{ session: summary(session, names.get(session.projectID)), similarity: hit.score }] : [];
+          }) };
       });
     }
     if (!text) {
       return this.snapshot(() => {
-        const { sessions, projects } = this.sessions(filters), names = new Map(projects.map(p => [p.id, p.name]));
-        const result = page(sessions, this.key('recent', sessions, [filters, projects]), { ...options, limit });
-        return { total: result.total, nextCursor: result.nextCursor, order: 'latest-activity-first', hits: result.items.map(s => ({ session: summary(s, names) })) };
+        const selection = this.sessions(filters), { sessions, projects, names } = selection;
+        const result = page(sessions, selection.cursor('recent', [filters, projects]), { ...options, limit });
+        return { total: result.total, nextCursor: result.nextCursor, order: 'latest-activity-first', hits: result.items.map(s => ({ session: summary(s, names.get(s.projectID)) })) };
       });
     }
     if (text.length > 300) invalid('Search query must contain 1–300 characters.');
@@ -318,7 +301,7 @@ export class LibraryService {
   }
   private pageCache?: { generation: string; pages: Map<string, ReturnType<LibraryService['agentResult']>> };
   private agentPages() {
-    const generation = this.generation();
+    const generation = databaseGeneration(this.store.db);
     if (generation !== this.pageCache?.generation) this.pageCache = { generation, pages: new Map() };
     return this.pageCache.pages;
   }
@@ -330,12 +313,12 @@ export class LibraryService {
     return result;
   }
   private agentResult(text: string, result: ReturnType<LibraryService['rankedPage']>) {
-    const names = new Map(this.library().projects.map(p => [p.id, p.name]));
+    const { names } = this.library();
     const hits = result.hits.map(hit => {
       // Conversation first; tool output and file paths only when the conversation has no match.
       let passages = findPassages(this.store.db, hit.session, text, 'conversation', 3);
       if (!passages.length) passages = findPassages(this.store.db, hit.session, text, 'all', 3);
-      return { session: summary(hit.session, names), match: hit.source, passages, ...(!passages.length && hit.excerpt ? { excerpt: hit.excerpt } : {}) };
+      return { session: summary(hit.session, names.get(hit.session.projectID)), match: hit.source, passages, ...(!passages.length && hit.excerpt ? { excerpt: hit.excerpt } : {}) };
     });
     return { query: text, mode: result.mode, total: result.total, nextCursor: result.nextCursor, hits,
       ...(result.coverage.limited ? { note: `${result.coverage.pending.toLocaleString('en')} sessions are still being indexed; results may be incomplete.` } : {}),
@@ -349,12 +332,13 @@ export class LibraryService {
   getSessionDetails(id: string, include: SessionInclude[] = [], options: PageOptions = {}) {
     if (options.cursor && include.length !== 1) invalid('cursor pages one include; pass the include it came from, alone.');
     return this.snapshot(() => {
-      const session = this.getSession(id), db = this.store.db, names = new Map(this.library().projects.map(p => [p.id, p.name]));
+      const session = this.getSession(id), db = this.store.db;
+      const project = statement(db, 'SELECT name FROM projects WHERE id=?').get(session.projectID);
       const usage = session.usage && session.usage.source !== 'unavailable'
         ? known({ tokens: session.usage.total, costUSD: session.usage.cost, partial: session.usage.partial || undefined }) : {};
       const changes = known({ additions: session.diff?.additions, deletions: session.diff?.deletions, files: session.diff?.files });
       const pullRequests = db.prepare('SELECT url FROM session_pull_requests WHERE session_id=? ORDER BY host, repository, number').all(id).map(row => String(row.url));
-      const { lastActivity, ...about } = summary(session, names), parent = session.forkID ?? session.parentID;
+      const { lastActivity, ...about } = summary(session, project && String(project.name)), parent = session.forkID ?? session.parentID;
       const history = session.coverage?.history ?? 'pending';
       return { ...about, created: utc(session.created), lastActivity, ...(session.model ? { model: session.model } : {}), ...(session.archived ? { archived: true } : {}),
         relationship: relationshipOf(session), origin: session.origin ?? 'unknown', ...(parent ? { parent } : {}),
@@ -389,50 +373,19 @@ export class LibraryService {
   }
   semanticStatus() { return this.semantic.status(); }
   getStats(filters: SessionFilters = {}, groupBy = 'source', options: PageOptions = {}) {
-    return this.snapshot(() => this.summarize(this.sessions(filters), filters, groupBy, options));
+    return this.snapshot(() => summarize(this.sessions(filters), filters, groupBy, options));
   }
   async getRepositoryStats(filters: SessionFilters, options: PageOptions) {
     const data = this.snapshot(() => this.sessions(filters));
     // No transaction open while inspecting local Git metadata.
-    return this.summarize({ ...data, sessions: await annotateGitCheckouts(data.sessions) }, filters, 'repository', options);
-  }
-  private summarize(data: { sessions: Session[]; projects: Project[] }, filters: SessionFilters, groupBy: string, options: PageOptions) {
-      if (!['source', 'model', 'project', 'directory', 'relationship', 'origin', 'repository'].includes(groupBy)) invalid('Unknown stats grouping.');
-      const { sessions, projects } = data, grouped = new Map<string, Session[]>();
-      const names = new Map(projects.map(p => [p.id, p.name]));
-      const usage = (values: (number | null | undefined)[]) => {
-        const known = values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
-        return { knownTotal: known.length || !values.length ? known.reduce((a, b) => a + b, 0) : null, knownSessions: known.length, unknownSessions: values.length - known.length };
-      };
-      const summary = (values: Session[]) => ({ sessions: values.length, tokens: usage(values.map(s => s.tokens)), cost: usage(values.map(s => s.cost)), userMessages: usage(values.map(s => s.activity?.userMessages)),
-        coverage: { complete: values.filter(s => s.coverage?.history === 'complete').length, partial: values.filter(s => s.coverage?.history === 'partial').length, pending: values.filter(s => !s.coverage || s.coverage.history === 'pending').length },
-        firstCreated: values.some(s => s.created > 0) ? values.reduce((min, s) => s.created > 0 ? Math.min(min, s.created) : min, Infinity) : null,
-        lastActivity: values.some(s => sessionEnd(s) > 0) ? values.reduce((max, s) => Math.max(max, sessionEnd(s)), 0) : null });
-      for (const s of sessions) {
-        const key = (groupBy === 'project' ? s.projectID : groupBy === 'repository' ? s.checkout?.repository :
-          groupBy === 'relationship' ? relationshipOf(s) : s[groupBy as 'source' | 'model' | 'directory' | 'origin']) || 'unknown';
-        if (!grouped.has(key)) grouped.set(key, []);
-        grouped.get(key)!.push(s);
-      }
-      const groups = [...grouped].sort(([a], [b]) => a.localeCompare(b)).map(([key, values]) => ({ key,
-        label: groupBy === 'project' ? names.get(key) || basename(values[0].directory) || 'Unknown project' :
-          groupBy === 'repository' ? values[0].checkout?.repositoryLabel || 'Unverified repository' : key,
-        ...(groupBy === 'repository' ? { worktrees: [...new Set(values.flatMap(s => s.checkout?.worktree || []))].sort() } : {}),
-        ...(groupBy === 'relationship' ? { origins: values.reduce((counts, s) => {
-          counts[s.origin ?? 'unknown']++; return counts;
-        }, { human: 0, automated: 0, unknown: 0 }) } : {}),
-        ...summary(values) }));
-      return { totals: summary(sessions), groupBy, groups: page(groups, this.key('stats', sessions, [filters, groupBy, groups]), options), filters,
-        ...(filters.origin || groupBy === 'origin' || groupBy === 'relationship' ? {
-          interpretation: 'Origin identifies launcher type, not a specific person. Report unknown origins separately. If any are unknown, the actual number personally started is undetermined; zero confirmed human launches is not a personal count of zero.',
-        } : {}),
-        note: 'Totals use matched sessions’ lifetime usage. Unknown usage is reported separately. userMessages also counts lifetime messages.' };
+    const annotated = await annotateGitCheckouts(data.sessions);
+    return summarize(data.withSessions(annotated), filters, 'repository', options);
   }
   getGraph(filters: SessionFilters = {}) {
     return this.snapshot(() => {
       const { sessions, projects } = this.sessions(filters);
       if (sessions.length > 5000) invalid('Graph output is limited to 5,000 sessions. Narrow --source, --directory, or --since.');
-      return { graph: makeGraph(sessions, projects), filters };
+      return { graph: makeGraph(structuredClone(sessions), projects), filters };
     });
   }
   async diagnose() {

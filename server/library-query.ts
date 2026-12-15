@@ -28,9 +28,17 @@ export function pageOffset(cursor: string | undefined, key: string) {
   return parsed.offset;
 }
 export const nextCursor = (key: string, offset: number) => Buffer.from(JSON.stringify({ key, offset })).toString('base64url');
-export function page<T>(items: T[], key: string, options: PageOptions = {}) {
-  const limit = pageLimit(options.limit), offset = pageOffset(options.cursor, key);
-  return { items: items.slice(offset, offset + limit), total: items.length, nextCursor: offset + limit < items.length ? nextCursor(key, offset + limit) : null };
+/** A one-page response needs no cursor. Avoid hashing a whole library just to discard the key. */
+export function pagination(key: string | (() => string), options: PageOptions) {
+  const limit = pageLimit(options.limit);
+  let resolved: string | undefined;
+  const resolveKey = () => resolved ??= typeof key === 'string' ? key : key();
+  const offset = options.cursor ? pageOffset(options.cursor, resolveKey()) : 0;
+  return { limit, offset, next: (total: number) => offset + limit < total ? nextCursor(resolveKey(), offset + limit) : null };
+}
+export function page<T>(items: T[], key: string | (() => string), options: PageOptions = {}) {
+  const { limit, offset, next } = pagination(key, options);
+  return { items: items.slice(offset, offset + limit), total: items.length, nextCursor: next(items.length) };
 }
 
 export interface SessionFilters {

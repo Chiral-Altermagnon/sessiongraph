@@ -374,6 +374,48 @@ test('saved queries preserve explicit relationships, time semantics, unknown usa
   } finally { store.close(); }
 });
 
+test('relationship pages preserve raw links, missing targets and activity order across folded sessions', t => {
+  const store = new SessionGraphStore(':memory:'), service = new LibraryService(store, []);
+  t.after(() => service.close());
+  const root = save(store, 'root', { parentID: 'missing', linkedSessionIDs: ['codex:child', 'absent'] });
+  const child = save(store, 'child', { parentID: root });
+  const fork = save(store, 'fork', { parentID: root, forkID: root });
+  const thread = save(store, 'thread', { id: 't3-code:thread', source: 't3-code', parentID: root, linkedSessionIDs: [root] },
+    ['first', 'second', 'latest']);
+  const first = service.getSessionDetails(root, ['relationships'], { limit: 4 }).relationships!;
+  const rest = service.getRelationships(root, { cursor: first.nextCursor! });
+  assert.deepEqual([...first.items, ...rest.items].map(r => [r.id, r.kind, r.direction, r.imported]), [
+    ['missing', 'child', 'parent', false],
+    [child, 'provider-link', 'outgoing', true],
+    ['absent', 'provider-link', 'outgoing', false],
+    [thread, 'child', 'child', true],
+    [thread, 'provider-link', 'incoming', true],
+    [child, 'child', 'child', true],
+    [fork, 'fork', 'child', true],
+  ]);
+  save(store, 'another', { parentID: root });
+  assert.throws(() => service.getRelationships(root, { cursor: first.nextCursor! }), { code: 'STALE_CURSOR' });
+});
+
+test('cached pages isolate callers and recheck message windows after a write', async t => {
+  const store = new SessionGraphStore(':memory:'), service = new LibraryService(store, []);
+  t.after(() => service.close());
+  const first = save(store, 'first', { title: 'Original' });
+  save(store, 'second', { title: 'Other' });
+  const filters = { dateField: 'message' as const, since: at - 8999, until: at - 8999 };
+  const page = service.listSessions(filters, { limit: 1 });
+  assert.equal(page.total, 2);
+  page.items[0].activity!.userMessages = 99;
+  const result = await service.searchSessions('Original', filters, { mode: 'keyword' });
+  result.hits[0].session.title = 'Edited';
+  const original = service.listSessions(filters).items[0];
+  assert.equal(original.title, 'Original');
+  assert.equal(original.activity?.userMessages, 1);
+  store.db.prepare('UPDATE messages SET time=NULL WHERE session_id=?').run(first);
+  assert.throws(() => service.listSessions(filters, { cursor: page.nextCursor! }), { code: 'STALE_CURSOR' });
+  assert.deepEqual(service.listSessions(filters).items.map(s => s.id), ['codex:second']);
+});
+
 test('list and ranked search pagination traverse more than 250 results and reject stale or mismatched cursors', async () => {
   const store = new SessionGraphStore(':memory:'), service = new LibraryService(store, [adapter('codex')]);
   try {

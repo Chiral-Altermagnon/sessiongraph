@@ -57,14 +57,18 @@ export class SessionGraphStore {
   private owner = randomUUID();
   private derivedQueue: string[] = [];
   readonly db: DatabaseSync;
-  constructor(readonly path = databasePath()) {
+  constructor(readonly path = databasePath(), options: { readOnly?: boolean } = {}) {
     let db: DatabaseSync | undefined;
     try {
-      if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      this.db = db = new DatabaseSync(path);
+      if (!options.readOnly && path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      this.db = db = new DatabaseSync(path, { readOnly: options.readOnly ?? false });
       this.db.exec('PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()!.user_version);
       if (version > LIBRARY_VERSION) throw new LibraryError('LIBRARY_VERSION', 'This library requires a newer version of SessionGraph.');
+      if (options.readOnly) {
+        if (version !== LIBRARY_VERSION) throw new LibraryError('LIBRARY_VERSION', 'Open SessionGraph to upgrade the library before evaluating search.');
+        return;
+      }
       if (path !== ':memory:') chmodSync(path, 0o600);
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
       this.initialize(version);
@@ -291,11 +295,29 @@ export class SessionGraphStore {
   commitsCurrent(id: string, session = this.getSession(id)) { return session?.commits?.version === COMMIT_EXTRACTOR_VERSION; }
   historyLimitedByOldBudget(session: Session) {
     if (session.coverage?.note?.match(/Import limited to 50,000 messages \/ 16 million text characters \/ 2,000 pages\.|Session import limit reached\./)) return true;
-    const timeline = this.db.prepare('SELECT note FROM timeline_coverage WHERE session_id=?').get(session.id);
+    const timeline = statement(this.db, 'SELECT note FROM timeline_coverage WHERE session_id=?').get(session.id);
     return String(timeline?.note || '').includes('Event history limited to 200,000 items / 32 MB per session.');
   }
+  /** Decide from one saved row, including the nullable revision (pending is distinct from ''). */
+  prepareImport(candidate: Candidate) {
+    const saved = readSession(this.db, candidate.session.id);
+    if (!saved) {
+      this.saveDiscovery(candidate, undefined);
+      return { unchanged: false, hadConversation: false };
+    }
+    const { session } = saved;
+    const current = saved.revision === candidate.revision && session.coverage?.importedAt &&
+      session.importVersion === IMPORT_METADATA_VERSION && !session.coverage.note?.startsWith('Latest import failed:') &&
+      this.commitsCurrent(session.id, session) && !this.historyLimitedByOldBudget(session);
+    // Existing snapshots keep their metadata and locator until the new history commits.
+    if (current) this.saveDiscovery(candidate, saved);
+    return { unchanged: Boolean(current), hadConversation: Boolean(session.activity?.userMessages) };
+  }
   upsert(candidate: Candidate) {
-    const s = candidate.session, saved = readSession(this.db, s.id), previous = saved?.session;
+    this.saveDiscovery(candidate, readSession(this.db, candidate.session.id));
+  }
+  private saveDiscovery(candidate: Candidate, saved: ReturnType<typeof readSession>) {
+    const s = candidate.session, previous = saved?.session;
     const sameRevision = previous?.revision === candidate.revision;
     const metadata: Session = { ...s, model: s.model === 'Unknown model' ? previous?.model || s.model : s.model,
       tokens: sameRevision ? previous!.tokens : s.tokens,

@@ -48,15 +48,23 @@ function included(value: string | string[] | undefined): SessionInclude[] {
   return [...new Set(items)] as SessionInclude[];
 }
 
-// Explicit allowlist, shared by HTTP discovery, validation and MCP tools. MCP lists the four
-// agent tools; the REST API also keeps the earlier per-view routes.
-export const agentQueries = [
-  query('search_sessions', '/v1/search', 'Find past sessions and the passages where something was discussed, decided or done. Each hit is a session with up to 3 matching passages (event ID, time, who said it, text). Read a passage in context with read_session { id, around: event }. No query lists recent sessions; like lists sessions with similar prompts.', {
+const searchFields = {
     query: z.string().min(1).max(300).optional().describe('Words to find (accent- and case-insensitive word prefixes). Quote a phrase for exact text. Also accepts in:messages|tools|files|title and source:/project:/dir:/after:/before: terms.'),
     like: text.optional().describe('A session ID: find sessions with similar prompts instead of matching words. Requires semantic search.'),
     ...filters, ...cursor, limit: z.number().int().min(1).max(50).optional().describe('Sessions per page (default 10).'),
     mode: z.enum(['hybrid','keyword']).optional().describe('hybrid (default) adds meaning-based matches when available; keyword uses exact terms only.'),
-  }, (s, v) => s.findSessions(v.query, selection(v), v)),
+};
+
+/** Relevance judgments replay a text search from the first page, using the agent filters. */
+export const evaluationInput = z.strictObject(searchFields).omit({ cursor: true, like: true }).required({ query: true });
+export function runAgentSearch(library: LibraryService, input: z.infer<z.ZodObject<typeof searchFields>>) {
+  return library.findSessions(input.query, selection(input), input);
+}
+
+// Explicit allowlist, shared by HTTP discovery, validation and MCP tools. MCP lists the four
+// agent tools; the REST API also keeps the earlier per-view routes.
+export const agentQueries = [
+  query('search_sessions', '/v1/search', 'Find past sessions and the passages where something was discussed, decided or done. Each hit is a session with up to 3 matching passages (event ID, time, who said it, text). Read a passage in context with read_session { id, around: event }. No query lists recent sessions; like lists sessions with similar prompts.', searchFields, runAgentSearch),
   query('read_session', '/v1/sessions/{id}/read', 'Read what was said or done in one session. around: an event ID from search_sessions or an earlier read returns that event with the events next to it. query: finds matching passages inside this session. Neither: reads in order from the start or the end. Follow earlier/later cursors to keep reading.', {
     ...id,
     around: text.optional().describe('Event ID to read in context (from search_sessions passages, read_session results, or commit evidence).'),

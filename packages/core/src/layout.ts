@@ -44,9 +44,14 @@ export const connectionPositions = (from: GraphNode, to: GraphNode) => [
   trailPosition(from, Math.max(from.startPosition[0], Math.min(to.startPosition[0], from.position[0]))), to.startPosition,
 ] as const;
 
-export function makeGraph(sessions: Session[], projects: Project[], previous?: Graph, grouping?: GraphGrouping): Graph {
-  if (!sessions.length) return { nodes: [], edges: [], lanes: [], start: 0, end: 0 };
+function laneGroups(sessions: Session[], projects: Project[], grouping?: GraphGrouping) {
   const topicParents = grouping === 'topic' ? new Map(sessions.map((s) => [s.id, s])) : undefined;
+  const projectNames = new Map<string, string>();
+  const worktrees = new Set<string>();
+  if (!grouping) for (const project of projects) {
+    if (!projectNames.has(project.id)) projectNames.set(project.id, project.name);
+    for (const path of project.worktrees) worktrees.add(directoryPath(path));
+  }
   // Child sessions follow their recorded parent's topic so subagent trails stay beside it.
   const topicOf = (session: Session) => (session.parentID && !session.forkID && topicParents?.get(session.parentID)?.topic) || session.topic;
   const keyFor = (session: Session) => {
@@ -56,25 +61,56 @@ export function makeGraph(sessions: Session[], projects: Project[], previous?: G
     if (checkout) return JSON.stringify([grouping, checkout]);
     return session.directory ? JSON.stringify(['directory', directoryPath(session.directory)]) : JSON.stringify([grouping, null]);
   };
+  function labelFor(session: Session) {
+    const { directory, checkout, projectID } = session;
+    switch (grouping) {
+      case 'topic': return topicOf(session)?.label || 'Not yet indexed';
+      case 'repository': return checkout?.repositoryLabel || (directory ? directoryLabel(directory) : 'Unknown repository');
+      case 'worktree': return checkout ? directoryLabel(checkout.worktree) : directory ? directoryLabel(directory) : 'Unknown worktree';
+      default: return directory ? directoryLabel(directory) : projectNames.get(projectID) || projectID || 'Unknown directory';
+    }
+  }
+  function isWorktree(session: Session) {
+    return grouping === 'worktree' ? Boolean(session.checkout)
+      : !grouping && Boolean(session.directory) && worktrees.has(directoryPath(session.directory));
+  }
+  const groups = new Map<string, Session[]>();
+  for (const session of sessions) {
+    const key = keyFor(session);
+    const group = groups.get(key);
+    if (group) group.push(session);
+    else groups.set(key, [session]);
+  }
+  return { groups, labelFor, isWorktree };
+}
+
+function assignSlots(groups: Map<string, Session[]>, previous?: Graph) {
+  const sortedGroups = [...groups].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+  const slots = new Map<string, number>();
+  let nextSlot = 0;
+  previous?.lanes.forEach((lane, index) => {
+    const slot = lane.slot ?? index;
+    slots.set(lane.key, slot);
+    nextSlot = Math.max(nextSlot, slot + 1);
+  });
+  for (const [key] of sortedGroups) if (!slots.has(key)) slots.set(key, nextSlot++);
+  if (previous) sortedGroups.sort((a, b) => slots.get(a[0])! - slots.get(b[0])!);
+  return { sortedGroups, slots };
+}
+
+interface Placement { node: GraphNode; lane: Lane; placed: boolean }
+
+export function makeGraph(sessions: Session[], projects: Project[], previous?: Graph, grouping?: GraphGrouping): Graph {
+  if (!sessions.length) return { nodes: [], edges: [], lanes: [], start: 0, end: 0 };
   const ordered = [...sessions].sort((a, b) => a.created - b.created || a.id.localeCompare(b.id));
   const start = ordered[0].created;
   const end = ordered.reduce((latest, session) => Math.max(latest, sessionEnd(session)), start + 3_600_000);
   const timeFrame = previous?.nodes.length ? previous.timeFrame || { start: previous.start, end: previous.end } : { start, end };
-  const groups = new Map<string, Session[]>();
-  for (const session of ordered) {
-    const key = keyFor(session);
-    const group = groups.get(key) || [];
-    group.push(session);
-    groups.set(key, group);
-  }
-  const sortedGroups = [...groups].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
-  const slots = new Map(previous?.lanes.map((lane, index) => [lane.key, lane.slot ?? index]));
-  let nextSlot = Math.max(-1, ...slots.values()) + 1;
-  for (const [key] of sortedGroups) if (!slots.has(key)) slots.set(key, nextSlot++);
-  sortedGroups.sort((a, b) => slots.get(a[0])! - slots.get(b[0])!);
+  const { groups, labelFor, isWorktree } = laneGroups(ordered, projects, grouping);
+  const { sortedGroups, slots } = assignSlots(groups, previous);
   const lanes: Lane[] = [];
   const nodes: GraphNode[] = [];
-  const worktrees = new Set(projects.flatMap((project) => project.worktrees.map(directoryPath)));
+  const byID = new Map<string, Placement>();
   sortedGroups.forEach(([key, group]) => {
     const index = slots.get(key)!;
     // The initially busiest directory is the central trunk. Imports retain
@@ -84,16 +120,9 @@ export function makeGraph(sessions: Session[], projects: Project[], previous?: G
     const y = Math.cos(angle) * distance;
     const z = Math.sin(angle) * distance * 0.7;
     const color = PALETTE[index % PALETTE.length];
-    const project = projects.find((p) => p.id === group[0].projectID);
-    const directory = group[0].directory;
     const lane: Lane = {
-      key, slot: index, color,
-      label: grouping === 'topic' ? topicOf(group[0])?.label || 'Not yet indexed'
-        : grouping === 'repository' ? group[0].checkout?.repositoryLabel || (directory ? directoryLabel(directory) : 'Unknown repository')
-        : grouping === 'worktree' ? (group[0].checkout ? directoryLabel(group[0].checkout.worktree) : directory ? directoryLabel(directory) : 'Unknown worktree')
-        : directory ? directoryLabel(directory) : project?.name || group[0].projectID || 'Unknown directory',
-      kind: grouping === 'worktree' && group[0].checkout || !grouping && directory && worktrees.has(directoryPath(directory)) ? 'worktree' : 'directory',
-      y, z, nodes: [],
+      key, slot: index, color, label: labelFor(group[0]),
+      kind: isWorktree(group[0]) ? 'worktree' : 'directory', y, z, nodes: [],
     };
     for (const session of group) {
       const x = timeX(sessionEnd(session), timeFrame);
@@ -114,48 +143,51 @@ export function makeGraph(sessions: Session[], projects: Project[], previous?: G
       };
       nodes.push(node);
       lane.nodes.push(node);
+      byID.set(session.id, { node, lane, placed: !isBranch });
     }
     lanes.push(lane);
   });
-  const ids = new Set(ordered.map((s) => s.id));
+  placeBranches(ordered, byID, previous);
   const edges: Graph['edges'] = [];
   for (const session of ordered) {
-    if (session.forkID && ids.has(session.forkID)) edges.push({ from: session.forkID, to: session.id, kind: 'fork' });
-    else if (session.parentID && ids.has(session.parentID)) edges.push({ from: session.parentID, to: session.id, kind: 'child' });
+    if (session.forkID && byID.has(session.forkID)) edges.push({ from: session.forkID, to: session.id, kind: 'fork' });
+    else if (session.parentID && byID.has(session.parentID)) edges.push({ from: session.parentID, to: session.id, kind: 'child' });
   }
-  const byID = new Map(nodes.map((node) => [node.session.id, node]));
-  const placed = new Set<string>();
-  // Newly discovered ancestors can add links without moving an existing branch.
-  for (const lane of previous?.lanes || []) for (const old of lane.nodes) {
-    const node = byID.get(old.session.id);
-    if (node && keyFor(node.session) === lane.key) {
-      node.position[1] = old.position[1]; node.position[2] = old.position[2];
-      placed.add(node.session.id);
-    }
-  }
-  // Give descendants room to branch in Y/Z, while X remains exact chronological
-  // time. Directory changes keep their own lane instead of merging two streams.
-  function place(node: GraphNode) {
-    const chain: { node: GraphNode; parent?: GraphNode }[] = [], visited = new Set<string>();
-    let current: GraphNode | undefined = node;
-    while (current && !placed.has(current.session.id) && !visited.has(current.session.id)) {
-      visited.add(current.session.id);
-      const parentID: string | undefined = current.session.forkID || current.session.parentID;
-      const candidate: GraphNode | undefined = parentID ? byID.get(parentID) : undefined;
-      const parent: GraphNode | undefined = candidate && keyFor(candidate.session) === keyFor(current.session) ? candidate : undefined;
-      chain.push({ node: current, parent }); current = parent;
-    }
-    for (const { node, parent } of chain.reverse()) {
-      const id = node.session.id;
-      if (parent) {
-        const direction = hash(id + 'branch') > 0.5 ? 1 : -1;
-        node.position[1] = parent.position[1] + direction * (9 + hash(id) * 15);
-        node.position[2] = parent.position[2] + (hash(id + 'depth') - 0.5) * 18;
-      }
-      placed.add(id);
-    }
-  }
-  ordered.forEach((session) => place(byID.get(session.id)!));
   nodes.forEach((node) => { node.startPosition = trailPosition(node, node.startPosition[0]); });
   return { nodes, edges, lanes, start, end, timeFrame };
+}
+
+function placeBranches(ordered: Session[], byID: Map<string, Placement>, previous?: Graph) {
+  // Newly discovered ancestors can add links without moving an existing branch.
+  for (const lane of previous?.lanes || []) for (const old of lane.nodes) {
+    const entry = byID.get(old.session.id);
+    if (entry && entry.lane.key === lane.key) {
+      entry.node.position[1] = old.position[1];
+      entry.node.position[2] = old.position[2];
+      entry.placed = true;
+    }
+  }
+  // Walk each same-lane chain once. Mark on descent to stop cycles; unwind
+  // parent-first so children can precede their parents in recorded time.
+  const chain: GraphNode[] = [];
+  for (const session of ordered) {
+    let current = byID.get(session.id)!;
+    while (!current.placed) {
+      current.placed = true;
+      const { forkID, parentID } = current.node.session;
+      const parent = byID.get((forkID || parentID)!);
+      if (!parent || parent.lane !== current.lane) break;
+      chain.push(current.node);
+      current = parent;
+    }
+    let parent = current.node;
+    while (chain.length) {
+      const node = chain.pop()!;
+      const id = node.session.id;
+      const direction = hash(id + 'branch') > 0.5 ? 1 : -1;
+      node.position[1] = parent.position[1] + direction * (9 + hash(id) * 15);
+      node.position[2] = parent.position[2] + (hash(id + 'depth') - 0.5) * 18;
+      parent = node;
+    }
+  }
 }

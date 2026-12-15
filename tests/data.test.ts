@@ -43,6 +43,17 @@ test('equal timestamps and malformed relationship cycles keep finite positions',
   assert.equal(makeGraph([], []).nodes.length, 0);
 });
 
+test('a deep branch recorded child-first lays out parent-first and retains positions across refreshes', () => {
+  const branch = Array.from({ length: 12000 }, (_, i) =>
+    session(String(i), i + 1, { parentID: i < 11999 ? String(i + 1) : undefined }));
+  const graph = makeGraph(branch, []);
+  for (let i = 1; i < branch.length; i++) {
+    assert.ok(Math.abs(graph.nodes[i].position[1] - graph.nodes[i - 1].position[1]) >= 9);
+  }
+  const updated = makeGraph([...branch, session('new', 13000, { parentID: '0' })], [], graph);
+  assert.deepEqual(updated.nodes.slice(0, branch.length).map(n => n.position), graph.nodes.map(n => n.position));
+});
+
 test('token usage moderately increases sphere sizes without oversized outliers', () => {
   const counts = [0, 1000, 10_000, 100_000, 1_000_000, 10_000_000];
   const sessions = counts.map((tokens, index) => session(`size-${index}`, 1000 + index, { tokens }));

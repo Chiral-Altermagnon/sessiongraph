@@ -42,6 +42,7 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "test:search": "node scripts/verify-search.mjs",
+    "eval:search": "tsx scripts/eval-search.ts",
     "benchmark:rendering": "node scripts/benchmark-rendering.mjs",
     "benchmark:navigation": "node scripts/benchmark-navigation.mjs",
     "benchmark:publishing": "tsx scripts/benchmark-publishing.ts",

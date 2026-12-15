@@ -93,7 +93,10 @@ export const LIBRARY_TABLES = `${sessionTable('sessions')};
   ) WITHOUT ROWID;`;
 /** Indexes reference relational columns, so they are created after any legacy conversion. */
 export const LIBRARY_INDEXES = `CREATE INDEX IF NOT EXISTS sessions_source ON sessions(source);
-  CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_id);`;
+  CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_id);
+  CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_id) WHERE parent_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS sessions_fork ON sessions(fork_id) WHERE fork_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS linked_sessions_target ON linked_sessions(linked_session_id);`;
 
 export const SESSION_COLUMNS = ['id', 'source', 'native_id', 'title', 'project_id', 'directory', 'parent_id', 'fork_id', 'origin',
   'native_resume', 'archived', 'model', 'provider', 'agent', 'outcome', 'linked_sessions_recorded', 'created', 'updated', 'first_message_at', 'last_message_at',
@@ -238,6 +241,13 @@ export function statement(db: DatabaseSync, sql: string) {
   return prepared;
 }
 
+/** Connection-local cache invalidation: data_version tracks other writers, total_changes tracks ours. */
+export function databaseGeneration(db: DatabaseSync) {
+  const external = statement(db, 'PRAGMA data_version').get()!.data_version;
+  const local = statement(db, 'SELECT total_changes() AS n').get()!.n;
+  return `${external}:${local}`;
+}
+
 const writable = SESSION_COLUMNS.filter((column) => column !== 'revision');
 const insertSQL = (table: string, revision: boolean) => {
   const columns = revision ? [...writable, 'revision'] : writable;
@@ -289,12 +299,12 @@ export function readSession(db: DatabaseSync, id: string) {
     const values = query.get(id) as unknown as SQLOutputValue[] | undefined;
     if (!values) return undefined;
     const links = JSON.parse(String(values[SESSION_COLUMNS.length])) as string[];
-    return { values, links, session: sessionFromRow(values, links) };
+    return { values, links, revision: values[INDEX.revision], session: sessionFromRow(values, links) };
   }
   const row = query.get(id);
   if (!row) return undefined;
   const links = JSON.parse(String(row.linked)) as string[];
-  return { values: SESSION_COLUMNS.map((column) => row[column]), links, session: sessionFromRow(row, links) };
+  return { values: SESSION_COLUMNS.map((column) => row[column]), links, revision: row.revision, session: sessionFromRow(row, links) };
 }
 /** Whole-library read. Array rows (Node 24+) avoid building one 50-key object per session. */
 export function readSessions(db: DatabaseSync): Session[] {
@@ -314,8 +324,9 @@ export function readSessions(db: DatabaseSync): Session[] {
 export function readProjects(db: DatabaseSync): Project[] {
   const worktrees = new Map<string, string[]>();
   for (const row of iterate(db, 'SELECT project_id, path FROM project_worktrees ORDER BY project_id, position')) {
-    const id = String(row.project_id);
-    worktrees.set(id, [...(worktrees.get(id) || []), String(row.path)]);
+    const id = String(row.project_id), paths = worktrees.get(id);
+    if (paths) paths.push(String(row.path));
+    else worktrees.set(id, [String(row.path)]);
   }
   return db.prepare('SELECT id, name, directory FROM projects').all().map((row) => ({ id: String(row.id), name: String(row.name), directory: String(row.directory), worktrees: worktrees.get(String(row.id)) || [] }));
 }
