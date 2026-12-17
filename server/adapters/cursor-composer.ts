@@ -57,7 +57,7 @@ function scanComposers(path: string, workspace: string, snapshot: string) {
           const todos = todoInput(JSON.stringify({ todos: data.todos }))?.items;
           const diff = { additions: tokenCount(data.totalLinesAdded), deletions: tokenCount(data.totalLinesRemoved), files: null };
           if (Object.values(diff).some(value => value !== null)) session.diff = diff;
-          sessions.push({ session, todos, revision: digest([4, snapshot, table, nativeID]), locator: { path, kind: 'composer', table, snapshot, nativeID, children: JSON.stringify(children) } });
+          sessions.push({ session, todos, revision: digest([5, snapshot, table, nativeID]), locator: { path, kind: 'composer', table, snapshot, nativeID, children: JSON.stringify(children) } });
         } catch { failed++; }
       }
       if (failed) warnings.push(`Cursor Composer: Skipped ${failed} unreadable or oversized ${failed === 1 ? 'record' : 'records'}.`);
@@ -105,7 +105,11 @@ export function readComposer(candidate: Candidate) {
         if (![1, 2].includes(raw.type) || typeof raw.text !== 'string') { skipped = true; continue; }
         const content: unknown[] = [{ type: 'text', text: raw.text }];
         if (typeof raw.thinking?.text === 'string') content.push({ type: 'thinking', thinking: raw.thinking.text });
-        const message = cursorMessage({ ...raw, id: id || `bubble:${index}`, role: raw.type === 1 ? 'user' : 'assistant', timestamp: cursorTime(raw.createdAt) || cursorTime(raw.timingInfo?.clientStartTime), content }, `bubble:${index}`);
+        // Older Composer versions used a monotonic clientStartTime but
+        // recorded the request send time on the wall clock.
+        const timestamp = cursorTime(raw.createdAt) || cursorTime(raw.timestamp) ||
+          cursorTime(raw.timingInfo?.clientStartTime) || cursorTime(raw.timingInfo?.clientRpcSendTime);
+        const message = cursorMessage({ ...raw, id: id || `bubble:${index}`, role: raw.type === 1 ? 'user' : 'assistant', timestamp, content }, `bubble:${index}`);
         if (!message) { skipped = true; continue; }
         // Composer also stores tool and thinking bubbles with an empty text field.
         const activity = raw.type === 2 && (raw.toolFormerData || message.tools.length ||

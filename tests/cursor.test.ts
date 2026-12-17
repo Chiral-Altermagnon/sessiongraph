@@ -131,6 +131,38 @@ test('Cursor imports a recorded turn failure without inventing conversation mess
   } finally { store.close(); await rm(f.dir, { recursive: true }); }
 });
 
+test('Composer activity uses wall-clock dates and keeps elapsed-only bubbles untimed', async () => {
+  const f = await fixture(), store = new SessionGraphStore(':memory:');
+  try {
+    const db = new DatabaseSync(join(f.userData, 'User/workspaceStorage/one/state.vscdb'));
+    try {
+      db.exec('CREATE TABLE ItemTable(key TEXT PRIMARY KEY, value TEXT)');
+      const insert = db.prepare('INSERT INTO ItemTable VALUES (?,?)');
+      insert.run('composerData:legacy', JSON.stringify({
+        composerId: 'legacy', createdAt: at, conversation: [
+          { type: 1, text: 'Prompt', createdAt: at },
+          { type: 2, text: 'Answer', timingInfo: { clientStartTime: 9398546.2, clientRpcSendTime: at + 2000 } },
+          { type: 2, text: 'More', createdAt: at + 3000, timingInfo: { clientStartTime: at + 4000 } },
+        ],
+      }));
+      insert.run('composerData:untimed', JSON.stringify({
+        composerId: 'untimed', createdAt: at, lastUpdatedAt: at + 5000, conversation: [
+          { type: 1, text: 'Prompt' },
+          { type: 2, text: 'Answer', timingInfo: { clientStartTime: 9648264 } },
+        ],
+      }));
+    } finally { db.close(); }
+    const importer = new Importer(store, [f.adapter]); importer.start(['cursor']); await importer.settled();
+    assert.equal(importer.status.imported, 2);
+    const times = (id: string) => store.events(id, { filter: 'all' }).items.map(e => e.time);
+    assert.deepEqual(times('cursor:legacy'), [at, at + 2000, at + 3000]);
+    assert.equal(store.getSession('cursor:legacy')!.activity!.firstMessageAt, at);
+    assert.equal(store.getSession('cursor:legacy')!.activity!.lastMessageAt, at + 3000);
+    assert.deepEqual(times('cursor:untimed'), [null, null]);
+    assert.equal(store.getSession('cursor:untimed')!.activity!.lastMessageAt, null);
+  } finally { store.close(); closeSqliteSnapshots(); await rm(f.dir, { recursive: true, force: true }); }
+});
+
 test('Cursor transcript pagination preserves identical turns, deduplicates native IDs and rejects changed snapshots', async () => {
   const f = await fixture(), store = new SessionGraphStore(':memory:');
   try {

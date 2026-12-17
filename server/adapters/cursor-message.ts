@@ -4,9 +4,12 @@ import { blockEvents, eventFor, eventText, userBlockEvents } from '../events';
 import { messageMetadata, messageUsage } from '../usage';
 import { recordedAttachments } from './attachments';
 
+// Cursor timestamps are wall-clock milliseconds. Elapsed timers and Unix
+// seconds both land decades before Cursor existed when read as milliseconds.
+const earliestTime = Date.UTC(2000, 0, 1);
 export function cursorTime(value: unknown): number {
   const time = typeof value === 'number' ? value : typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(value) ? Date.parse(value) : 0;
-  return Number.isFinite(time) && time > 0 && time <= 8.64e15 ? time : 0;
+  return time >= earliestTime && time <= 8.64e15 ? time : 0;
 }
 
 function cursorEnvelope(text: string): { text: string; timestamp?: string } {
