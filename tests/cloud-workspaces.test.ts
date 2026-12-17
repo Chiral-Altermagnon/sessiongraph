@@ -60,7 +60,7 @@ test('browser login verifies callback state and exchanges a verifier only with C
     return Response.json({ workspaces: [personal, work].map(({ token, ...w }) =>
       calls === 1 ? { ...w, token } : { ...w, digest: hash(token) }) });
   });
-  for (const action of ['approve', 'approve', 'deny']) {
+  for (const action of ['connected', 'connected', 'canceled', 'failed']) {
     let output = '';
     let show!: (url: URL) => void;
     const link = new Promise<URL>(resolve => { show = resolve; });
@@ -70,7 +70,7 @@ test('browser login verifies callback state and exchanges a verifier only with C
     });
     const url = await link;
     assert.equal(url.origin, 'https://app.sessiongraph.ai');
-    assert.equal(url.pathname, '/settings/connections/cli');
+    assert.equal(url.pathname, '/login/cli');
     const params = url.searchParams;
     assert.equal(params.has('verifier'), false);
     challenge = params.get('challenge')!;
@@ -78,10 +78,13 @@ test('browser login verifies callback state and exchanges a verifier only with C
     callback.searchParams.set('code', `cli_${random()}.${random()}`);
     assert.equal((await fetchLocal(callback)).status, 400);
     callback.searchParams.set('state', params.get('state')!);
-    if (action === 'deny') callback.searchParams.set('error', 'denied');
-    const response = await fetchLocal(callback);
-    assert.equal(response.status, 200);
-    assert.equal(await result, action === 'deny' ? 1 : 0);
+    if (action === 'canceled') callback.searchParams.set('error', 'denied');
+    if (action === 'failed') t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 401 }));
+    const response = await fetchLocal(callback, { redirect: 'manual' });
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get('location'), `https://app.sessiongraph.ai/login/cli/${action}`);
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(await result, action === 'connected' ? 0 : 1);
     for (const w of [personal, work]) assert.ok(!output.includes(w.token));
     const files = (await readdir(dir)).filter(name => name.endsWith('.cloud'));
     assert.equal(files.length, 2);
