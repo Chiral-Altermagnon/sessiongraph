@@ -70,7 +70,8 @@ test('T3 refresh corrects attachment-only warnings and keeps warnings for missin
     let revision: string | null = null;
     const coverage: string[] = [];
     const sync = () => cloudSync(store, { dryRun: false, tools: false }, {
-      async check() { return { revisions: [revision] }; },
+      async projects() { return { version: 'p', mode: 'all', ids: [] }; },
+      async check() { return { projectVersion: 'p', revisions: [revision] }; },
       async start(data) {
         const manifest = data as { revision: string; session: { coverage: string } };
         revision = manifest.revision; coverage.push(manifest.session.coverage);

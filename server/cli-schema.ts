@@ -21,10 +21,21 @@ export const globalOptions: Option[] = [flag('help', 'Show help (-h).'), flag('j
 const sessionArg = { name: 'session-id', required: true };
 const serverPort: Option = { name: 'port', type: 'integer', description: 'Local API port.', default: 4783 };
 export const commands: Command[] = [
+  { name: 'cloud projects', summary: 'List local projects and repositories, or change this sync token’s project selection. Omitted projects become private and their public links expire.', options: [
+    flag('status', 'Show the saved Cloud selection alongside local IDs.'),
+    text('include', 'Replace the selection with these project IDs or directories. Repeat for multiple projects.', { repeatable: true }),
+    flag('none', 'Make all projects on this device private and stop uploads.'),
+    flag('all', 'Warning: share all sessions, including personal and future projects and unassigned sessions.'),
+    flag('confirm-all', 'Acknowledge the risk of sharing all projects. Requires --all --yes.'),
+    flag('publish', 'Send project names and hashed IDs to your Cloud picker in Sources.'),
+    flag('clear-catalog', 'Remove the list of local projects from the Cloud picker.'),
+    flag('yes', 'Save this choice for the current sync token.'),
+  ], effect: 'configure', result: '{ projects, unassigned, policy?, published? }',
+  examples: ['cloud projects', 'cloud projects --include . --include ../work --yes', 'cloud projects --publish --yes', 'cloud projects --status'] },
   { name: 'watch', summary: 'Run background refresh and configured automatic Cloud sync without the app. Requires auto-import.', options: [],
     effect: 'serve', result: 'Foreground watcher. Stop with Ctrl+C.', examples: ['watch'] },
   { name: 'cloud auto', summary: 'Show status, enable automatic refresh and uploads, or stop uploads and forget the saved token.', args: { name: 'on|off|status' }, options: [
-    flag('yes', 'Save SESSIONGRAPH_CLOUD_TOKEN on this computer and upload existing and future conversations and metadata from the selected sources.'),
+    flag('yes', 'Save SESSIONGRAPH_CLOUD_TOKEN and sync existing and future conversations from approved projects and sources.'),
     flag('semantic', 'Also sync saved prompt vectors and short excerpts.'),
   ], effect: 'configure', result: '{ autoImport, selected, cloud: { sources, semantic, syncedAt?, blocked?, error? } | null }',
   examples: ['cloud auto on --yes', 'cloud auto status', 'cloud auto off'] },
@@ -32,12 +43,13 @@ export const commands: Command[] = [
     flag('yes', 'Allow this sync token’s owner to manage source selection and auto-import.'), flag('once', 'Check in once and exit.'),
   ], effect:'configure', result:'{ selected, autoImport, access }', examples:['cloud connect --yes', 'cloud connect --yes --once'] },
   { name: 'cloud sync', summary: 'Preview or upload saved conversations to a private SessionGraph workspace. Uploads require SESSIONGRAPH_CLOUD_TOKEN.', options: [
-    flag('all', 'Select all saved sessions.'), text('directory', 'Select a working directory and its descendants.'),
+    flag('selected', 'Sync approved projects. A dry run reads the Cloud selection.'),
+    flag('all', 'Preview the entire library locally. Uploads still require approved projects.'), text('directory', 'Select a working directory and its descendants.'),
     text('session', 'Select one exact session ID.'), text('source','Filter by source ID.',{repeatable:true}),
     flag('tools','Include tool and file fragments.'), flag('dry-run','Preview the selection locally.'),
     flag('semantic','Include saved prompt embeddings and short prompt excerpts for meaning-based search.'),
     flag('yes','Send the selected text and metadata to app.sessiongraph.ai.'),
-  ], effect:'upload', result:'{ dryRun, selected, pending, partial, uploaded, unchanged, tools, semantic?, blocked? }', examples:['cloud sync --directory . --dry-run','cloud sync --session codex:SESSION_ID --yes'] },
+  ], effect:'upload', result:'{ dryRun, selected, pending, partial, uploaded, unchanged, tools, semantic?, blocked? }', examples:['cloud sync --selected --dry-run','cloud sync --selected --yes','cloud sync --session codex:SESSION_ID --yes'] },
   { name: 'serve', summary: 'Serve the library over HTTP on 127.0.0.1. Set SESSIONGRAPH_SERVER_PASSWORD to start.', options: [serverPort], effect: 'serve', result: 'Foreground REST server. --json prints the listening URL.', examples: ['serve', 'serve --port 0 --json'] },
   { name: 'mcp', summary: 'Start the session query MCP server on stdio.', options: [], effect: 'serve', result: 'MCP over stdin and stdout; exits when the client disconnects.', examples: ['mcp', 'mcp --data-dir /path/to/library'] },
   { name: 'api', summary: 'Send an authenticated GET to the local REST server.', args: { name: 'path', required: true }, options: [serverPort], effect: 'read', result: 'JSON from the running server.', examples: ['api /api/info', 'api "/v1/sessions?limit=5"'] },

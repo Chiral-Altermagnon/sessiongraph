@@ -387,6 +387,11 @@ html[data-motion='false'] *, html[data-motion='false'] *::before, html[data-moti
 .settings-cloud-status { overflow-wrap: anywhere; }
 .settings-cloud-review { margin: 12px 0; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-7); }
 .settings-cloud-review .settings-description { margin-bottom: 0; line-height: 1.6; }
+.settings-projects .settings-note { flex-wrap: wrap; }
+.settings-projects-warning { display: flex; align-items: center; gap: 8px; margin-block: 14px; font-size: 12px; color: #ffc68a; }
+.settings-projects-selection input[type=search] { width: 100%; margin-top: 12px; padding: 8px; border: 1px solid var(--line); background: transparent; color: inherit; border-radius: var(--radius-7); }
+.settings-projects-list { max-height: 220px; overflow: auto; margin-bottom: 12px; }
+.settings-projects-list .setting-row { padding: 8px 0; cursor: pointer; overflow-wrap: anywhere; }
 .settings-sources-list { margin-top: 20px; color: var(--muted); font-size: 12px; }
 .settings-import-progress { color: var(--muted); font-size: 11px; line-height: 1.6; margin-top: 16px; }
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 22px; padding: 16px 0; border-bottom: 1px solid var(--line); }

@@ -14,11 +14,14 @@ import { backgroundStatus, configureCloud } from '../server/background-cloud';
 import { BackgroundSync } from '../server/background-sync';
 import type { Transport } from '../server/cloud-sync';
 import { runCli } from '../server/cli';
+import { fingerprint } from '../server/library-query';
 import { Importer } from '../server/importer';
 import { LibraryService } from '../server/library-service';
 import { MODEL_KEY } from '../server/semantic/model';
 import { semanticVersion } from '../server/semantic/text';
 import { SessionGraphStore } from '../server/store';
+
+const all = { version: 'p'.repeat(43), mode: 'all' as const, ids: [] };
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'sessiongraph-watch-'));
@@ -29,7 +32,8 @@ async function fixture(t: TestContext) {
   const texts = new Map<string, string[]>(), pending = new Map<string, { revision: string; source: string }>();
   const policy = { selected: ['opencode', 't3-code', 'test'], access: 'conversation' as 'paused' | 'conversation' };
   const transport: Transport = {
-    async check(ids) { checks.push(ids); return { revisions: ids.map(id => saved.get(id) ?? null), indexed: ids.map(() => null), policy }; },
+    async projects() { return all; },
+    async check(ids) { checks.push(ids); return { projectVersion: all.version, revisions: ids.map(id => saved.get(id) ?? null), indexed: ids.map(() => null), policy }; },
     async start(input) {
       const { session: { id, source, content }, revision, previous } = input as any;
       assert.equal(content, 'conversation');
@@ -53,7 +57,7 @@ async function fixture(t: TestContext) {
     t.after(async () => { worker.close(); await worker.idle(); });
     return { worker, importer, async run(ms = 0) { now += ms; await worker.check(); await worker.idle(); } };
   }
-  const enable = (semantic = false) => configureCloud(store, store.selected(), semantic, 'fixture-secret', async () => ({ revisions: [null] }));
+  const enable = (semantic = false) => configureCloud(store, store.selected(), semantic, 'fixture-secret', transport.projects);
   return { root, store, transport, checks, commits, texts, saved, policy, watch, enable };
 }
 
@@ -221,13 +225,46 @@ test('the command line requires separate explicit consent for background uploads
   }
 });
 
+test('automatic sync leaves new and unassigned projects local and picks up a changed web selection', async t => {
+  const { store, root, transport, enable, watch, checks, texts } = await fixture(t);
+  store.setting('selected', ['test']);
+  transport.projects = async () => ({ version: all.version, mode: 'unconfigured', ids: [] });
+  await assert.rejects(enable(), /Choose projects/);
+  assert.equal(backgroundStatus(store).cloud, null);
+  const key = (name: string) => fingerprint(['directory', join(root, name)]);
+  const ids = [key('work')];
+  transport.projects = async () => ({ version: all.version, mode: 'selected', ids });
+  const adapter = source();
+  const names = ['work', ''];
+  adapter.discover = async () => ({
+    projects: [], warnings: [], sessions: names.map(name => ({
+      session: blankSession('test', name || 'unknown', name ? join(root, name) : ''), revision: '1', locator: {},
+    })),
+  });
+  adapter.read = async ({ session }) => ({ messages: [{
+    ...blankMessage('m', 1, 'user'), fragments: [{ text: session.nativeID!, time: 1, kind: 'You' }],
+  }] });
+  await enable();
+  const { run } = watch([adapter]);
+  await run();
+  assert.deepEqual(texts.get('test'), ['work']);
+  names.push('personal');
+  await run(61_000);
+  assert.equal(checks.length, 1);
+  assert.equal(backgroundStatus(store).cloud?.blocked, 2);
+  ids.push(key('personal'));
+  await run(301_000);
+  assert.deepEqual(texts.get('test'), ['personal']);
+  assert.deepEqual(checks.map(group => group.length), [1, 1]);
+});
+
 test('revoking while a token is being verified cancels setup without leaving a secret', async t => {
   const { root, store } = await fixture(t);
   store.setting('selected', ['test']);
   await assert.rejects(configureCloud(store, [], false, 'token'), /Choose saved/);
   await assert.rejects(configureCloud(store, ['test'], false, 'token', async () => {
     await configureCloud(store, null);
-    return { revisions: [null] };
+    return all;
   }), /settings changed/);
   assert.equal(backgroundStatus(store).cloud, null);
   assert.equal(store.autoImportEnabled(), false);

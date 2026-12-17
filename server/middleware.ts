@@ -18,7 +18,7 @@ import { LibraryService } from './library-service';
 import { SemanticService } from './semantic/service';
 import { HistoryIndexer } from './history-indexer';
 import { BackgroundSync } from './background-sync';
-import { backgroundStatus, configureCloud } from './background-cloud';
+import { backgroundStatus, configureCloud, deviceProjects } from './background-cloud';
 
 let publishingClient: PublishingClient | undefined;
 
@@ -61,6 +61,13 @@ export async function sessionGraphMiddleware(req: IncomingMessage, res: ServerRe
   if (req.method !== 'GET' && typeof req.headers['x-sessiongraph-action'] !== 'string') return json(403, { error: 'Use the SessionGraph application.' });
   try {
     const { store, importer, semantic, history, service, background } = library();
+    if (url.pathname === '/api/sessiongraph/background/projects') {
+      if (req.method !== 'POST' || req.headers['x-sessiongraph-action'] !== 'cloud') return json(403, { error: 'Use Cloud settings.' });
+      const value = await body(req);
+      const result = await deviceProjects(store, value);
+      if (value.mode) { background.cancelUploads(); void background.check(); }
+      return json(200, result);
+    }
     if (url.pathname === '/api/sessiongraph/background') {
       if (req.method === 'GET') return json(200, backgroundStatus(store));
       if (req.method !== 'POST') return json(405, { error: 'Method not allowed.' });

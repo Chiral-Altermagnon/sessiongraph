@@ -10,6 +10,160 @@ import { semanticVersion } from '../server/semantic/text';
 import { SessionGraphStore } from '../server/store';
 import { blankMessage, blankSession } from '../server/adapters/common';
 import { runCli } from '../server/cli';
+import { projectInventory, selectProjects } from '../server/cloud-projects';
+import { fingerprint } from '../server/library-query';
+import { resolve } from 'node:path';
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+
+const projectVersion = 'v'.repeat(43);
+const projects = async () => ({ version: projectVersion, mode: 'all' as const, ids: [] });
+
+test('CLI requires explicit all-project acknowledgement and publishes only the chosen labels and IDs', async t => {
+  const store = new SessionGraphStore(':memory:');
+  const previous = process.env.SESSIONGRAPH_CLOUD_TOKEN;
+  process.env.SESSIONGRAPH_CLOUD_TOKEN = 'fixture';
+  t.after(() => {
+    if (previous === undefined) delete process.env.SESSIONGRAPH_CLOUD_TOKEN;
+    else process.env.SESSIONGRAPH_CLOUD_TOKEN = previous;
+    store.close();
+  });
+  for (const name of ['work', 'personal'])
+    store.upsert({ session: blankSession('codex', name, resolve('/missing/private', name)), revision: '1', locator: {} });
+  const requests: any[] = [];
+  let errors = '';
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.match(url, /\/sync\/projects$/);
+    const body = JSON.parse(String(init.body));
+    requests.push(body);
+    return Response.json({
+      version: projectVersion,
+      mode: body.selection?.mode ?? 'unconfigured',
+      ids: body.selection?.projects?.map((p: any) => p.id) ?? [],
+    });
+  });
+  const cli = (...args: string[]) =>
+    runCli(['cloud', 'projects', ...args], {
+      openLibrary: () => ({ store, close() {} }) as LibraryService,
+      stdout() {},
+      stderr(m) {
+        errors += m;
+      },
+    });
+  assert.equal(await cli(), 0);
+  assert.equal(await cli('--all', '--yes'), 2);
+  assert.match(errors, /Warning:.*personal/);
+  assert.equal(await cli('--all', '--confirm-all', '--include', 'work', '--yes'), 2);
+  assert.equal(await cli('--include', '/missing/private', '--yes'), 2);
+  assert.equal(await cli('--publish'), 2);
+  assert.equal(requests.length, 0);
+  assert.equal(await cli('--include', resolve('/missing/private/work'), '--yes'), 0);
+  assert.deepEqual(
+    requests.at(-1).selection.projects.map((p: any) => p.label),
+    ['work'],
+  );
+  assert.doesNotMatch(JSON.stringify(requests), /personal|private|missing/);
+  assert.equal(await cli('--publish', '--yes'), 0);
+  assert.equal(requests.at(-1).catalog.length, 2);
+  assert.doesNotMatch(JSON.stringify(requests), /private|missing|directories/);
+  assert.equal(await cli('--all', '--confirm-all', '--yes'), 0);
+  assert.deepEqual(requests.at(-1).selection, { mode: 'all', confirmed: true });
+  assert.equal(await cli('--none', '--yes'), 0);
+  assert.deepEqual(requests.at(-1).selection, { mode: 'selected', projects: [] });
+});
+
+test('project selection uses exact Git and directory identities before checkpoints, tools and vectors', async t => {
+  const root = await mkdtemp(resolve(tmpdir(), 'sg-projects-'));
+  const store = new SessionGraphStore(':memory:');
+  t.after(async () => {
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  store.setting('semantic', { enabled: true });
+  const paths = ['work/demo', 'clone/demo', 'private/demo', 'work/demo/nested', 'folder', 'folder/other'];
+  for (const [index, name] of [...paths, ''].entries()) {
+    const dir = name ? resolve(root, name) : '';
+    if (dir) await mkdir(dir, { recursive: true });
+    if (index < 4) {
+      execFileSync('git', ['init', '-q', dir]);
+      execFileSync('git', ['-C', dir, 'remote', 'add', 'origin', `git@example.org:${index < 2 ? 'team' : index}/demo.git`]);
+    }
+    const session = { ...blankSession('codex', String(index), dir), title: name, projectID: 'global' };
+    const c = { session, revision: 'v1', locator: {} };
+    store.upsert(c);
+    store.replace(c, [blankMessage('m', 1, 'user')], false);
+    const saved = store.getSession(session.id)!;
+    const v = new Float32Array(768);
+    v[0] = 1;
+    store.db
+      .prepare('INSERT INTO semantic_sessions VALUES (?,?,?,?,?)')
+      .run(saved.id, semanticVersion(saved), MODEL_KEY, 1, 1);
+    store.db.prepare('INSERT INTO semantic_chunks VALUES (?,?,?,?)').run(saved.id, 0, name, Buffer.from(v.buffer));
+  }
+  const inventory = await projectInventory(store);
+  assert.equal(inventory.unassigned, 1);
+  assert.equal(inventory.projects.length, 5);
+  const ids = selectProjects(inventory, [resolve(root, 'work/demo'), resolve(root, 'folder')]).map(p => p.id);
+  assert.equal(ids.length, 2);
+  const allowed = [0, 1, 4].map(i => fingerprint(['session', `codex:${i}`])).sort();
+  const seen: string[] = [],
+    indexed: string[] = [],
+    sent: string[] = [];
+  const policy = { mode: 'selected' as const, ids, version: projectVersion };
+  const transport = {
+    async projects() {
+      return policy;
+    },
+    async check(batch: string[]) {
+      seen.push(...batch);
+      return { projectVersion, revisions: batch.map(() => null), indexed: batch.map(() => null) };
+    },
+    async start({ session }: any) {
+      sent.push(session.id);
+      return { ticket: 'fixture', uploads: [{ url: 'fixture', headers: {} }] };
+    },
+    async put() {},
+    async commit() {
+      return { saved: true };
+    },
+    async index(items: { id: string }[]) {
+      indexed.push(...items.map(i => i.id));
+      return { indexed: items.length };
+    },
+  };
+  const options = { tools: true, dryRun: false, semantic: true };
+  const dry = await cloudSync(store, { ...options, selectedOnly: true, dryRun: true }, transport);
+  assert.equal(dry.selected, 3);
+  assert.equal(dry.semantic, 3);
+  await assert.rejects(
+    cloudSync(store, options, {
+      ...transport,
+      async projects() {
+        return { ...policy, mode: 'unconfigured' };
+      },
+    }),
+    /Choose projects/,
+  );
+  assert.deepEqual(seen, []);
+  const result = await cloudSync(store, options, transport);
+  assert.equal(result.blocked, 4);
+  for (const actual of [seen, sent, indexed]) assert.deepEqual(actual.sort(), allowed);
+  assert.equal((await cloudSync(store, { ...options, session: 'codex:2' }, transport)).uploaded, 0);
+  assert.equal(seen.length, 3);
+  execFileSync('git', ['-C', resolve(root, 'clone/demo'), 'remote', 'set-url', 'origin', 'git@example.org:personal/demo.git']);
+  assert.equal((await cloudSync(store, { ...options, session: 'codex:1' }, transport)).uploaded, 0);
+  assert.equal(seen.length, 3, 'a previously approved origin cannot authorize a different repository');
+  await assert.rejects(
+    cloudSync(store, options, {
+      ...transport,
+      async check() {
+        return { projectVersion: 'changed', revisions: [] };
+      },
+    }),
+    /settings changed/,
+  );
+});
 
 test('cloud sync requires a selection and explicit intent before opening the library', async () => {
   for (const args of [[], ['--yes'], ['--all'], ['--all','--dry-run','--yes'], ['--all','--session','s','--yes']]) {
@@ -61,7 +215,8 @@ test('semantic export attaches current vectors to unchanged sessions, honors pol
   const policy = { access: 'conversation' as const, selected: ['codex'] };
   let writes = 0;
   const transport = {
-    async check() { return { revisions: [revision], indexed: [null], policy }; },
+    projects,
+    async check() { return { projectVersion, revisions: [revision], indexed: [null], policy }; },
     async start(data: any) { revision = data.revision; return { ticket: 't', uploads: [{ url: 'local', headers: {} }] }; },
     async put() {}, async commit() { return { saved: true }; },
     async index(items: { revision: string; chunks: { vector: string; excerpt: string }[] }[]) {
@@ -99,7 +254,8 @@ test('private export masks credentials, skips excluded content and resumes by sa
   const requests: string[] = [], chunks: string[] = [];
   let revision: string | null = null, manifest: any;
   const transport = {
-    async check(ids: string[]) { requests.push('check'); assert.equal(ids.length, 1); return { revisions:[revision] }; },
+    projects,
+    async check(ids: string[]) { requests.push('check'); assert.equal(ids.length, 1); return { projectVersion, revisions:[revision] }; },
     async start(data: unknown) {
       requests.push('start'); manifest = data;
       return { ticket:'test', uploads:[{ url:'fixture', headers:{} }] };
@@ -133,7 +289,8 @@ test('sync preserves exact provider identities and rejects a link change during 
   const saved = new Map<string, string>();
   const manifests = new Map<string, { id: string; linkedSessionIDs?: string[] }>();
   const transport = {
-    async check(ids: string[]) { return { revisions: ids.map(id => saved.get(id) ?? null) }; },
+    projects,
+    async check(ids: string[]) { return { projectVersion, revisions: ids.map(id => saved.get(id) ?? null) }; },
     async start({ session, revision }: { session: { id: string; source: string }; revision: string }) {
       manifests.set(session.source, session);
       saved.set(session.id, revision);
@@ -154,7 +311,7 @@ test('sync preserves exact provider identities and rejects a link change during 
     ...transport,
     async check() {
       store.replace(unlink, [message], false);
-      return { revisions: [null] };
+      return { projectVersion, revisions: [null] };
     },
   }), /changed during export/);
   assert.equal((await cloudSync(store, options, transport)).uploaded, 1);
@@ -179,7 +336,8 @@ test('sync includes imported legacy history, skips pending discoveries and resum
   const texts = new Map<string, string>();
   let interrupted = false;
   const transport = {
-    async check(ids: string[]) { return { revisions: ids.map(id => saved.get(id) ?? null) }; },
+    projects,
+    async check(ids: string[]) { return { projectVersion, revisions: ids.map(id => saved.get(id) ?? null) }; },
     async start(data: any) {
       const { session: { id, title }, revision } = data;
       assert.equal(data.previous, saved.get(id) ?? null);

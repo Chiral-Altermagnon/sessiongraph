@@ -4,6 +4,7 @@ import { gzipSync } from 'node:zlib';
 import type { Session } from '@sessiongraph/core/types';
 import type { ImportedMessage } from './adapters/types';
 import { annotateGitCheckouts } from './git-checkouts';
+import { allWarning, chooseProjects, projectKey, validateProjects, type ProjectChange, type ProjectPolicy, type ProjectRequest } from './cloud-projects';
 import { filterSessions, fingerprint, invalid, LibraryError } from './library-query';
 import type { SessionGraphStore } from './store';
 import { MODEL_KEY } from './semantic/model';
@@ -14,6 +15,7 @@ import type { LibraryService } from './library-service';
 interface Selection {
   directory?: string; session?: string; sources?: string[]; dryRun: boolean; tools: boolean; semantic?: boolean;
   signal?: AbortSignal; progress?: (message: string) => void;
+  selectedOnly?: boolean; warning?: (message: string) => void;
   background?: {
     current(): boolean;
     pending(session: Session, revision: string): boolean;
@@ -36,12 +38,14 @@ const checkpoint = (s: Session) => s.historyRevision || (s.coverage?.importedAt
   ? fingerprint(['legacy', s.revision, s.coverage.importedAt]) : undefined);
 
 function describe(s: Session, tools: boolean, automatedProviders: Set<string>) {
+  const project = projectKey(s);
   const session = {
     id: reference(s.id), source: s.source, title: redact(s.title).slice(0, 1024), created: Math.trunc(s.created),
     lastMessageAt: s.activity?.lastMessageAt == null ? null : Math.trunc(s.activity.lastMessageAt),
     parentID: s.parentID && reference(s.parentID), forkID: s.forkID && reference(s.forkID), origin: s.origin,
     automatedProvider: automatedProviders.has(s.id) || undefined,
-    linkedSessionIDs: s.linkedSessionIDs?.map(reference), project: s.checkout?.repository ?? fingerprint(['project', s.projectID]),
+    linkedSessionIDs: s.linkedSessionIDs?.map(reference), project: project ?? fingerprint(['project', s.projectID]),
+    unassigned: project ? undefined : true,
     repository: s.checkout?.repositoryLabel, model: s.model, tokens: s.tokens, cost: s.cost,
     coverage: s.coverage?.history === 'complete' ? 'complete' : 'partial', content: tools ? 'tools' : 'conversation',
   };
@@ -73,8 +77,9 @@ function pack(store: SessionGraphStore, selected: Session, tools: boolean) {
   store.db.exec('BEGIN');
   try {
     const current = store.getSession(selected.id);
-    // Binding-only changes keep the same history revision.
+    // Bindings and project metadata can change without a history revision.
     if (!current || checkpoint(current) !== checkpoint(selected) ||
+      current.directory !== selected.directory || current.projectID !== selected.projectID ||
       JSON.stringify(current.linkedSessionIDs) !== JSON.stringify(selected.linkedSessionIDs))
       throw cloudError('History changed during export. Run cloud sync again.');
     for (const row of store.db.prepare('SELECT data FROM messages WHERE session_id=? ORDER BY ordinal').iterate(selected.id)) {
@@ -105,9 +110,10 @@ function pack(store: SessionGraphStore, selected: Session, tools: boolean) {
 
 interface Grant { url: string; headers: Record<string, string> }
 interface Policy { selected: string[]; access: 'conversation' | 'tools' | 'paused' }
-interface Checkpoint { revisions: (string | null)[]; indexed?: (string | null)[]; policy?: Policy }
+interface Checkpoint { revisions: (string | null)[]; indexed?: (string | null)[]; policy?: Policy; projectVersion?: string }
 interface SemanticItem { id: string; revision: string; chunks: { vector: string; excerpt: string }[] }
 export interface Transport {
+  projects: ProjectRequest;
   check(ids: string[], semantic?: boolean): Promise<Checkpoint>;
   start(data: unknown): Promise<{ ticket: string; uploads: Grant[] }>;
   commit(ticket: string): Promise<{ saved: boolean }>;
@@ -141,11 +147,12 @@ export function cloudClient(token: string, signal?: AbortSignal) {
       // Checkpoints and commits for the same ticket are idempotent. A new
       // start, on the other hand, reserves more space in the workspace.
       if (route === 'start' || response.status < 500 || attempt >= 3)
-        throw cloudError(`Cloud ${route} failed (${response.status}). ${response.status === 401 ? 'Check SESSIONGRAPH_CLOUD_TOKEN.' : response.status === 403 ? 'Check token and client permissions.' : 'Retry to resume.'}`);
+        throw cloudError(`Cloud ${route} failed (${response.status}). ${response.status === 401 ? 'Check SESSIONGRAPH_CLOUD_TOKEN.' : response.status === 403 ? 'Check token and client permissions.' : response.status === 409 ? 'Refresh your selection and retry.' : 'Retry to resume.'}`);
       await delay((200 + Math.random() * 200) * 2 ** attempt, undefined, { signal });
     }
   }
   return {
+    projects: async (change?: ProjectChange) => validateProjects(await post<ProjectPolicy>('projects', change ?? {})),
     check: (ids: string[], semantic?: boolean) => post<Checkpoint>('check', { ids, semantic }),
     index: (items: SemanticItem[]) => post<{ indexed: number }>('index', { items, model: MODEL_KEY }),
     report: (data: unknown) => post<{ settings: Policy & { autoImport: boolean } }>('client', data),
@@ -178,32 +185,52 @@ export async function cloudSync(store: SessionGraphStore, options: Selection, tr
     (!options.sources?.length || options.sources.includes(s.source ?? 'opencode')) &&
     (!options.session || s.id === options.session));
   if (options.session && !selected.length) invalid('Session not found in the selection.');
-  const ready = selected.filter(s => checkpoint(s) && s.coverage?.history !== 'pending' &&
-    (!background || !s.coverage?.note?.startsWith('Latest import failed:')));
+  const ready = (s: Session) => !!checkpoint(s) && s.coverage?.history !== 'pending' &&
+    (!background || !s.coverage?.note?.startsWith('Latest import failed:'));
   if (options.semantic && !store.setting<{ enabled: boolean }>('semantic')?.enabled)
     invalid('Enable semantic search in SessionGraph settings before sharing its index.');
   const result: { dryRun: boolean; tools: boolean; selected: number; pending: number; partial: number;
     uploaded: number; unchanged: number; blocked?: number; semantic?: number } = {
-    dryRun, tools, selected: selected.length, pending: selected.length - ready.length,
+    dryRun, tools, selected: 0, pending: 0,
     ...(options.semantic ? { semantic: 0 } : {}),
-    partial: ready.filter(s => s.coverage?.history !== 'complete').length, uploaded: 0, unchanged: 0 };
-  if (dryRun || !ready.length) {
-    if (options.semantic) result.semantic = ready.filter(s => semanticChunks(store, s).length).length;
-    return result;
+    partial: 0, uploaded: 0, unchanged: 0 };
+  function summarize(items: Session[]) {
+    const available = items.filter(ready);
+    result.selected = items.length;
+    result.pending = items.length - available.length;
+    result.partial = available.filter(s => s.coverage?.history !== 'complete').length;
+    if (dryRun && options.semantic) result.semantic = available.filter(s => semanticChunks(store, s).length).length;
+    return available;
   }
+  if (dryRun && !options.selectedOnly) { summarize(selected); return result; }
   const token = process.env.SESSIONGRAPH_CLOUD_TOKEN;
   if (!transport && !token) return invalid('Set SESSIONGRAPH_CLOUD_TOKEN to a workspace sync token.');
   const remote = transport ?? cloudClient(token!, options.signal);
   // A local checkpoint skips Git discovery and network checks for previously
   // acknowledged snapshots. The server still decides whether a write is needed.
   const pendingSessions = background
-    ? ready.filter(s => background.pending(s, describe(s, tools, automatedProviders).revision)) : ready;
-  const sessions = await annotateGitCheckouts(pendingSessions);
+    ? selected.filter(s => ready(s) && background.pending(s, describe(s, tools, automatedProviders).revision)) : selected;
+  if (!pendingSessions.length) return result;
   try {
+    const projects = await remote.projects();
+    if (projects.mode === 'unconfigured') throw cloudError(chooseProjects);
+    if (projects.mode === 'all') options.warning?.(allWarning);
+    const approved = new Set(projects.ids);
+    const allowedProject = (s: Session) => projects.mode === 'all' || approved.has(projectKey(s) ?? '');
+    // Cached Git metadata may predate an origin change or a new nested repo.
+    // Background passes can skip cached exclusions, but must recheck every
+    // directory that would be allowed before sending even a checkpoint ID.
+    const candidates = background && projects.mode === 'selected'
+      ? await annotateGitCheckouts((await annotateGitCheckouts(pendingSessions)).filter(allowedProject), { fresh: true })
+      : await annotateGitCheckouts(pendingSessions, { fresh: projects.mode === 'selected' });
+    const sessions = summarize(candidates.filter(allowedProject));
+    if (result.selected < pendingSessions.length) result.blocked = pendingSessions.length - result.selected;
+    if (dryRun) return result;
     for (let offset = 0; offset < sessions.length; offset += 100) {
       guard();
       const batch = sessions.slice(offset, offset + 100);
-      const { revisions, indexed, policy } = await remote.check(batch.map(s => reference(s.id)), options.semantic);
+      const { revisions, indexed, policy, projectVersion } = await remote.check(batch.map(s => reference(s.id)), options.semantic);
+      if (projectVersion !== projects.version) throw cloudError('Project settings changed. Run sync again.');
       if (revisions.length !== batch.length) throw cloudError('Invalid cloud checkpoint.');
       if (options.semantic && (!indexed || indexed.length !== batch.length || !remote.index)) throw cloudError('Cloud indexing is unavailable.');
       const allowed = (s: Session) => !policy || (policy.access !== 'paused' && (!tools || policy.access === 'tools') && policy.selected.includes(s.source ?? 'opencode'));

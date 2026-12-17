@@ -48,7 +48,7 @@ async function inspect(directory: string): Promise<Checkout | undefined> {
 }
 
 /** Resolve only saved working directories. Git reads local metadata; it never contacts remotes. */
-export async function annotateGitCheckouts(sessions: Session[]) {
+export async function annotateGitCheckouts(sessions: Session[], { fresh = false } = {}) {
   const directories = [...new Set(sessions.map(session => session.directory))].filter(path => isAbsolute(path) && !/^[\\/]{2}/.test(path));
   const results = new Map<string, Checkout>();
   let index = 0;
@@ -56,7 +56,7 @@ export async function annotateGitCheckouts(sessions: Session[]) {
     while (index < directories.length) {
       const directory = directories[index++];
       let entry = cache.get(directory);
-      if (!entry || entry.expires <= Date.now()) {
+      if (fresh || !entry || entry.expires <= Date.now()) {
         cache.delete(directory);
         if (cache.size >= 4096) cache.delete(cache.keys().next().value!);
         entry = { expires: Date.now() + 120_000, value: inspect(directory) };

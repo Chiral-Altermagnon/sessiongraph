@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { cloudClient, cloudSync, type Transport } from './cloud-sync';
+import { allWarning, changeProjects, chooseProjects, projectInventory } from './cloud-projects';
 import { fingerprint, invalid, LibraryError } from './library-query';
 import { MODEL_KEY } from './semantic/model';
 import { semanticVersion } from './semantic/text';
@@ -23,10 +24,33 @@ export function backgroundStatus(store: SessionGraphStore) {
   };
 }
 
+export async function deviceProjects(store: SessionGraphStore, input: unknown) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) invalid('Invalid project settings.');
+  const config = configuration(store);
+  const token = config ? readFileSync(credential(store, config.id), 'utf8') : process.env.SESSIONGRAPH_CLOUD_TOKEN?.trim();
+  if (!token) invalid('Set SESSIONGRAPH_CLOUD_TOKEN to a dedicated sync token.');
+  const request = cloudClient(token, AbortSignal.timeout(15_000)).projects;
+  const [inventory, policy] = await Promise.all([projectInventory(store), request()]);
+  if (!Object.keys(input).length) return { ...inventory, policy };
+  if (!('version' in input) || input.version !== policy.version) invalid('Project settings changed. Reopen the picker.');
+  const version = policy.version;
+  if ('mode' in input && input.mode === 'all' && 'confirmed' in input && input.confirmed === true)
+    return changeProjects(request, { version, selection: { mode: 'all', confirmed: true } });
+  if (!('mode' in input) || input.mode !== 'selected' || !('ids' in input) || !Array.isArray(input.ids) ||
+      input.ids.length > 1000 || new Set(input.ids).size !== input.ids.length ||
+      input.ids.some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))) invalid('Choose valid projects.');
+  const local = new Map(inventory.projects.map(p => [p.id, p.label]));
+  const projects = input.ids.map(id => {
+    if (!local.has(id) && !policy.ids.includes(id)) invalid('Project list changed. Reopen the picker.');
+    return { id, label: local.get(id) };
+  });
+  return changeProjects(request, { version, selection: { mode: 'selected', projects } });
+}
+
 /** Only this explicit local action can bind a workspace. Remote settings can
  * narrow the effective source set, but cannot add a new source to this grant. */
 export async function configureCloud(store: SessionGraphStore, sources: string[] | null, semantic = false,
-  token = process.env.SESSIONGRAPH_CLOUD_TOKEN?.trim(), verify?: Transport['check']) {
+  token = process.env.SESSIONGRAPH_CLOUD_TOKEN?.trim(), verify?: Transport['projects'], warn?: (warning: string) => void) {
   const previous = configuration(store);
   const generation = store.setting('cloudGeneration');
   const next = sources && { id: randomUUID(), sources, semantic };
@@ -36,7 +60,9 @@ export async function configureCloud(store: SessionGraphStore, sources: string[]
     if (semantic && !store.setting<{ enabled: boolean }>('semantic')?.enabled) invalid('Enable local semantic search first.');
     // Verify sync permission without sending any session IDs or text.
     try {
-      await (verify ?? cloudClient(token, AbortSignal.timeout(15_000)).check)([fingerprint(['verify', next.id])]);
+      const projects = await (verify ?? cloudClient(token, AbortSignal.timeout(15_000)).projects)();
+      if (projects.mode === 'unconfigured' || projects.mode === 'selected' && !projects.ids.length) invalid(chooseProjects);
+      if (projects.mode === 'all') warn?.(allWarning);
     } catch (error) {
       if (error instanceof LibraryError) throw error;
       throw new LibraryError('CLOUD_SYNC', 'Could not verify the Cloud sync token. Check your connection and try again.');
@@ -105,7 +131,9 @@ export class BackgroundCloud {
     this.task = this.sync(selection, controller.signal, current).then(result => {
       if (!current()) return;
       this.failures = this.retry = 0;
-      this.next = this.now() + 60_000;
+      // A device with private projects will always have unacknowledged
+      // histories. Check for policy changes less often while otherwise idle.
+      this.next = this.now() + (result.blocked && !result.selected ? 300_000 : 60_000);
       if (result.uploaded || result.unchanged || result.blocked || previous.error || previous.uploading) {
         this.store.setting<Progress>('cloudProgress', {
           syncedAt: result.uploaded || result.unchanged ? this.now() : previous.syncedAt, blocked: result.blocked,

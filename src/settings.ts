@@ -30,9 +30,20 @@ export function createSettings(callbacks: { publishing: () => void; change: (pat
       </section>
       <section id="settings-sources" role="tabpanel" aria-labelledby="settings-tab-sources" hidden><h3>Sources</h3><p class="settings-description">Choose the local apps to import. Expand History location under any harness to override its automatic discovery. Importing is read-only.</p>
         ${toggle('autoImport', 'Auto-import sessions', 'Refresh in the background while SessionGraph is running. Check T3 Code and OpenCode for changes every few seconds and all selected sources every minute.')}
+        <div class="setting-row settings-projects-row" hidden><span><strong>Cloud projects</strong><small class="settings-projects-status" role="status">Choose projects and repositories for this device.</small></span><button class="secondary-button settings-projects-open">Choose projects</button></div>
+        <div class="settings-cloud-review settings-projects" hidden>
+          <label class="setting-row"><span><strong>Share all sessions</strong><small>Includes future projects and sessions without a known project.</small></span><input type="checkbox" role="switch" class="settings-projects-all"/></label>
+          <label class="settings-projects-warning" hidden><input type="checkbox"/>Warning: Automatic sync can upload personal projects as soon as you save. I want to include all sessions.</label>
+          <div class="settings-projects-selection">
+            <input type="search" placeholder="Find a project or repository…" aria-label="Filter Cloud projects"/>
+            <div class="settings-projects-list"></div>
+            <p class="settings-description">Saving sends selected names and IDs to your workspace. Unchecked projects stay local. Their previous uploads become private and public links are revoked. Reselecting restores access under your sharing settings.</p>
+          </div>
+          <div class="settings-note"><button class="primary-button settings-projects-save">Save projects</button><button class="text-button settings-projects-cancel">Cancel</button></div>
+        </div>
         <div class="setting-row"><span><strong>Automatic Cloud sync</strong><small class="settings-cloud-status" role="status">Checking…</small></span><button class="secondary-button settings-cloud-action" hidden>Set up</button></div>
-        <div class="settings-cloud-review" hidden>
-          <p class="settings-description">Enable auto-import and sync existing and future prompts, replies and session metadata from <strong></strong> to your token’s workspace. Conversations can contain code and secrets. This saves the sync token on this device.</p>
+        <div class="settings-cloud-review settings-auto-review" hidden>
+          <p class="settings-description">Enable auto-import and sync existing and future prompts, replies and session metadata from <strong></strong> for approved projects. Check Cloud projects first: Share all sessions includes personal projects. Conversations can contain code and secrets. This saves the sync token on this device.</p>
           <label class="setting-row"><span><strong>Include semantic search data</strong><small>Share saved prompt vectors and short excerpts.</small></span><input type="checkbox" role="switch" aria-label="Include semantic search data"/></label>
           <div class="settings-note"><button class="primary-button settings-cloud-confirm">Enable Cloud sync</button><button class="text-button settings-cloud-cancel">Cancel</button></div>
         </div>

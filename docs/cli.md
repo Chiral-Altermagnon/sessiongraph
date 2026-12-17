@@ -46,15 +46,44 @@ Running `sessiongraph` alone opens the desktop app; `--browser` opens the local 
 
 ## Private workspace sync
 
-Preview a selection with `ssg cloud sync --directory . --dry-run`. Choose one
-of `--directory`, `--session` or `--all`; add `--source` to select only histories
+Create a dedicated **Sync** token for this device at [SessionGraph Cloud](https://app.sessiongraph.ai)
+and set `SESSIONGRAPH_CLOUD_TOKEN`. Choose projects before the first upload:
+
+```sh
+ssg cloud projects
+ssg cloud projects --include . --include ../another-work-repo --yes
+ssg cloud projects --status
+ssg cloud sync --selected --dry-run
+ssg cloud sync --selected --yes
+```
+
+`cloud projects` lists local IDs, directories and session counts. Use an ID or
+directory with `--include`. The list **replaces** this token's selection. Git
+worktrees and clones with the same origin share a repository ID. Outside Git,
+each exact directory is a separate project. `--none --yes` selects none.
+Omitted projects become private, including earlier uploads, and lose their
+public links. Selecting them again restores team access under your sharing
+settings. Existing uploads keep their current audience until your first choice.
+
+You can also choose projects in **Settings → Sources → Cloud projects** or
+[Cloud → Sources → Projects](https://app.sessiongraph.ai/sources). Cloud shows
+saved projects. To add local names and hashed IDs to your private picker, run
+`ssg cloud projects --publish --yes`. Remove that list with `--clear-catalog --yes`.
+
+**Warning:** `ssg cloud projects --all --confirm-all --yes` allows existing
+and future personal projects and sessions without a known project. Automatic
+sync can upload them immediately. Source and content restrictions still apply.
+
+`cloud sync --selected --dry-run` reads the project selection. To preview a
+local filter offline, choose one of `--directory`, `--session` or `--all`
+with `--dry-run`. All uploads enforce the saved project selection, including
+`cloud sync --all --yes`. Add `--source` to select only histories
 recorded by that source. A preview counts saved histories, including partial
 sessions and skipped pending histories. When both a T3 thread and its linked
 provider history are selected, they sync separately. Cloud shows one conversation
 when exactly one thread claims that provider history and has a saved user prompt.
 
-Create a **Sync** token at [SessionGraph Cloud](https://app.sessiongraph.ai)
-and supply it through `SESSIONGRAPH_CLOUD_TOKEN`. Repeat the selection with
+Repeat the selection with
 `--yes` to send conversation text and session metadata to that workspace.
 `--tools` also sends file and tool fragments. Review the [shared fields](../PRIVACY.md#private-workspace-sync).
 The next run skips unchanged sessions and resumes at session boundaries. Local
@@ -87,7 +116,7 @@ T3 Code and OpenCode database and WAL changes every few seconds, and revisits
 all selected sources about once a minute. The app and CLI coordinate through the
 same library. Use `--data-dir` consistently if you keep more than one library.
 
-For automatic uploads, set `SESSIONGRAPH_CLOUD_TOKEN` to a **Sync** token.
+For automatic uploads, set `SESSIONGRAPH_CLOUD_TOKEN` and choose projects as above.
 Review `ssg sources` first: setup adds to any previously selected sources.
 
 ```sh
@@ -99,7 +128,7 @@ This also enables auto-import and saves the token for later launches, including
 desktop launches outside your shell. If the app already has the token in its
 environment, use **Settings → Sources → Automatic Cloud sync → Set up** instead.
 Keep the app or `ssg watch` running. Existing and future conversations and
-metadata from the approved sources sync in the background. Add `--semantic` at
+metadata from approved projects and sources sync in the background. Add `--semantic` at
 setup to include saved prompt vectors and excerpts as local indexing finishes.
 Tool and file fragments require a manual `--tools` upload.
 

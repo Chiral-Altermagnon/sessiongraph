@@ -4,6 +4,8 @@
 
 ## Private workspace sync
 
+Choose projects for each device before uploading. A project selection sends approved names and hashed IDs. `ssg cloud projects --publish --yes` optionally sends local names and hashed IDs for your private Cloud picker. The picker keeps directory paths on your computer. **Share all sessions** includes personal projects, future projects and sessions without a project. Deselecting a project makes saved uploads private and revokes their public links. Reselecting restores team access according to your sharing settings.
+
 Local auto-import and automatic Cloud uploads are separate opt-ins. **Automatic Cloud sync** in Sources or `ssg cloud auto on --yes` enables both for this library. The app or `ssg watch` sends existing and future prompts, replies and session metadata from approved, selected sources. Semantic data requires an additional choice. Workspace sharing settings control access. Replacing a session revision revokes its public conversation link.
 
 The backend saves the Sync token in an unencrypted `<library>.<id>.cloud` file next to the database (owner-only permissions on Unix). `ssg cloud auto off` or **Turn off** removes that file and stops future automatic uploads. Revoke the token in Cloud to invalidate other copies. See [automatic sync](docs/cli.md#automatic-sync).
