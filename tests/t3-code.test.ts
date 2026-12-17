@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { gunzipSync } from 'node:zlib';
 import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { t3CodeAdapter } from '../server/adapters/t3-code';
+import { cloudSync } from '../server/cloud-sync';
 import { closeSqliteSnapshots } from '../server/adapters/sqlite-snapshot';
 import { Importer } from '../server/importer';
 import { LibraryService } from '../server/library-service';
@@ -45,6 +47,60 @@ test('T3 run identity, subagent provenance, plans and attachment metadata reach 
     assert.equal(store.db.prepare("SELECT child_session_id FROM tool_calls WHERE name='subagent'").get()?.child_session_id, 't3-code:child-thread');
     assert.equal(store.db.prepare('SELECT content FROM todos').get()?.content, 'Ship');
     assert.equal(store.db.prepare('SELECT bytes FROM attachments').get()?.bytes, 123);
+    assert.equal(store.getSession('t3-code:parent')?.coverage?.history, 'complete');
+  } finally { store.close(); }
+}));
+
+test('T3 refresh corrects attachment-only warnings and keeps warnings for missing message text', async () => fixture(async (_path, db) => {
+  db.exec(`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, default_provider TEXT, created_at TEXT, updated_at TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT);`);
+  db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,NULL,NULL,?)').run('app', 'p', 'Task', 'codex', at, at, '{}');
+  const insert = db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?,?)');
+  const attachments = [{ type: 'image', name: 'test.png', mimeType: 'image/png', sizeBytes: 42 }];
+  insert.run('u', 'app', 1, 'user_message', 'completed', at, JSON.stringify({ startedAt: at, text: 'Explain this', attachments }));
+  insert.run('a', 'app', 2, 'assistant_message', 'completed', at, JSON.stringify({ startedAt: at, text: 'Answer' }));
+  const store = new SessionGraphStore(':memory:');
+  try {
+    const [candidate] = (await t3CodeAdapter.discover()).sessions;
+    const id = candidate.session.id, importer = new Importer(store, [t3CodeAdapter]);
+    const old = { ...candidate, revision: digest([5, at, undefined, [2, ''], undefined]) };
+    const { messages } = await t3CodeAdapter.read(candidate);
+    messages[0].partial = true;
+    store.upsert(old); store.replace(old, messages, true);
+    let revision: string | null = null;
+    const coverage: string[] = [];
+    const sync = () => cloudSync(store, { dryRun: false, tools: false }, {
+      async check() { return { revisions: [revision] }; },
+      async start(data) {
+        const manifest = data as { revision: string; session: { coverage: string } };
+        revision = manifest.revision; coverage.push(manifest.session.coverage);
+        return { ticket: 'fixture', uploads: [{ url: 'fixture', headers: {} }] };
+      },
+      async put(_grant, bytes) {
+        const { entries } = JSON.parse(gunzipSync(bytes).toString());
+        assert.deepEqual(entries.map((entry: { text: string }) => entry.text), ['Explain this', 'Answer']);
+      },
+      async commit() { return { saved: true }; },
+    });
+    await sync();
+    const refresh = async () => {
+      importer.sync(['t3-code']); await importer.settled();
+      assert.deepEqual(importer.status.errors, []);
+      return store.getSession(id)!;
+    };
+    const corrected = await refresh();
+    assert.equal(corrected.coverage?.history, 'complete');
+    await sync();
+    assert.deepEqual(coverage, ['partial', 'complete']);
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM attachments').get()?.n, 1);
+    await refresh(); assert.equal(importer.status.unchanged, 1);
+    assert.equal((await sync()).unchanged, 1);
+    insert.run('image-only', 'app', 3, 'user_message', 'completed', at, JSON.stringify({ text: '', attachments }));
+    assert.equal((await refresh()).coverage?.history, 'partial');
+    db.exec("DELETE FROM orchestration_v2_projection_turn_items WHERE ordinal=3");
+    insert.run('broken', 'app', 3, 'assistant_message', 'completed', at, '{');
+    db.prepare('UPDATE orchestration_v2_projection_threads SET updated_at=?').run('2026-11-03T12:01:00Z');
+    assert.equal((await refresh()).coverage?.history, 'partial');
   } finally { store.close(); }
 }));
 

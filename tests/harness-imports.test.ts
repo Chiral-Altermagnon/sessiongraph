@@ -189,12 +189,33 @@ test('Hermes preserves plain JSON-looking text and decodes only native marked st
     const importer = new Importer(store, [adapter]); importer.start([adapter.id]); await importer.settled();
     assert.equal(importer.status.failed, 0); assert.equal(importer.status.imported, values.length);
     for (let i = 0; i < 5; i++) assert.equal(store.content(`hermes:s${i}`).fragments[0].text, values[i]);
+    assert.equal(store.getSession('hermes:s0')?.coverage?.history, 'complete');
     assert.equal(store.content('hermes:s5').fragments[0].text, 'Multimodal prompt');
     assert.equal(store.getSession('hermes:s5')?.coverage?.history, 'partial');
     assert.equal(store.content('hermes:s6').fragments[0].text, '\0json:literal marker');
     assert.equal(store.content('hermes:s7').fragments[0].text, '\0json:malformed');
+    assert.equal(store.getSession('hermes:s7')?.coverage?.history, 'partial');
     importer.start(); await importer.settled(); assert.equal(importer.status.unchanged, values.length);
   } finally { store.close(); closeSqliteSnapshots(); db.close(); }
+}));
+
+test('Hermes checks saved row counts and keeps summary and missing-text warnings', async () => fixture('hermes', async (root, adapter) => {
+  const db = new DatabaseSync(join(root, 'state.db'));
+  try {
+    db.exec(`CREATE TABLE sessions(id TEXT, started_at REAL, message_count INTEGER);
+      CREATE TABLE messages(id INTEGER, session_id TEXT, role TEXT, content TEXT, tool_calls TEXT, _compressed_summary INTEGER);
+      INSERT INTO sessions VALUES ('work',${at / 1000},3);
+      INSERT INTO messages VALUES (1,'work','user','Go',NULL,0),
+        (2,'work','assistant',NULL,'[{"function":{"name":"read"}}]',0)`);
+    const check = async () => adapter.read((await adapter.discover()).sessions[0]);
+    assert.equal((await check()).partial, true);
+    db.exec("INSERT INTO messages VALUES (3,'work','assistant','Done',NULL,0)");
+    assert.equal((await check()).partial, false);
+    db.exec('UPDATE messages SET content=NULL WHERE id=3');
+    assert.equal((await check()).partial, true);
+    db.exec("UPDATE messages SET content='Summary',_compressed_summary=1 WHERE id=3");
+    assert.equal((await check()).partial, true);
+  } finally { db.close(); }
 }));
 
 test('oversized SQLite content preserves saved history rather than becoming an empty message', async () => fixture('hermes', async (root, adapter) => {
@@ -233,19 +254,30 @@ test('legacy Cursor inline, mapped and separate bubbles retain original dates an
   db.exec('CREATE TABLE cursorDiskKV(key TEXT PRIMARY KEY, value TEXT)');
   const putKV = (key: string, value: unknown) => db.prepare('INSERT INTO cursorDiskKV VALUES (?,?)').run(key, JSON.stringify(value));
   putKV('composerData:inline', { composerId: 'inline', createdAt: at, conversation: [{ bubbleId: 'u', type: 1, text: 'Old prompt' }, { bubbleId: 'a', type: 2, text: 'Old answer', timingInfo: { clientStartTime: at + 1000 } }] });
-  putKV('composerData:map', { composerId: 'map', createdAt: at, fullConversationHeadersOnly: [{ bubbleId: 'm', type: 1 }], conversationMap: { m: { text: 'Mapped prompt' } } });
+  putKV('composerData:map', { composerId: 'map', createdAt: at,
+    fullConversationHeadersOnly: [{ bubbleId: 'm', type: 1 }, { bubbleId: 'r', type: 2 }, { bubbleId: 't', type: 2 }],
+    conversationMap: { m: { text: 'Mapped prompt' }, r: { text: '', thinking: { text: 'Recorded reasoning' } }, t: { text: '', toolFormerData: { name: 'read' } } } });
   putKV('composerData:separate', { composerId: 'separate', createdAt: at, fullConversationHeadersOnly: [{ bubbleId: 'u', type: 1 }, { bubbleId: 'missing', type: 2 }] });
   putKV('bubbleId:separate:u', { type: 1, text: 'Stored prompt', createdAt: at });
+  putKV('composerData:empty', { composerId: 'empty', createdAt: at, conversation: [{ bubbleId: 'u', type: 1, text: '' }] });
   putKV('composerData:draft', { composerId: 'draft', createdAt: at, conversation: [] }); db.close();
-  const before = await readFile(path), found = discoverComposers(path); assert.equal(found.sessions.length, 3);
+  const before = await readFile(path), found = discoverComposers(path); assert.equal(found.sessions.length, 4);
   const inline = readComposer(found.sessions.find(c => c.session.nativeID === 'inline')!);
+  assert.equal(inline.partial, false);
   assert.deepEqual(inline.messages.map(m => m.id), ['u', 'a']); assert.deepEqual(inline.messages.map(m => m.time), [0, at + 1000]);
-  assert.equal(readComposer(found.sessions.find(c => c.session.nativeID === 'map')!).messages[0].fragments[0].text, 'Mapped prompt');
-  assert.match(readComposer(found.sessions.find(c => c.session.nativeID === 'separate')!).note, /messages were skipped/);
+  const mapped = readComposer(found.sessions.find(c => c.session.nativeID === 'map')!);
+  assert.equal(mapped.messages[0].fragments[0].text, 'Mapped prompt');
+  assert.equal(mapped.messages[1].events?.[1].kind, 'reasoning');
+  assert.equal(mapped.partial, false);
+  assert.ok(mapped.messages.every(m => !m.partial));
+  assert.equal(readComposer(found.sessions.find(c => c.session.nativeID === 'empty')!).partial, true);
+  const missing = readComposer(found.sessions.find(c => c.session.nativeID === 'separate')!);
+  assert.equal(missing.partial, true);
+  assert.match(missing.note, /messages were skipped/);
   const adapter = createCursorAdapter({ home: join(root, 'cursor-home'), userData: root });
   await put(root, 'cursor-home/projects/project/agent-transcripts/inline.jsonl', lines({ role: 'user', content: 'Modern export' }));
   const candidates = await adapter.discover(), modern = candidates.sessions.find(c => c.session.nativeID === 'inline')!;
-  assert.equal(candidates.sessions.length, 3); assert.equal(modern.session.created, at); assert.equal(modern.locator.kind, 'transcript');
+  assert.equal(candidates.sessions.length, 4); assert.equal(modern.session.created, at); assert.equal(modern.locator.kind, 'transcript');
   assert.deepEqual(await readFile(path), before);
 }));
 

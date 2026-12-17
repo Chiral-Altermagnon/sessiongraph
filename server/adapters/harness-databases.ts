@@ -13,8 +13,8 @@ import { anthropicUsage, messageMetadata, recordedCost, recordedUsage, sessionUs
 // Hermes encodes structured content with a reserved marker. Ordinary strings,
 // including valid JSON examples and bracket-prefixed notices, stay verbatim.
 function hermesContent(value: unknown) {
-  if (typeof value !== 'string' || !value.startsWith('\0json:')) return value;
-  try { return JSON.parse(value.slice(6)); } catch { return value; }
+  if (typeof value !== 'string' || !value.startsWith('\0json:')) return { content: value };
+  try { return { content: JSON.parse(value.slice(6)) }; } catch { return { content: value, malformed: true }; }
 }
 const millisOrSeconds = (v: unknown) => typeof v === 'number' && v > 0 && v < 10_000_000_000 ? seconds(v) : time(v);
 const usageColumns = ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'reasoning_tokens', 'actual_cost_usd', 'estimated_cost_usd'];
@@ -40,16 +40,26 @@ function sessionHistory(r: Raw, messages: LocalHistory['messages'], note?: strin
 }
 
 const hermes: DatabaseHarness = {
-  id: 'hermes', name: 'Hermes Agent', version: 3,
+  id: 'hermes', name: 'Hermes Agent', version: 4,
   paths: async () => (await historyFiles(harnessRoots('hermes', () => [envHome('HERMES_HOME', '.hermes')])(), p => p === 'state.db' || /^profiles\/[^/]+\/state\.db$/.test(p),
     dir => dir === 'profiles' || /^profiles\/[^/]+$/.test(dir))).files,
-  table: 'sessions', key: 'id', fields: ['id', 'title', 'cwd', 'model', 'billing_provider', 'started_at', 'last_activity_at', 'parent_session_id', 'source', 'model_config', 'archived', ...usageColumns],
+  table: 'sessions', key: 'id', fields: ['id', 'title', 'cwd', 'model', 'billing_provider', 'started_at', 'last_activity_at', 'parent_session_id', 'source', 'model_config', 'archived', 'message_count', ...usageColumns],
   parse(db, r) {
     const messages = rows(db, 'messages', ['id', 'message_uid', 'role', 'content', 'timestamp', 'tool_call_id', 'tool_calls', 'tool_name', '_compressed_summary'], ['session_id', r.id], 'id').map(m => {
       if (m._compressed_summary) return recordEvent(m, text(m.message_uid) || nativeText(m.id), 'Context summary', seconds(m.timestamp), m.content);
-      return conversationMessage({ role: m.role, content: hermesContent(m.content), timestamp: seconds(m.timestamp), tool_call_id: m.tool_call_id, toolCalls: optionalJSON(m.tool_calls), toolName: m.tool_name }, text(m.message_uid) || nativeText(m.id));
+      const { content, malformed } = hermesContent(m.content);
+      const msg = conversationMessage({ role: m.role, content, timestamp: seconds(m.timestamp), tool_call_id: m.tool_call_id, toolCalls: optionalJSON(m.tool_calls), toolName: m.tool_name }, text(m.message_uid) || nativeText(m.id));
+      const unknownRole = msg.role === 'system' && !['system', 'session_meta'].includes(m.role);
+      const missingText = (msg.role === 'user' || msg.role === 'assistant') && !msg.fragments.length && !msg.tools.length;
+      if (malformed || unknownRole || missingText) msg.partial = true;
+      return msg;
     });
     const h = sessionHistory({ ...r, created_at: seconds(r.started_at), updated_at: seconds(r.last_activity_at), provider: r.billing_provider }, messages);
+    // Hermes provides individual saved rows. The SQLite adapter also checks each
+    // message for unsupported content and retained compression summaries.
+    h.partial = r.message_count != null && r.message_count > messages.length;
+    if (h.partial) h.note = 'Hermes reports more messages than were available.';
+    else if (messages.some(m => m.partial)) h.note = 'Some Hermes records are summarized or could not be fully read.';
     const perModel = hasTable(db, 'session_model_usage') ? rows(db, 'session_model_usage', usageColumns, ['session_id', r.id]).map(hermesUsage).filter(value => value !== undefined) : [];
     const aggregate = hermesUsage(r), modelTotals = sumUsage(perModel);
     const usage = modelTotals?.total != null ? modelTotals : aggregate ?? modelTotals;

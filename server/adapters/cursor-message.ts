@@ -79,6 +79,7 @@ export function cursorMessage(raw: any, fallbackID: string): ImportedMessage | u
       if (typeof name === 'string') { msg.tools.push(name); addText(msg, name, 'Tool'); }
       toolText(msg, part.input ?? part.args ?? part.arguments);
     } else if (['tool_result', 'tool-result'].includes(part.type)) toolText(msg, part.content ?? part.result ?? part.output);
+    else if (['thinking', 'reasoning'].includes(part.type) && typeof (part.thinking ?? part.text) === 'string') continue; // Preserved by blockEvents.
     else { msg.partial = true; } // Images/opaque reasoning are not text history.
   } else if (content != null) msg.partial = true;
   if (Array.isArray(body.tool_calls)) for (const call of body.tool_calls) {

@@ -160,9 +160,9 @@ function discoverV2(db: DatabaseSync, path: string, databaseRevision: string) {
       updated: time(row.updated_at) || created, archived: Boolean(row.archived_at),
       model: string(row.model) || 'Unknown model', provider: string(row.default_provider), agent: 'T3 Code',
       linkedSessionIDs: links && (links.get(nativeID) || []) });
-    // Reprocess saved V2 activity after fixing tool labels misread as file paths.
     const prs = readPullRequests?.(nativeID);
-    const revisionParts = [5, row.updated_at, counts.get(nativeID), items.get(nativeID), links?.get(nativeID)];
+    // Refresh older imports that treated attachments as missing conversation text.
+    const revisionParts = [6, row.updated_at, counts.get(nativeID), items.get(nativeID), links?.get(nativeID)];
     // Link mutations need not advance the thread timestamp.
     const revision = digest(prs ? [...revisionParts, prs] : revisionParts);
     sessions.push({ session, revision, pullRequests: prs, locator: { path, databaseRevision, threadID: nativeID, format: 'v2', metadataPartial: row.valid_payload ? '' : '1' } });
@@ -216,9 +216,11 @@ function v2Message(row: Row, directory: string): ImportedMessage {
   if (type === 'user_message' || type === 'assistant_message') {
     const body = string(item.text);
     if (body) addText(message, body, role === 'user' ? 'You' : 'Assistant');
+    // Media is tracked separately. An attachment-only turn still has no
+    // conversation text to show in the transcript or share with Cloud.
+    if (!message.fragments.length) message.partial = true;
     message.events = [{ ...messageEvent(message, body, id), ...fields }];
     message.attachments = recordedAttachments(item.attachments);
-    if (Array.isArray(item.attachments) && item.attachments.length) message.partial = true;
     return message;
   }
   if (type === 'reasoning') {
@@ -290,9 +292,12 @@ function readV2(db: DatabaseSync, candidate: Candidate, cursor?: string) {
   // One extra row (or another page after the byte target) establishes continuation.
   // A final empty page is harmless and avoids another unbounded payload read.
   const page = rows.slice(0, PAGE), last = page.at(-1), more = rows.length > PAGE || bytes >= 8_000_000;
-  return { messages: page.map((row) => v2Message(row, candidate.session.directory)),
+  const messages = page.map((row) => v2Message(row, candidate.session.directory));
+  const note = messages.some(m => m.partial) ? 'Some T3 records have no readable text.'
+    : candidate.locator.metadataPartial === '1' ? 'T3 thread metadata could not be read.' : undefined;
+  return { messages,
     cursor: more && last ? `${last.ordinal}:${last.turn_item_id}` : undefined,
-    partial: candidate.locator.metadataPartial === '1' || page.some((row) => !parsedObject(row.payload_json)) };
+    partial: Boolean(note), note };
 }
 
 function readV1(db: DatabaseSync, candidate: Candidate, cursor?: string) {

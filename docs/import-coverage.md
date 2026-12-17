@@ -76,6 +76,11 @@ forks/children, not Git branches, similarity, or chronological proximity.
 
 ## Coverage limitations
 
+- History coverage describes the saved conversation. T3 Code attachment metadata
+  and Cursor Composer tool or thinking records can accompany complete text.
+  Attachment-only prompts, skipped Composer messages, and Hermes compression
+  summaries can leave the conversation partial. Cursor IDE transcripts may
+  also omit earlier turns.
 - This is not a byte-for-byte backup. Compacted/deleted text, encrypted reasoning,
   unsupported blocks, unavailable attachment bytes, and cloud-only stores may be absent.
 - **Metadata only** means session identities and dates without conversation messages.

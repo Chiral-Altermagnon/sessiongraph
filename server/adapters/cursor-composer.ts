@@ -57,7 +57,7 @@ function scanComposers(path: string, workspace: string, snapshot: string) {
           const todos = todoInput(JSON.stringify({ todos: data.todos }))?.items;
           const diff = { additions: tokenCount(data.totalLinesAdded), deletions: tokenCount(data.totalLinesRemoved), files: null };
           if (Object.values(diff).some(value => value !== null)) session.diff = diff;
-          sessions.push({ session, todos, revision: digest([3, snapshot, table, nativeID]), locator: { path, kind: 'composer', table, snapshot, nativeID, children: JSON.stringify(children) } });
+          sessions.push({ session, todos, revision: digest([4, snapshot, table, nativeID]), locator: { path, kind: 'composer', table, snapshot, nativeID, children: JSON.stringify(children) } });
         } catch { failed++; }
       }
       if (failed) warnings.push(`Cursor Composer: Skipped ${failed} unreadable or oversized ${failed === 1 ? 'record' : 'records'}.`);
@@ -94,23 +94,29 @@ export function readComposer(candidate: Candidate) {
     const data = decode(row.value), messages: ImportedMessage[] = [];
     const records = Array.isArray(data.fullConversationHeadersOnly) ? data.fullConversationHeadersOnly : data.conversation;
     if (!Array.isArray(records)) throw new Error('Unsupported Composer history.');
-    let bytes = 0, partial = false;
+    let bytes = 0, skipped = false;
     for (const [index, header] of records.entries()) {
       const id = text(header?.bubbleId);
       const stored = id ? get(`bubbleId:${nativeID}:${id}`, MAX_BUBBLE) : undefined;
-      if (stored) bytes += typeof stored.value === 'string' ? Buffer.byteLength(stored.value) : (stored.value as Uint8Array).byteLength;
+      if (stored) bytes += Number(stored.bytes);
       if (bytes > HISTORY_SNAPSHOT_BYTES) throw new Error('Composer conversation exceeds the 512 MB snapshot safety limit.');
       try {
         const raw = stored ? { ...header, ...decode(stored.value) } : { ...header, ...object(data.conversationMap?.[id]) };
-        if (![1, 2].includes(raw.type)) { partial = true; continue; }
-        if (typeof raw.text !== 'string') { partial = true; continue; }
+        if (![1, 2].includes(raw.type) || typeof raw.text !== 'string') { skipped = true; continue; }
         const content: unknown[] = [{ type: 'text', text: raw.text }];
         if (typeof raw.thinking?.text === 'string') content.push({ type: 'thinking', thinking: raw.thinking.text });
         const message = cursorMessage({ ...raw, id: id || `bubble:${index}`, role: raw.type === 1 ? 'user' : 'assistant', timestamp: cursorTime(raw.createdAt) || cursorTime(raw.timingInfo?.clientStartTime), content }, `bubble:${index}`);
-        if (message) messages.push(message);
-      } catch { partial = true; }
+        if (!message) { skipped = true; continue; }
+        // Composer also stores tool and thinking bubbles with an empty text field.
+        const activity = raw.type === 2 && (raw.toolFormerData || message.tools.length ||
+          message.events?.some(e => e.kind === 'reasoning' && e.text));
+        if (!activity && !message.fragments.some(f => f.kind === 'You' || f.kind === 'Assistant')) message.partial = true;
+        messages.push(message);
+      } catch { skipped = true; }
     }
     if (!messages.length) throw new Error('Composer has no readable messages.');
-    return { messages, partial: true, note: partial ? 'Some Composer messages were skipped.' : 'Composer conversation text only.' };
+    const partial = skipped || messages.some(m => m.partial);
+    const note = skipped ? 'Some Composer messages were skipped.' : partial ? 'Some Composer content could not be read.' : 'Composer conversation text only.';
+    return { messages, partial, note };
   }, snapshot);
 }
