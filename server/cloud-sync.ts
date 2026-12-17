@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { gzipSync } from 'node:zlib';
 import type { Session } from '@sessiongraph/core/types';
 import type { ImportedMessage } from './adapters/types';
@@ -20,6 +21,11 @@ const redact = (text: string) => text
   .replace(/\b[\w-]{43}\.[\w-]{43}\b/g, '[token]')
   .replace(/(\b(?:bearer\s+|(?:password|token|secret|api[_-]?key)\s*[:=]\s*["']?))[^\s"']+/gi, '$1[redacted]');
 
+// Libraries imported before content revisions still have a source revision
+// and the time at which the saved history was committed.
+const checkpoint = (s: Session) => s.historyRevision || (s.coverage?.importedAt
+  ? fingerprint(['legacy', s.revision, s.coverage.importedAt]) : undefined);
+
 function describe(s: Session, tools: boolean) {
   const session = {
     id: reference(s.id), source: s.source, title: redact(s.title).slice(0, 1024), created: Math.trunc(s.created),
@@ -29,7 +35,7 @@ function describe(s: Session, tools: boolean) {
     repository: s.checkout?.repositoryLabel, model: s.model, tokens: s.tokens, cost: s.cost,
     coverage: s.coverage?.history === 'complete' ? 'complete' : 'partial', content: tools ? 'tools' : 'conversation',
   };
-  return { session, revision: fingerprint([1, session, s.historyRevision]) };
+  return { session, revision: fingerprint([1, session, checkpoint(s)]) };
 }
 
 // The v1 wire format uses a 16,384-bit candidate filter per gzip block. The
@@ -57,7 +63,7 @@ function pack(store: SessionGraphStore, selected: Session, tools: boolean) {
   store.db.exec('BEGIN');
   try {
     const current = store.getSession(selected.id);
-    if (!current || current.historyRevision !== selected.historyRevision) throw cloudError('History changed during export. Run cloud sync again.');
+    if (!current || checkpoint(current) !== checkpoint(selected)) throw cloudError('History changed during export. Run cloud sync again.');
     for (const row of store.db.prepare('SELECT data FROM messages WHERE session_id=? ORDER BY ordinal').iterate(selected.id)) {
       const message: ImportedMessage = JSON.parse(String(row.data));
       if (!tools && message.role !== 'assistant' && message.role !== 'user') continue;
@@ -88,12 +94,19 @@ interface Grant { url: string; headers: Record<string, string> }
 function client(token: string, signal?: AbortSignal) {
   const timeout = () => AbortSignal.any([AbortSignal.timeout(90000), ...(signal ? [signal] : [])]);
   async function post<T>(route: string, data: unknown): Promise<T> {
-    const response = await fetch(`${origin}/api/v1/sync/${route}`, {
-      method: 'POST', redirect: 'error', signal: timeout(), body: JSON.stringify(data),
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    });
-    if (!response.ok) throw cloudError(`Cloud ${route} failed (${response.status}). ${response.status === 401 ? 'Check SESSIONGRAPH_CLOUD_TOKEN.' : 'Run cloud sync again to resume.'}`);
-    return response.json() as Promise<T>;
+    for (let attempt = 0; ; attempt++) {
+      const response = await fetch(`${origin}/api/v1/sync/${route}`, {
+        method: 'POST', redirect: 'error', signal: timeout(), body: JSON.stringify(data),
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      if (response.ok) return response.json() as Promise<T>;
+      await response.body?.cancel();
+      // Checkpoints and commits for the same ticket are idempotent. A new
+      // start, on the other hand, reserves more space in the workspace.
+      if (route === 'start' || response.status < 500 || attempt >= 3)
+        throw cloudError(`Cloud ${route} failed (${response.status}). ${response.status === 401 ? 'Check SESSIONGRAPH_CLOUD_TOKEN.' : 'Run cloud sync again to resume.'}`);
+      await delay((200 + Math.random() * 200) * 2 ** attempt, undefined, { signal });
+    }
   }
   return {
     check: (ids: string[]) => post<{ revisions: (string | null)[] }>('check', { ids }),
@@ -112,7 +125,7 @@ export async function cloudSync(store: SessionGraphStore, options: Selection, tr
   const { dryRun, tools, progress } = options;
   const selected = filterSessions(store.allSessions(), options).filter(s => !options.session || s.id === options.session);
   if (options.session && !selected.length) invalid('Session not found in the selection.');
-  const ready = selected.filter(s => s.historyRevision && s.coverage?.history !== 'pending');
+  const ready = selected.filter(s => checkpoint(s) && s.coverage?.history !== 'pending');
   const result = { dryRun, tools, selected: selected.length, pending: selected.length - ready.length,
     partial: ready.filter(s => s.coverage?.history !== 'complete').length, uploaded: 0, unchanged: 0 };
   if (dryRun || !ready.length) return result;
@@ -125,19 +138,29 @@ export async function cloudSync(store: SessionGraphStore, options: Selection, tr
       const batch = sessions.slice(offset, offset + 100);
       const { revisions } = await remote.check(batch.map(s => reference(s.id)));
       if (revisions.length !== batch.length) throw cloudError('Invalid cloud checkpoint.');
-      for (const [index, session] of batch.entries()) {
-        options.signal?.throwIfAborted();
-        const info = describe(session, tools), previous = revisions[index];
-        if (previous === info.revision) { result.unchanged++; continue; }
-        const blocks = pack(store, session, tools);
-        const parts = blocks.map(b => ({ bytes: b.length, sha256: sha(b) }));
-        const { ticket, uploads } = await remote.start({ version: 1, previous, ...info, parts });
-        if (uploads.length !== parts.length) throw cloudError('Invalid upload grant.');
-        for (const [i, block] of blocks.entries()) await remote.put(uploads[i], block);
-        if (!(await remote.commit(ticket)).saved) throw cloudError('Cloud did not confirm the upload.');
-        result.uploaded++;
-        if (result.uploaded % 25 === 0) progress?.(`Uploaded ${result.uploaded}; ${result.unchanged} unchanged.`);
+      // Pack one snapshot at a time on the shared SQLite connection, then
+      // overlap network I/O. Drain in-flight uploads before closing the store.
+      const pending = batch.entries();
+      let failed = false;
+      async function worker() {
+        for (const [index, session] of pending) {
+          if (failed) return;
+          options.signal?.throwIfAborted();
+          const info = describe(session, tools), previous = revisions[index];
+          if (previous === info.revision) { result.unchanged++; continue; }
+          const blocks = pack(store, session, tools);
+          const parts = blocks.map(b => ({ bytes: b.length, sha256: sha(b) }));
+          const { ticket, uploads } = await remote.start({ version: 1, previous, ...info, parts });
+          if (uploads.length !== parts.length) throw cloudError('Invalid upload grant.');
+          for (const [i, block] of blocks.entries()) await remote.put(uploads[i], block);
+          if (!(await remote.commit(ticket)).saved) throw cloudError('Cloud did not confirm the upload.');
+          result.uploaded++;
+          if (result.uploaded % 25 === 0) progress?.(`Uploaded ${result.uploaded}; ${result.unchanged} unchanged.`);
+        }
       }
+      const outcomes = await Promise.allSettled(Array.from({ length: Math.min(batch.length, 8) }, () =>
+        worker().catch(error => { failed = true; throw error; })));
+      for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
     }
   } catch (error) {
     if (error instanceof LibraryError) throw error;
