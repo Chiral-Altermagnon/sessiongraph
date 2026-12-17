@@ -118,7 +118,7 @@ export class BackgroundSync {
     else this.cloud.stop();
   }
 
-  cancelUploads() { this.cloud.stop(); }
+  cancelUploads(slug?: string) { this.cloud.stop(slug); }
   close() {
     if (this.closed) return;
     this.closed = true;

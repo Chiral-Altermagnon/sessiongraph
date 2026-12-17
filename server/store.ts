@@ -187,7 +187,10 @@ export class SessionGraphStore {
     }
     this.db.exec(LIBRARY_INDEXES);
     this.db.exec(`CREATE TABLE IF NOT EXISTS cloud_checkpoints (
-      session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, stamp TEXT NOT NULL)`);
+      session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, stamp TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS workspace_checkpoints (
+        workspace TEXT NOT NULL, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        stamp TEXT NOT NULL, PRIMARY KEY(workspace,session_id))`);
     try { this.db.exec(DERIVED_INDEXES); }
     catch (error) {
       if (/no such module: fts5/.test(String((error as Error).message))) throw new LibraryError('RUNTIME', 'SessionGraph needs Node.js 24 or later (SQLite full-text search).');
@@ -453,13 +456,28 @@ export class SessionGraphStore {
       const keepVectors = vectorsMatch(this.db, s.id, s.title,
         promptsFrom(iterate(this.db, `SELECT data FROM staged_messages WHERE is_user=1 ORDER BY ordinal ${reverse ? 'DESC' : 'ASC'}`)));
       const replacedBlobs = statement(this.db, 'SELECT DISTINCT sha256 FROM attachments WHERE session_id=? AND sha256 IS NOT NULL').all(s.id).map((row) => String(row.sha256));
-      this.db.prepare('DELETE FROM messages WHERE session_id=?').run(s.id);
+      // During streaming, keep byte-identical rows and their expensive FTS
+      // entries. The delete triggers invalidate removed and edited messages.
+      // Recompute all order-dependent facts and events in this transaction.
+      const ordinal = reverse ? '(SELECT count(*)-1 FROM staged_messages)-ordinal' : 'ordinal';
+      const current = statement(this.db, 'SELECT derived_version FROM timeline_coverage WHERE session_id=?').get(s.id);
+      let indexed: Set<number> | undefined;
+      if (current?.derived_version === DERIVED_VERSION) {
+        this.db.prepare(`DELETE FROM messages WHERE session_id=? AND NOT EXISTS (
+          SELECT 1 FROM staged_messages WHERE id=messages.id AND ${ordinal}=messages.ordinal
+            AND time IS messages.time AND is_user=messages.is_user AND data=messages.data)`).run(s.id);
+        this.db.prepare('DELETE FROM message_variants WHERE session_id=?').run(s.id);
+        indexed = new Set(this.db.prepare('SELECT rowid FROM messages WHERE session_id=?').all(s.id).map(row => Number(row.rowid)));
+      } else {
+        this.db.prepare('DELETE FROM messages WHERE session_id=?').run(s.id);
+      }
       this.db.prepare(`INSERT INTO messages (session_id,id,ordinal,data,time,is_user)
-        SELECT ?,id,${reverse ? '(SELECT count(*)-1 FROM staged_messages)-ordinal' : 'ordinal'},data,time,is_user FROM staged_messages`).run(s.id);
+        SELECT ?,id,${ordinal},data,time,is_user FROM staged_messages
+        WHERE NOT EXISTS (SELECT 1 FROM messages WHERE session_id=? AND id=staged_messages.id)`).run(s.id, s.id);
       this.db.prepare(`INSERT INTO message_variants (session_id,message_id,content_hash,ordinal,data)
         SELECT ?,message_id,content_hash,rowid,data FROM staged_variants`).run(s.id);
       // One pass writes events, derived facts and the keyword index from the saved messages.
-      deriveHistory(this.db, s, iterate(this.db, 'SELECT rowid, ordinal, data FROM messages WHERE session_id=? ORDER BY ordinal', s.id), { events: true });
+      deriveHistory(this.db, s, iterate(this.db, 'SELECT rowid, ordinal, data FROM messages WHERE session_id=? ORDER BY ordinal', s.id), { events: true, indexed });
       this.db.exec(`INSERT OR IGNORE INTO blobs (sha256, mime, bytes, data, created) SELECT sha256, mime, bytes, data, ${Date.now()} FROM temp.staged_blobs`);
       const orphan = statement(this.db, 'DELETE FROM blobs WHERE sha256=? AND NOT EXISTS (SELECT 1 FROM attachments WHERE sha256=?)');
       for (const sha of replacedBlobs) orphan.run(sha, sha);

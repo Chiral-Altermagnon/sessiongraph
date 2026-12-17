@@ -1,37 +1,39 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { cloudClient, cloudSync, type Transport } from './cloud-sync';
 import { allWarning, changeProjects, chooseProjects, projectInventory } from './cloud-projects';
 import { fingerprint, invalid, LibraryError } from './library-query';
 import { MODEL_KEY } from './semantic/model';
 import { semanticVersion } from './semantic/text';
 import type { SessionGraphStore } from './store';
+import { changeConnections, clearWorkspace, connections, credential, destination, legacy, progressKey, readToken,
+  workspace, workspaceList, type Configuration } from './cloud-workspaces';
 
-interface Configuration { id: string; sources: string[]; semantic: boolean }
 interface Progress { syncedAt?: number; blocked?: number; error?: string; uploading?: boolean }
-const configuration = (store: SessionGraphStore) => store.setting<Configuration | null>('cloudAuto');
-const credential = (store: SessionGraphStore, id: string) => {
-  if (!/^[0-9a-f-]{36}$/.test(id) || store.path === ':memory:') invalid('A saved library is required for Cloud sync.');
-  return `${store.path}.${id}.cloud`;
-};
-
-export function backgroundStatus(store: SessionGraphStore) {
-  const config = configuration(store);
+export function backgroundStatus(store: SessionGraphStore, slug?: string) {
+  const workspaces = workspaceList(store);
+  const target = slug !== undefined ? workspace(store, slug) : !legacy(store) ? connections(store)[0] : undefined;
+  const config = target ? target.auto : legacy(store);
+  const status = (c: Configuration, id?: string) => ({
+    sources: c.sources, semantic: c.semantic, ...store.setting<Progress>(progressKey(id)),
+  });
   return {
     autoImport: store.autoImportEnabled(), selected: store.selected(), importRevision: store.setting('importRevision'),
-    tokenAvailable: Boolean(process.env.SESSIONGRAPH_CLOUD_TOKEN?.trim()),
-    cloud: config ? { sources: config.sources, semantic: config.semantic, ...store.setting<Progress>('cloudProgress') } : null,
+    tokenAvailable: !!target || Boolean(process.env.SESSIONGRAPH_CLOUD_TOKEN?.trim()),
+    workspace: target?.slug,
+    workspaces: workspaces.map(w => ({ ...w, ...store.setting<Progress>(progressKey(w.id)) })),
+    cloud: config ? status(config, target?.id) : null,
   };
 }
 
 export async function deviceProjects(store: SessionGraphStore, input: unknown) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) invalid('Invalid project settings.');
-  const config = configuration(store);
-  const token = config ? readFileSync(credential(store, config.id), 'utf8') : process.env.SESSIONGRAPH_CLOUD_TOKEN?.trim();
-  if (!token) invalid('Set SESSIONGRAPH_CLOUD_TOKEN to a dedicated sync token.');
+  const { workspace: slug, ...change } = input as Record<string, unknown>;
+  if (slug !== undefined && typeof slug !== 'string') invalid('Choose a workspace.');
+  const { token } = destination(store, slug);
   const request = cloudClient(token, AbortSignal.timeout(15_000)).projects;
   const [inventory, policy] = await Promise.all([projectInventory(store), request()]);
-  if (!Object.keys(input).length) return { ...inventory, policy };
+  if (!Object.keys(change).length) return { ...inventory, policy };
   if (!('version' in input) || input.version !== policy.version) invalid('Project settings changed. Reopen the picker.');
   const version = policy.version;
   if ('mode' in input && input.mode === 'all' && 'confirmed' in input && input.confirmed === true)
@@ -50,12 +52,14 @@ export async function deviceProjects(store: SessionGraphStore, input: unknown) {
 /** Only this explicit local action can bind a workspace. Remote settings can
  * narrow the effective source set, but cannot add a new source to this grant. */
 export async function configureCloud(store: SessionGraphStore, sources: string[] | null, semantic = false,
-  token = process.env.SESSIONGRAPH_CLOUD_TOKEN?.trim(), verify?: Transport['projects'], warn?: (warning: string) => void) {
-  const previous = configuration(store);
+  token = process.env.SESSIONGRAPH_CLOUD_TOKEN?.trim(), verify?: Transport['projects'], warn?: (warning: string) => void, slug?: string) {
+  const previous = legacy(store);
+  const target = workspace(store, slug);
   const generation = store.setting('cloudGeneration');
-  const next = sources && { id: randomUUID(), sources, semantic };
+  const next = sources && { id: target?.key ?? randomUUID(), sources, semantic };
   if (next) {
-    if (!token) invalid('Set SESSIONGRAPH_CLOUD_TOKEN to a dedicated sync token.');
+    if (target || previous) token = readToken(store, target?.key ?? previous!.id);
+    if (!token) invalid('Run ssg login to connect a workspace.');
     if (!sources.length || sources.some(id => !store.selected().includes(id))) invalid('Choose saved import sources first.');
     if (semantic && !store.setting<{ enabled: boolean }>('semantic')?.enabled) invalid('Enable local semantic search first.');
     // Verify sync permission without sending any session IDs or text.
@@ -67,7 +71,16 @@ export async function configureCloud(store: SessionGraphStore, sources: string[]
       if (error instanceof LibraryError) throw error;
       throw new LibraryError('CLOUD_SYNC', 'Could not verify the Cloud sync token. Check your connection and try again.');
     }
-    writeFileSync(credential(store, next.id), token, { mode: 0o600, flag: 'wx' });
+    if (!target) writeFileSync(credential(store, next.id), token, { mode: 0o600, flag: 'wx' });
+  }
+  if (target) {
+    changeConnections(store, generation, list => {
+      if (next?.sources.some(id => !store.selected().includes(id))) invalid('Source settings changed. Try again.');
+      list.find(w => w.id === target.id)!.auto = next ?? undefined;
+      if (next) store.setting('autoImport', true);
+      clearWorkspace(store, target.id);
+    });
+    return backgroundStatus(store, target.slug);
   }
   try {
     store.db.exec('BEGIN IMMEDIATE');
@@ -93,6 +106,33 @@ export async function configureCloud(store: SessionGraphStore, sources: string[]
 /** Network work runs independently of refresh. Store acknowledgements per
  * completed batch, so an interruption retries only unconfirmed snapshots. */
 export class BackgroundCloud {
+  private uploads = new Map<string, WorkspaceUpload>();
+  constructor(private store: SessionGraphStore, private transport?: Transport, private now = Date.now) {}
+  stop(slug?: string) {
+    if (slug === undefined) {
+      for (const upload of this.uploads.values()) upload.stop();
+    } else {
+      const target = workspace(this.store, slug);
+      if (target) this.uploads.get(target.id)?.stop();
+    }
+  }
+  async idle() { await Promise.all([...this.uploads.values()].map(upload => upload.idle())); }
+  check() {
+    const active = new Set(connections(this.store).filter(w => w.auto).map(w => w.id));
+    if (legacy(this.store)) active.add('');
+    for (const [id, upload] of this.uploads) {
+      if (active.has(id)) continue;
+      upload.stop();
+      void upload.idle().then(() => { if (!upload.active) this.uploads.delete(id); });
+    }
+    for (const id of active) {
+      if (!this.uploads.has(id)) this.uploads.set(id, new WorkspaceUpload(this.store, id, this.transport, this.now));
+      this.uploads.get(id)!.check();
+    }
+  }
+}
+
+class WorkspaceUpload {
   private task?: Promise<void>;
   private controller?: AbortController;
   private scope?: string;
@@ -100,10 +140,12 @@ export class BackgroundCloud {
   private next = 0;
   private retry = 0;
   private failures = 0;
-  constructor(private store: SessionGraphStore, private transport?: Transport, private now = Date.now) {}
+  constructor(private store: SessionGraphStore, private space: string, private transport?: Transport, private now = Date.now) {}
+  get active() { return !!this.scope; }
+  private get progress() { return progressKey(this.space); }
 
   private selection() {
-    const config = configuration(this.store);
+    const config = this.space ? connections(this.store).find(w => w.id === this.space)?.auto : legacy(this.store);
     if (!config || !this.store.autoImportEnabled()) return;
     const sources = this.store.selected().filter(id => config.sources.includes(id));
     if (!sources.length) return;
@@ -127,7 +169,7 @@ export class BackgroundCloud {
     this.revision = revision;
     const controller = this.controller = new AbortController();
     const current = () => !controller.signal.aborted && this.store.db.isOpen && this.selection()?.key === selection.key;
-    const previous = this.store.setting<Progress>('cloudProgress') ?? {};
+    const previous = this.store.setting<Progress>(this.progress) ?? {};
     this.task = this.sync(selection, controller.signal, current).then(result => {
       if (!current()) return;
       this.failures = this.retry = 0;
@@ -135,7 +177,7 @@ export class BackgroundCloud {
       // histories. Check for policy changes less often while otherwise idle.
       this.next = this.now() + (result.blocked && !result.selected ? 300_000 : 60_000);
       if (result.uploaded || result.unchanged || result.blocked || previous.error || previous.uploading) {
-        this.store.setting<Progress>('cloudProgress', {
+        this.store.setting<Progress>(this.progress, {
           syncedAt: result.uploaded || result.unchanged ? this.now() : previous.syncedAt, blocked: result.blocked,
         });
       }
@@ -143,7 +185,7 @@ export class BackgroundCloud {
       if (!current()) return;
       this.next = 0;
       this.retry = this.now() + Math.min(300_000, 5_000 * 2 ** Math.min(6, this.failures++));
-      this.store.setting<Progress>('cloudProgress', { syncedAt: previous.syncedAt,
+      this.store.setting<Progress>(this.progress, { syncedAt: previous.syncedAt,
         error: error instanceof LibraryError ? error.message : 'Could not sync with Cloud. Check your connection and sync token.' });
     }).catch(() => {
       // The status write can itself fail (busy/full library). Retry later.
@@ -155,29 +197,31 @@ export class BackgroundCloud {
   private async sync({ sources, semantic, id }: { sources: string[]; semantic: boolean; id: string },
     signal: AbortSignal, current: () => boolean) {
     const { store } = this;
-    const token = readFileSync(credential(store, id), 'utf8');
-    const saved = new Map(store.db.prepare('SELECT session_id,stamp FROM cloud_checkpoints').all()
-      .map(row => [row.session_id, row.stamp]));
+    const token = readToken(store, id);
+    const rows = this.space ? store.db.prepare('SELECT session_id,stamp FROM workspace_checkpoints WHERE workspace=?').all(this.space)
+      : store.db.prepare('SELECT session_id,stamp FROM cloud_checkpoints').all();
+    const saved = new Map(rows.map(row => [row.session_id, row.stamp]));
     const vectors = semantic ? new Map(store.db.prepare('SELECT session_id,version FROM semantic_sessions WHERE model=? AND chunks>0')
       .all(MODEL_KEY).map(row => [row.session_id, row.version])) : undefined;
     const pending = new Map<string, string>();
     return cloudSync(store, { dryRun: false, tools: false, sources, semantic, signal, background: {
       current,
-      pending(session, revision) {
+      pending: (session, revision) => {
         // Embeddings may finish later than their conversation.
         const indexed = vectors && vectors.get(session.id) === semanticVersion(session);
         const stamp = fingerprint([id, revision, session.directory, indexed ? MODEL_KEY : null]);
         if (saved.get(session.id) === stamp) return false;
-        if (!pending.size) store.setting('cloudProgress', { syncedAt: store.setting<Progress>('cloudProgress')?.syncedAt, uploading: true });
+        if (!pending.size) store.setting(this.progress, { syncedAt: store.setting<Progress>(this.progress)?.syncedAt, uploading: true });
         pending.set(session.id, stamp);
         return true;
       },
-      confirmed(ids) {
-        const save = store.db.prepare(`INSERT OR REPLACE INTO cloud_checkpoints(session_id,stamp)
-          SELECT id,? FROM sessions WHERE id=?`);
+      confirmed: ids => {
+        const save = store.db.prepare(this.space
+          ? 'INSERT OR REPLACE INTO workspace_checkpoints SELECT ?,id,? FROM sessions WHERE id=?'
+          : 'INSERT OR REPLACE INTO cloud_checkpoints SELECT id,? FROM sessions WHERE id=?');
         store.db.exec('BEGIN IMMEDIATE');
         try {
-          for (const sessionID of ids) save.run(pending.get(sessionID)!, sessionID);
+          if (current()) for (const sessionID of ids) save.run(...(this.space ? [this.space] : []), pending.get(sessionID)!, sessionID);
           store.db.exec('COMMIT');
         } catch (error) { store.db.exec('ROLLBACK'); throw error; }
       },

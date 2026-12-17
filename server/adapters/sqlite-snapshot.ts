@@ -50,6 +50,17 @@ function openSnapshot(destination: string) {
 
 /** OpenCode and T3 can have very large databases. Never block on the bulk copy. */
 export async function withLargeSqliteSnapshot<T>(path: string, read: (db: DatabaseSync, revision: string) => T, expected?: string): Promise<T> {
+  // An active WAL can advance while the copy is in progress. Discovery can
+  // start over, but paged reads must stay on their original verified revision.
+  for (let attempt = 0; ; attempt++) {
+    try { return await largeSnapshot(path, read, expected); }
+    catch (error) {
+      if (expected || !(error instanceof SqliteSnapshotChangedError) || attempt >= 2) throw error;
+    }
+  }
+}
+
+async function largeSnapshot<T>(path: string, read: (db: DatabaseSync, revision: string) => T, expected?: string): Promise<T> {
   const retained = copies.get(path);
   if (expected && retained?.revision === expected) return read(retained.db, expected);
   const files = snapshotFiles(path), revision = fingerprint(path, files);

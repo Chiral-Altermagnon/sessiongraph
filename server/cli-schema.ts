@@ -19,9 +19,18 @@ const filters: Option[] = [
 ];
 export const globalOptions: Option[] = [flag('help', 'Show help (-h).'), flag('json', 'Output versioned JSON.'), text('data-dir', 'Use this library directory. Defaults to SESSIONGRAPH_DATA_DIR or the app’s library.')];
 const sessionArg = { name: 'session-id', required: true };
+const workspace = text('workspace', 'Target a connected workspace by its exact URL slug. See ssg workspaces.');
 const serverPort: Option = { name: 'port', type: 'integer', description: 'Local API port.', default: 4783 };
 export const commands: Command[] = [
-  { name: 'cloud projects', summary: 'List local projects and repositories, or change this sync token’s project selection. Omitted projects become private and their public links expire.', options: [
+  { name: 'login', aliases: ['cloud login'], summary: 'Sign in through SessionGraph Cloud and choose workspaces for this device.', options: [
+    flag('no-browser', 'Print the URL and wait for approval on this computer without opening a browser.'),
+  ], effect: 'configure', result: '{ workspaces: Workspace[] }', examples: ['login', 'login --no-browser'] },
+  { name: 'workspaces', aliases: ['cloud workspaces', 'workspace list'], summary: 'List connected workspace slugs, URLs and automatic sync settings.', options: [],
+    effect: 'read', result: '{ workspaces: Workspace[] }', examples: ['workspaces'] },
+  { name: 'logout', aliases: ['cloud logout'], summary: 'Stop sync, remove the local login and revoke this device’s workspace access.', options: [workspace],
+    effect: 'configure', result: '{ slug }', examples: ['logout --workspace work'] },
+  { name: 'cloud projects', summary: 'List local projects and repositories, or choose which ones this device shares with a workspace. Omitted projects become private and their public links expire.', options: [
+    workspace,
     flag('status', 'Show the saved Cloud selection alongside local IDs.'),
     text('include', 'Replace the selection with these project IDs or directories. Repeat for multiple projects.', { repeatable: true }),
     flag('none', 'Make all projects on this device private and stop uploads.'),
@@ -29,24 +38,27 @@ export const commands: Command[] = [
     flag('confirm-all', 'Acknowledge the risk of sharing all projects. Requires --all --yes.'),
     flag('publish', 'Send project names and hashed IDs to your Cloud picker in Sources.'),
     flag('clear-catalog', 'Remove the list of local projects from the Cloud picker.'),
-    flag('yes', 'Save this choice for the current sync token.'),
+    flag('yes', 'Save this choice for the selected workspace on this device.'),
   ], effect: 'configure', result: '{ projects, unassigned, policy?, published? }',
-  examples: ['cloud projects', 'cloud projects --include . --include ../work --yes', 'cloud projects --publish --yes', 'cloud projects --status'] },
+  examples: ['cloud projects', 'cloud projects --workspace work --include . --include ../work --yes', 'cloud projects --publish --yes', 'cloud projects --status'] },
   { name: 'watch', summary: 'Run background refresh and configured automatic Cloud sync without the app. Requires auto-import.', options: [],
     effect: 'serve', result: 'Foreground watcher. Stop with Ctrl+C.', examples: ['watch'] },
-  { name: 'cloud auto', summary: 'Show status, enable automatic refresh and uploads, or stop uploads and forget the saved token.', args: { name: 'on|off|status' }, options: [
-    flag('yes', 'Save SESSIONGRAPH_CLOUD_TOKEN and sync existing and future conversations from approved projects and sources.'),
+  { name: 'cloud auto', summary: 'Show status, enable automatic refresh and uploads, or stop uploads for one workspace.', args: { name: 'on|off|status' }, options: [
+    workspace,
+    flag('yes', 'Sync existing and future conversations from approved projects and sources.'),
     flag('semantic', 'Also sync saved prompt vectors and short excerpts.'),
-  ], effect: 'configure', result: '{ autoImport, selected, cloud: { sources, semantic, syncedAt?, blocked?, error? } | null }',
-  examples: ['cloud auto on --yes', 'cloud auto status', 'cloud auto off'] },
-  { name: 'cloud connect', summary: 'Receive source and auto-import settings from your workspace using SESSIONGRAPH_CLOUD_TOKEN.', options: [
+  ], effect: 'configure', result: '{ autoImport, selected, workspace?, workspaces, cloud: { sources, semantic, syncedAt?, uploading?, blocked?, error? } | null }',
+  examples: ['cloud auto on --workspace personal --yes', 'cloud auto status', 'cloud auto off'] },
+  { name: 'cloud connect', summary: 'Receive source and auto-import settings from your workspace.', options: [
+    workspace,
     flag('yes', 'Allow this sync token’s owner to manage source selection and auto-import.'), flag('once', 'Check in once and exit.'),
   ], effect:'configure', result:'{ selected, autoImport, access }', examples:['cloud connect --yes', 'cloud connect --yes --once'] },
-  { name: 'cloud sync', summary: 'Preview or upload saved conversations to a private SessionGraph workspace. Uploads require SESSIONGRAPH_CLOUD_TOKEN.', options: [
+  { name: 'cloud sync', summary: 'Preview or upload saved conversations to a private SessionGraph workspace. Sign in with ssg login.', options: [
+    workspace,
     flag('selected', 'Sync approved projects. A dry run reads the Cloud selection.'),
     flag('all', 'Preview the entire library locally. Uploads still require approved projects.'), text('directory', 'Select a working directory and its descendants.'),
     text('session', 'Select one exact session ID.'), text('source','Filter by source ID.',{repeatable:true}),
-    flag('tools','Include tool and file fragments.'), flag('dry-run','Preview the selection locally.'),
+    flag('tools','Include tool and file fragments.'), flag('dry-run','Preview without uploading. --workspace and --selected check the Cloud project selection.'),
     flag('semantic','Include saved prompt embeddings and short prompt excerpts for meaning-based search.'),
     flag('yes','Send the selected text and metadata to app.sessiongraph.ai.'),
   ], effect:'upload', result:'{ dryRun, selected, pending, partial, uploaded, unchanged, tools, semantic?, blocked? }', examples:['cloud sync --selected --dry-run','cloud sync --selected --yes','cloud sync --session codex:SESSION_ID --yes'] },

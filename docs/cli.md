@@ -46,8 +46,37 @@ Running `sessiongraph` alone opens the desktop app; `--browser` opens the local 
 
 ## Private workspace sync
 
-Create a dedicated **Sync** token for this device at [SessionGraph Cloud](https://app.sessiongraph.ai)
-and set `SESSIONGRAPH_CLOUD_TOKEN`. Choose projects before the first upload:
+Run `ssg login` and approve one or more workspaces in your browser on this
+computer. Match the code shown in your terminal. Use `--no-browser` to open
+the printed URL yourself. `ssg workspaces` lists connected workspaces, URLs,
+automatic sync settings and credential expiry dates. Signing in does not start
+uploads. Choose projects for each workspace before the first upload.
+
+The workspace slug is the first part of its Cloud URL: `personal` in
+`https://app.sessiongraph.ai/personal/sessions`. Use `--workspace SLUG` on
+Cloud commands when you have multiple workspaces. For example, to sync all
+projects to Personal and two repositories to Work:
+
+```sh
+ssg login
+ssg workspaces
+ssg cloud projects --workspace personal --all --confirm-all --yes
+ssg cloud projects --workspace work --include . --include ../another-work-repo --yes
+ssg cloud sync --workspace personal --selected --dry-run
+ssg cloud sync --workspace work --selected --dry-run
+ssg cloud auto on --workspace personal --yes
+ssg cloud auto on --workspace work --yes
+ssg watch
+```
+
+One watcher serves both workspaces. For a one-time import use
+`ssg cloud sync --workspace work --selected --yes` instead of enabling
+automatic uploads. `ssg cloud auto off --workspace work` stops only Work.
+`ssg logout --workspace work` also removes the saved login and revokes the
+device's access to Work. In scripts, a dedicated Sync token in
+`SESSIONGRAPH_CLOUD_TOKEN` can still be used with a library without a saved login.
+
+With a single workspace, you can omit `--workspace`:
 
 ```sh
 ssg cloud projects
@@ -76,7 +105,8 @@ sync can upload them immediately. Source and content restrictions still apply.
 
 `cloud sync --selected --dry-run` reads the project selection. To preview a
 local filter offline, choose one of `--directory`, `--session` or `--all`
-with `--dry-run`. All uploads enforce the saved project selection, including
+with `--dry-run` and omit `--workspace`. Naming a workspace checks its project
+selection. All uploads enforce the saved project selection, including
 `cloud sync --all --yes`. Add `--source` to select only histories
 recorded by that source. A preview counts saved histories, including partial
 sessions and skipped pending histories. When both a T3 thread and its linked
@@ -94,10 +124,10 @@ For meaning-based search, enable semantic search in the app, wait for
 sync. It shares existing prompt vectors and short excerpts for selected,
 indexed sessions. Re-run after indexing new history.
 
-To manage this library from **Settings → Connections**, use a dedicated sync
-token per device and run `ssg cloud connect --yes`. Keep it running for
-five-minute check-ins, or add `--once` to apply settings and exit. The token
-owner can select supported sources and set auto-import. Source and upload
+To manage this library from **Settings → Connections**, sign in on the device
+and run `ssg cloud connect --workspace SLUG --yes`. Keep it running for
+five-minute check-ins, or add `--once` to apply settings and exit. This
+workspace can select supported sources and set auto-import for the library. Source and upload
 restrictions apply on the server even while the client is offline. Use
 `cloud sync --yes` with a selection or enable automatic uploads separately.
 
@@ -116,7 +146,7 @@ T3 Code and OpenCode database and WAL changes every few seconds, and revisits
 all selected sources about once a minute. The app and CLI coordinate through the
 same library. Use `--data-dir` consistently if you keep more than one library.
 
-For automatic uploads, set `SESSIONGRAPH_CLOUD_TOKEN` and choose projects as above.
+For automatic uploads, sign in and choose projects as above.
 Review `ssg sources` first: setup adds to any previously selected sources.
 
 ```sh
@@ -124,9 +154,8 @@ ssg cloud auto on --yes
 ssg cloud auto status
 ```
 
-This also enables auto-import and saves the token for later launches, including
-desktop launches outside your shell. If the app already has the token in its
-environment, use **Settings → Sources → Automatic Cloud sync → Set up** instead.
+This also enables auto-import. In the app, choose the workspace in
+**Settings → Sources** and use **Automatic Cloud sync → Set up**.
 Keep the app or `ssg watch` running. Existing and future conversations and
 metadata from approved projects and sources sync in the background. Add `--semantic` at
 setup to include saved prompt vectors and excerpts as local indexing finishes.
@@ -136,8 +165,8 @@ Only sources both approved and currently selected are eligible. To change the
 approved set, review your sources and run `ssg cloud auto on --yes` again.
 Workspace restrictions still apply. Interrupted transfers retry automatically.
 `ssg sources setup --auto-import off` pauses refresh and automatic uploads.
-`ssg cloud auto off` stops automatic uploads and removes the saved token,
-keeping local refresh and previously uploaded sessions.
+`ssg cloud auto off` stops automatic uploads, keeping local refresh and previously
+uploaded sessions. `ssg logout` disconnects a signed-in workspace.
 
 ## Update
 

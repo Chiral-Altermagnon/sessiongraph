@@ -215,6 +215,30 @@ test('changes during a pass are picked up; local or remote selection cannot wide
   assert.equal(reads, 2);
 });
 
+test('a failed sibling upload only retries the unconfirmed history after restart', async t => {
+  const { store, transport, checks, watch, enable, commits } = await fixture(t);
+  const adapters = [source(), source('opencode'), source('t3-code')];
+  store.setting('selected', adapters.map(a => a.id));
+  await enable();
+  const first = watch(adapters);
+  const commit = transport.commit;
+  let failed: string | undefined;
+  transport.commit = async ticket => {
+    if (failed) return commit(ticket);
+    failed = ticket;
+    throw Error('connection lost');
+  };
+  await first.run();
+  assert.equal(commits.length, 2);
+  assert.match(backgroundStatus(store).cloud!.error!, /interrupted/);
+  first.worker.close();
+  const next = watch(adapters);
+  await next.run();
+  assert.deepEqual(checks[1], [failed]);
+  assert.equal(commits.length, 3);
+  assert.equal(backgroundStatus(store).cloud?.error, undefined);
+});
+
 test('the command line requires separate explicit consent for background uploads', async () => {
   for (const args of [['on'], ['off', '--yes'], ['status', '--semantic'], ['other']]) {
     let opened = false;

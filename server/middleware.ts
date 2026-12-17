@@ -65,23 +65,26 @@ export async function sessionGraphMiddleware(req: IncomingMessage, res: ServerRe
       if (req.method !== 'POST' || req.headers['x-sessiongraph-action'] !== 'cloud') return json(403, { error: 'Use Cloud settings.' });
       const value = await body(req);
       const result = await deviceProjects(store, value);
-      if (value.mode) { background.cancelUploads(); void background.check(); }
+      if (value.mode) { background.cancelUploads(value.workspace); void background.check(); }
       return json(200, result);
     }
     if (url.pathname === '/api/sessiongraph/background') {
-      if (req.method === 'GET') return json(200, backgroundStatus(store));
+      if (req.method === 'GET') return json(200, backgroundStatus(store, url.searchParams.get('workspace') ?? undefined));
       if (req.method !== 'POST') return json(405, { error: 'Method not allowed.' });
       const value = await body(req);
-      if (value?.enabled === false && Object.keys(value).length === 1) {
-        background.cancelUploads();
-        return json(200, await configureCloud(store, null));
+      const slug = value?.workspace;
+      if (slug !== undefined && typeof slug !== 'string') return json(400, { error: 'Choose a workspace.' });
+      if (value?.enabled === false && Object.keys(value).every(k => ['enabled', 'workspace'].includes(k))) {
+        const status = await configureCloud(store, null, false, undefined, undefined, undefined, slug);
+        background.cancelUploads(status.workspace);
+        return json(200, status);
       }
       if (value?.enabled !== true || value.confirmed !== true || typeof value.semantic !== 'boolean' ||
         !Array.isArray(value.sources) || JSON.stringify(value.sources) !== JSON.stringify(store.selected()) ||
-        Object.keys(value).some(k => !['enabled', 'confirmed', 'semantic', 'sources'].includes(k)))
+        Object.keys(value).some(k => !['enabled', 'confirmed', 'semantic', 'sources', 'workspace'].includes(k)))
         return json(400, { error: 'Confirm the saved sources for automatic Cloud sync.' });
-      const status = await configureCloud(store, value.sources, value.semantic);
-      background.cancelUploads();
+      const status = await configureCloud(store, value.sources, value.semantic, undefined, undefined, slug);
+      background.cancelUploads(status.workspace);
       void background.check();
       return json(200, status);
     }

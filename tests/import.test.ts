@@ -218,6 +218,29 @@ test('derived facts and the keyword index rebuild from saved history, and identi
   } finally { store.close(); }
 });
 
+test('streaming edits retain indexed messages and remove stale terms, variants and turns atomically', () => {
+  const store = new SessionGraphStore(':memory:');
+  try {
+    const c = { session: blankSession('test', 'live'), revision: 'r1', locator: {} };
+    const prompt = (id: string, text: string) => ({ ...blankMessage(id, 1, 'user'), fragments: [{ kind: 'You' as const, text, time: 1 }] });
+    const first = prompt('first', 'anchor');
+    store.upsert(c);
+    store.replace(c, [first, prompt('edit', 'variant'), prompt('edit', 'draft'), prompt('gone', 'obsolete')], false);
+    assert.equal(store.db.prepare('SELECT count(*) n FROM message_variants').get()!.n, 1);
+    store.db.exec(`CREATE TEMP TRIGGER keep_first BEFORE DELETE ON messages WHEN old.id='first'
+      BEGIN SELECT RAISE(ABORT,'unchanged prompt deleted'); END;`);
+    store.replace({ ...c, revision: 'r2' }, [first, prompt('edit', 'finished')], false);
+    assert.equal(store.db.prepare('SELECT count(*) n FROM message_variants').get()!.n, 0);
+    assert.equal(store.db.prepare('SELECT count(*) n FROM turns').get()!.n, 2);
+    for (const table of ['search_sessions', 'search_messages']) {
+      const count = (q: string) => store.db.prepare(`SELECT count(*) n FROM ${table} WHERE ${table} MATCH ?`).get(q)!.n;
+      assert.equal(count('anchor'), 1);
+      assert.equal(count('obsolete OR draft OR variant'), 0);
+      assert.equal(count('finished'), 1);
+    }
+  } finally { store.close(); }
+});
+
 test('JSONL byte cursors do not skip or duplicate Unicode records and disclose malformed lines', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sessiongraph-jsonl-')), path = join(dir, 'history.jsonl');
   try {

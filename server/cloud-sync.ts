@@ -11,6 +11,7 @@ import { MODEL_KEY } from './semantic/model';
 import { semanticVersion } from './semantic/text';
 import { fromBlob } from './semantic/vectors';
 import type { LibraryService } from './library-service';
+import type { Workspace } from './cloud-workspaces';
 
 interface Selection {
   directory?: string; session?: string; sources?: string[]; dryRun: boolean; tools: boolean; semantic?: boolean;
@@ -22,7 +23,7 @@ interface Selection {
     confirmed(ids: string[]): void;
   };
 }
-const origin = 'https://app.sessiongraph.ai';
+export const cloudOrigin = 'https://app.sessiongraph.ai';
 const sha = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
 const cloudError = (message: string) => new LibraryError('CLOUD_SYNC', message);
 const reference = (id: string) => fingerprint(['session', id]);
@@ -138,20 +139,23 @@ export function cloudClient(token: string, signal?: AbortSignal) {
   const timeout = () => AbortSignal.any([AbortSignal.timeout(90000), ...(signal ? [signal] : [])]);
   async function post<T>(route: string, data: unknown): Promise<T> {
     for (let attempt = 0; ; attempt++) {
-      const response = await fetch(`${origin}/api/v1/sync/${route}`, {
+      const response = await fetch(`${cloudOrigin}/api/v1/sync/${route}`, {
         method: 'POST', redirect: 'error', signal: timeout(), body: JSON.stringify(data),
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       });
       if (response.ok) return response.json() as Promise<T>;
       await response.body?.cancel();
+      if (route === 'logout' && response.status === 401) return { revoked: true } as T;
       // Checkpoints and commits for the same ticket are idempotent. A new
       // start, on the other hand, reserves more space in the workspace.
       if (route === 'start' || response.status < 500 || attempt >= 3)
-        throw cloudError(`Cloud ${route} failed (${response.status}). ${response.status === 401 ? 'Check SESSIONGRAPH_CLOUD_TOKEN.' : response.status === 403 ? 'Check token and client permissions.' : response.status === 409 ? 'Refresh your selection and retry.' : 'Retry to resume.'}`);
+        throw cloudError(`Cloud ${route} failed (${response.status}). ${response.status === 401 ? 'Run ssg login or check SESSIONGRAPH_CLOUD_TOKEN.' : response.status === 403 ? 'Check token and client permissions.' : response.status === 409 ? 'Refresh your selection and retry.' : 'Retry to resume.'}`);
       await delay((200 + Math.random() * 200) * 2 ** attempt, undefined, { signal });
     }
   }
   return {
+    workspace: () => post<Workspace>('workspace', {}),
+    logout: () => post<{ revoked: boolean }>('logout', {}),
     projects: async (change?: ProjectChange) => validateProjects(await post<ProjectPolicy>('projects', change ?? {})),
     check: (ids: string[], semantic?: boolean) => post<Checkpoint>('check', { ids, semantic }),
     index: (items: SemanticItem[]) => post<{ indexed: number }>('index', { items, model: MODEL_KEY }),
@@ -236,15 +240,32 @@ export async function cloudSync(store: SessionGraphStore, options: Selection, tr
       const allowed = (s: Session) => !policy || (policy.access !== 'paused' && (!tools || policy.access === 'tools') && policy.selected.includes(s.source ?? 'opencode'));
       // Pack one snapshot at a time on the shared SQLite connection, then
       // overlap network I/O. Drain in-flight uploads before closing the store.
+      // Save acknowledgements even if a sibling upload fails. A semantic
+      // checkpoint also needs the index response, so keep those until later.
+      const confirmed: string[] = [];
+      function flush() {
+        if (!background || !confirmed.length) return;
+        guard();
+        background.confirmed(confirmed.splice(0));
+      }
       const pending = batch.entries();
       let failed = false;
+      let refresh = false;
       async function worker() {
         for (const [index, session] of pending) {
-          if (failed) return;
+          if (failed || refresh) return;
           guard();
+          if (background && !options.semantic && store.setting('importRevision') !== importRevision) {
+            refresh = true;
+            return;
+          }
           if (!allowed(session)) { result.blocked = (result.blocked ?? 0) + 1; continue; }
           const info = describe(session, tools, automatedProviders), previous = revisions[index];
-          if (previous === info.revision) { result.unchanged++; continue; }
+          if (previous === info.revision) {
+            result.unchanged++;
+            if (background && !options.semantic) confirmed.push(session.id);
+            continue;
+          }
           const blocks = pack(store, session, tools);
           const parts = blocks.map(b => ({ bytes: b.length, sha256: sha(b) }));
           const { ticket, uploads } = await remote.start({ version: 1, previous, ...info, parts });
@@ -253,11 +274,16 @@ export async function cloudSync(store: SessionGraphStore, options: Selection, tr
           guard();
           if (!(await remote.commit(ticket)).saved) throw cloudError('Cloud did not confirm the upload.');
           result.uploaded++;
+          if (background && !options.semantic) {
+            confirmed.push(session.id);
+            if (confirmed.length >= 8) flush();
+          }
           if (result.uploaded % 25 === 0) progress?.(`Uploaded ${result.uploaded}; ${result.unchanged} unchanged.`);
         }
       }
       const outcomes = await Promise.allSettled(Array.from({ length: Math.min(batch.length, 8) }, () =>
         worker().catch(error => { failed = true; throw error; })));
+      flush();
       for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
       if (options.semantic && indexed && remote.index) {
         const items: SemanticItem[] = [];
@@ -280,10 +306,10 @@ export async function cloudSync(store: SessionGraphStore, options: Selection, tr
       }
       if (background) {
         guard();
-        background.confirmed(batch.filter(allowed).map(s => s.id));
+        if (options.semantic) background.confirmed(batch.filter(allowed).map(s => s.id));
         // During an initial backfill, let freshly imported messages take
         // priority over older batches on the next scheduler tick.
-        if (store.setting('importRevision') !== importRevision) break;
+        if (refresh || store.setting('importRevision') !== importRevision) break;
       }
     }
   } catch (error) {

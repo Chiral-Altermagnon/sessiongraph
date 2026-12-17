@@ -259,7 +259,7 @@ export function deriveHistory(
   db: DatabaseSync,
   session: Pick<Session, 'id' | 'forkID'>,
   rows: Iterable<Record<string, unknown>>,
-  options: { events: boolean }
+  options: { events: boolean; indexed?: ReadonlySet<number> }
 ) {
   const id = session.id;
   clear(db, id, !options.events);
@@ -456,6 +456,8 @@ export function deriveHistory(
         file.uri ?? null
       )
     );
+    turn = latestTurn;
+    if (options.indexed?.has(Number(row.rowid))) continue;
     // Keyword index: full prompts, replies and paths; tool output capped per fragment.
     // Text a harness injects (system messages, and tagged blocks such as reminders or
     // tool results inside a user message) is indexed with tool output, so it ranks
@@ -500,7 +502,6 @@ export function deriveHistory(
         normalize(index.tools.join('\n')),
         normalize(index.files.join('\n'))
       );
-    turn = latestTurn;
   }
   writer?.finish(DERIVED_VERSION);
   if (!writer)

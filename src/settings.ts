@@ -30,6 +30,7 @@ export function createSettings(callbacks: { publishing: () => void; change: (pat
       </section>
       <section id="settings-sources" role="tabpanel" aria-labelledby="settings-tab-sources" hidden><h3>Sources</h3><p class="settings-description">Choose the local apps to import. Expand History location under any harness to override its automatic discovery. Importing is read-only.</p>
         ${toggle('autoImport', 'Auto-import sessions', 'Refresh in the background while SessionGraph is running. Check T3 Code and OpenCode for changes every few seconds and all selected sources every minute.')}
+        <label class="setting-row settings-workspace-row" hidden><span><strong>Cloud workspace</strong><small>Connect workspaces with ssg login.</small></span><select class="settings-workspace"></select></label>
         <div class="setting-row settings-projects-row" hidden><span><strong>Cloud projects</strong><small class="settings-projects-status" role="status">Choose projects and repositories for this device.</small></span><button class="secondary-button settings-projects-open">Choose projects</button></div>
         <div class="settings-cloud-review settings-projects" hidden>
           <label class="setting-row"><span><strong>Share all sessions</strong><small>Includes future projects and sessions without a known project.</small></span><input type="checkbox" role="switch" class="settings-projects-all"/></label>

@@ -5,7 +5,7 @@ import { isAbsolute, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { addText, blankMessage, blankSession, digest, identity, project } from './common';
 import type { Candidate, ImportedMessage, SessionAdapter } from './types';
-import { hasTable, sqliteRevision, withLargeSqliteSnapshot, SqliteSnapshotChangedError } from './sqlite-snapshot';
+import { hasTable, sqliteRevision, withLargeSqliteSnapshot } from './sqlite-snapshot';
 import { eventFor, eventText, messageEvent } from '../events';
 import type { TimelineEvent } from '@sessiongraph/core/timeline';
 import type { SessionPullRequest } from '@sessiongraph/core/types';
@@ -328,14 +328,8 @@ export const t3CodeAdapter: SessionAdapter = {
   async discover() {
     const path = await databasePath();
     if (!path) return { sessions: [], projects: [], warnings: [], errors: ['T3 Code: History database unavailable.'] };
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await withLargeSqliteSnapshot(path, (db, databaseRevision) => hasTable(db, 'orchestration_v2_projection_threads')
-          ? discoverV2(db, path, databaseRevision) : discoverV1(db, path, databaseRevision));
-      } catch (error) {
-        if (!(error instanceof SqliteSnapshotChangedError) || attempt >= 2) throw error;
-      }
-    }
+    return withLargeSqliteSnapshot(path, (db, databaseRevision) => hasTable(db, 'orchestration_v2_projection_threads')
+      ? discoverV2(db, path, databaseRevision) : discoverV1(db, path, databaseRevision));
   },
   async read(candidate, cursor) {
     return withLargeSqliteSnapshot(candidate.locator.path, (db) => candidate.locator.format === 'v2'
