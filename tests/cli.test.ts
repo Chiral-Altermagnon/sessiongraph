@@ -89,6 +89,53 @@ test('CLI indexing interruption preserves committed work and resumes on the next
   assert.deepEqual(JSON.parse(resumed.out).data, { indexed: 3, total: 3 });
 });
 
+test('doctor and worker repair skip unselected sources and reserve whole-library scans for --deep', async t => {
+  const path = join(await directory(t), 'library with spaces.sqlite');
+  const store = new SessionGraphStore(path);
+  store.setting('selected', ['codex']);
+  // Leave a violation outside the settings table that only a full scan should find.
+  store.db.exec(`CREATE TABLE fixture (n INTEGER CHECK(n > 0));
+    PRAGMA ignore_check_constraints=ON; INSERT INTO fixture VALUES (-1);`);
+  store.close();
+  const unused = adapter('unused');
+  let probes = 0;
+  unused.detect = async () => { probes++; return true; };
+  const sources = [adapter('codex'), unused];
+  const quick = await fixtureCli(path, ['doctor'], sources);
+  assert.equal(quick.code, 0);
+  assert.match(quick.err, /Checking library/);
+  assert.match(quick.out, /Library settings checked/);
+  let repaired = false, output = '', errors = '';
+  const code = await runCli(['doctor', '--repair', '--json'], {
+    openLibrary: () => new LibraryService(new SessionGraphStore(path), sources),
+    manageWorker: async () => { repaired = true; },
+    stdout: s => output += s, stderr: s => errors += s,
+  });
+  assert.equal(code, 0);
+  assert.equal(repaired, true);
+  assert.equal(errors, '');
+  assert.equal(JSON.parse(output).data.ok, true);
+  const deep = await fixtureCli(path, ['doctor', '--deep'], sources);
+  assert.equal(deep.code, 1);
+  assert.match(deep.err, /Scanning the entire database/);
+  assert.match(deep.out, /database\tfailed\tCHECK constraint failed in fixture/);
+  assert.equal(probes, 0);
+});
+
+test('canceling a deep database check returns an interruption instead of a successful report', async t => {
+  const path = join(await directory(t), 'library.sqlite');
+  const controller = new AbortController();
+  let out = '', err = '';
+  const code = await runCli(['doctor', '--deep'], {
+    openLibrary: () => new LibraryService(new SessionGraphStore(path), []),
+    signal: controller.signal, stdout: s => out += s,
+    stderr: s => { err += s; if (s.includes('Scanning')) controller.abort(); },
+  });
+  assert.equal(code, 130);
+  assert.match(err, /interrupted/);
+  assert.equal(out, '');
+});
+
 test('clean Codex and Cursor sync is quiet and empty Hermes sessions preserve saved history', async t => {
   const dir = await directory(t), path = join(dir, 'library.sqlite'), codex = join(dir, 'codex'), cursor = join(dir, 'cursor'), hermes = join(dir, 'hermes');
   await mkdir(join(codex, 'sessions'), { recursive: true });

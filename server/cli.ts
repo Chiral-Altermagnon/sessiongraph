@@ -270,6 +270,7 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
     };
     if (filters.since !== undefined && filters.until !== undefined && filters.since > filters.until) invalid('--since must not be later than --until.');
     const paging = { limit: text('limit') ? pageLimit(Number(text('limit'))) : undefined, cursor };
+    if (command === 'doctor' && !json) stderr('Checking library…\n');
     library = io.openLibrary ? await io.openLibrary(path) : new LibraryService(new SessionGraphStore(path), (await import('./adapters')).adapters);
     let data: unknown;
     switch (command) {
@@ -351,8 +352,25 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
       case 'stats': data = library.getStats(filters, text('group-by'), paging); break;
       case 'graph': data = library.getGraph(filters); break;
       case 'doctor': {
-        const report = await library.diagnose();
-        if (options.repair) await reconcileWorker(library.store, manage, true);
+        const controller = new AbortController(), stop = () => controller.abort();
+        const progress = json ? undefined : (message: string) => stderr(message + '\n');
+        const started = performance.now();
+        const timer = progress && setInterval(() => progress(`Still checking… ${Math.floor((performance.now() - started) / 1000)}s elapsed`), 10_000);
+        if (options.deep) { process.once('SIGINT', stop); process.once('SIGTERM', stop); }
+        let report;
+        try {
+          report = await library.diagnose({
+            deep: !!options.deep, progress,
+            signal: io.signal ? AbortSignal.any([io.signal, controller.signal]) : controller.signal,
+          });
+        } finally {
+          clearInterval(timer);
+          process.off('SIGINT', stop); process.off('SIGTERM', stop);
+        }
+        if (options.repair) {
+          progress?.('Updating the sync worker…');
+          await reconcileWorker(library.store, manage, true);
+        }
         const status = syncStatus(library.store);
         if (automatic(library.store) || status.worker.error) {
           const ok = !status.worker.error && (!automatic(library.store) || !status.autoImport || status.worker.running || !!options.repair);

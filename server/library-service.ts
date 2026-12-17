@@ -1,6 +1,8 @@
 import type { Session } from '@sessiongraph/core/types';
+import { execFile } from 'node:child_process';
 import { basename, dirname, isAbsolute } from 'node:path';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { annotateGitCheckouts } from './git-checkouts';
 import { makeGraph, sessionEnd } from '@sessiongraph/core/layout';
 import { SessionGraphStore } from './store';
@@ -30,6 +32,31 @@ const summary = (s: Session, name?: string) => ({ id: s.id, title: s.title, sour
 const known = <T extends Record<string, unknown>>(value: T) => Object.fromEntries(Object.entries(value).filter(([, v]) => v !== null && v !== undefined)) as Partial<T>;
 const READ_HINT = 'Read a passage in context with read_session { id: session.id, around: passage.event }. Search inside one session with read_session { id, query }.';
 export type SessionInclude = 'files' | 'commits' | 'relationships';
+
+// SQLite's quick_check is synchronous and can read many gigabytes. Use a
+// separate process so the CLI can report elapsed time and cancel it.
+async function checkDatabase(store: SessionGraphStore, deep: boolean, signal?: AbortSignal) {
+  const file = store.db.location();
+  if (!deep || !file) {
+    const sql = deep ? 'PRAGMA quick_check' : 'PRAGMA quick_check(settings)';
+    return store.db.prepare(sql).all().map(row => String(row.quick_check));
+  }
+  // Use query_only: SQLite can skip CHECK constraints on a readOnly connection.
+  const scan = `
+    const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+    try {
+      db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=5000');
+      console.log(JSON.stringify(db.prepare('PRAGMA quick_check').all().map(row => row.quick_check)));
+    } finally { db.close(); }
+  `;
+  try {
+    const { stdout } = await promisify(execFile)(process.execPath, ['-e', scan, '--', file], { signal, windowsHide: true });
+    return JSON.parse(stdout) as string[];
+  } catch {
+    if (signal?.aborted) throw new LibraryError('INTERRUPTED', 'Database check interrupted.', 130);
+    throw new LibraryError('DATABASE_CHECK_FAILED', 'Could not complete the full database check.');
+  }
+}
 
 export class LibraryService {
   readonly importer: Importer;
@@ -395,14 +422,18 @@ export class LibraryService {
       return { graph: makeGraph(structuredClone(sessions), projects), filters };
     });
   }
-  async diagnose() {
-    const sources = await this.discoverSources(), checks: { name: string; ok: boolean; message: string }[] = [];
-    const integrity = this.store.db.prepare('PRAGMA quick_check').all();
-    checks.push({ name: 'database', ok: integrity.every(row => row.quick_check === 'ok'), message: integrity.map(row => String(row.quick_check)).join('; ') });
+  async diagnose(options: { deep?: boolean; signal?: AbortSignal; progress?: (message: string) => void } = {}) {
+    const selected = this.store.selected(), checks: { name: string; ok: boolean; message: string }[] = [];
+    if (options.deep) options.progress?.('Scanning the entire database. This can take several minutes. Press Ctrl+C to stop.');
+    const integrity = await checkDatabase(this.store, !!options.deep, options.signal);
+    const ok = integrity.length === 1 && integrity[0] === 'ok';
+    checks.push({ name: 'database', ok, message: ok ? options.deep ? 'Full database checked' : 'Library settings checked' : integrity.join('; ') });
+    if (selected.length) options.progress?.('Checking selected sources…');
+    const sources = await this.discoverSources(selected);
     for (const source of sources.sources.filter(s => s.selected)) checks.push({ name: source.id, ok: source.available && !source.error, message: source.error || (source.available ? 'Available' : 'History unavailable. Check the source path and permissions.') });
     const lock = this.store.db.prepare('SELECT pid,heartbeat FROM import_lock WHERE id=1').get();
-    return { ok: checks.every(c => c.ok), database: this.store.path, node: process.versions.node, configured: sources.configured, selected: this.store.selected(), autoImport: sources.autoImport,
+    return { ok: checks.every(c => c.ok), database: this.store.path, node: process.versions.node, configured: sources.configured, selected, autoImport: sources.autoImport,
       importLock: lock ? { pid: Number(lock.pid), heartbeat: Number(lock.heartbeat) } : null, checks,
-      next: !this.store.selected().length ? 'Run sessiongraph sources setup <source...>, then sessiongraph sync.' : checks.some(c => c.name !== 'database' && !c.ok) ? 'Run sessiongraph sync to retry.' : '' };
+      next: !selected.length ? 'Run ssg sources setup <source...>, then ssg sync --local.' : checks.some(c => c.name !== 'database' && !c.ok) ? 'Run ssg sync --local to retry.' : '' };
   }
 }

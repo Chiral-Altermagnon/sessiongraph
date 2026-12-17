@@ -142,7 +142,6 @@ to start at login (macOS launchd, Linux systemd user service, Windows Task Sched
 It checks T3 Code and OpenCode for changes every few seconds and refreshes all
 selected sources about once a minute. The desktop app and worker coordinate
 through the same library. Use `--data-dir` consistently for separate libraries.
-Run `ssg doctor --repair` to restore the worker after an installation issue.
 
 Only approved and currently selected sources are eligible. Use `ssg sync --configure`
 to review source approvals. Add `--semantic` with `--auto` to include saved
@@ -152,6 +151,14 @@ Workspace restrictions still apply. Interrupted transfers retry automatically.
 `--no-auto` switches a workspace to manual sync. Disabling the last automatic
 workspace removes the managed login worker. For local-only refresh, enable
 auto-import and keep the app open or run `ssg watch` in the foreground.
+
+## Diagnostics
+
+`ssg doctor` checks library settings, selected sources and sync health.
+Use `ssg doctor --repair` to restore the login worker from saved settings.
+For a full SQLite scan, run `ssg doctor --deep`. Large libraries can take
+several minutes. The terminal shows elapsed time; press Ctrl+C to stop.
+Use `--json` for a single structured report.
 
 ## Update
 
