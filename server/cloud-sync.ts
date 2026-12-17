@@ -6,9 +6,13 @@ import type { ImportedMessage } from './adapters/types';
 import { annotateGitCheckouts } from './git-checkouts';
 import { filterSessions, fingerprint, invalid, LibraryError } from './library-query';
 import type { SessionGraphStore } from './store';
+import { MODEL_KEY } from './semantic/model';
+import { semanticVersion } from './semantic/text';
+import { fromBlob } from './semantic/vectors';
+import type { LibraryService } from './library-service';
 
 interface Selection {
-  directory?: string; session?: string; sources?: string[]; dryRun: boolean; tools: boolean;
+  directory?: string; session?: string; sources?: string[]; dryRun: boolean; tools: boolean; semantic?: boolean;
   signal?: AbortSignal; progress?: (message: string) => void;
 }
 const origin = 'https://app.sessiongraph.ai';
@@ -26,11 +30,12 @@ const redact = (text: string) => text
 const checkpoint = (s: Session) => s.historyRevision || (s.coverage?.importedAt
   ? fingerprint(['legacy', s.revision, s.coverage.importedAt]) : undefined);
 
-function describe(s: Session, tools: boolean) {
+function describe(s: Session, tools: boolean, automatedProviders: Set<string>) {
   const session = {
     id: reference(s.id), source: s.source, title: redact(s.title).slice(0, 1024), created: Math.trunc(s.created),
     lastMessageAt: s.activity?.lastMessageAt == null ? null : Math.trunc(s.activity.lastMessageAt),
-    parentID: s.parentID && reference(s.parentID), forkID: s.forkID && reference(s.forkID),
+    parentID: s.parentID && reference(s.parentID), forkID: s.forkID && reference(s.forkID), origin: s.origin,
+    automatedProvider: automatedProviders.has(s.id) || undefined,
     linkedSessionIDs: s.linkedSessionIDs?.map(reference), project: s.checkout?.repository ?? fingerprint(['project', s.projectID]),
     repository: s.checkout?.repositoryLabel, model: s.model, tokens: s.tokens, cost: s.cost,
     coverage: s.coverage?.history === 'complete' ? 'complete' : 'partial', content: tools ? 'tools' : 'conversation',
@@ -91,6 +96,30 @@ function pack(store: SessionGraphStore, selected: Session, tools: boolean) {
 }
 
 interface Grant { url: string; headers: Record<string, string> }
+interface Policy { selected: string[]; access: 'conversation' | 'tools' | 'paused' }
+interface Checkpoint { revisions: (string | null)[]; indexed?: (string | null)[]; policy?: Policy }
+interface SemanticItem { id: string; revision: string; chunks: { vector: string; excerpt: string }[] }
+interface Transport {
+  check(ids: string[], semantic?: boolean): Promise<Checkpoint>;
+  start(data: unknown): Promise<{ ticket: string; uploads: Grant[] }>;
+  commit(ticket: string): Promise<{ saved: boolean }>;
+  put(grant: Grant, data: Buffer): Promise<void>;
+  index?(items: SemanticItem[]): Promise<{ indexed: number }>;
+}
+
+// Only export current, previously computed prompt vectors. Quantize each
+// normalized chunk independently; cosine similarity cancels the scale.
+function semanticChunks(store: SessionGraphStore, session: Session) {
+  const rows = store.db.prepare(`SELECT c.vector,c.text FROM semantic_chunks c JOIN semantic_sessions s ON s.session_id=c.session_id
+    WHERE s.session_id=? AND s.model=? AND s.version=? ORDER BY c.chunk`).all(session.id, MODEL_KEY, semanticVersion(session));
+  return rows.map(row => {
+    const vector = fromBlob(row.vector as Uint8Array);
+    const scale = 127 / Math.max(...vector.map(Math.abs));
+    const packed = Int8Array.from(vector, v => Math.round(v * scale));
+    return { vector: Buffer.from(packed.buffer).toString('base64'), excerpt: redact(String(row.text)).slice(0, 240) };
+  });
+}
+
 function client(token: string, signal?: AbortSignal) {
   const timeout = () => AbortSignal.any([AbortSignal.timeout(90000), ...(signal ? [signal] : [])]);
   async function post<T>(route: string, data: unknown): Promise<T> {
@@ -104,12 +133,14 @@ function client(token: string, signal?: AbortSignal) {
       // Checkpoints and commits for the same ticket are idempotent. A new
       // start, on the other hand, reserves more space in the workspace.
       if (route === 'start' || response.status < 500 || attempt >= 3)
-        throw cloudError(`Cloud ${route} failed (${response.status}). ${response.status === 401 ? 'Check SESSIONGRAPH_CLOUD_TOKEN.' : 'Run cloud sync again to resume.'}`);
+        throw cloudError(`Cloud ${route} failed (${response.status}). ${response.status === 401 ? 'Check SESSIONGRAPH_CLOUD_TOKEN.' : response.status === 403 ? 'Check token and client permissions.' : 'Retry to resume.'}`);
       await delay((200 + Math.random() * 200) * 2 ** attempt, undefined, { signal });
     }
   }
   return {
-    check: (ids: string[]) => post<{ revisions: (string | null)[] }>('check', { ids }),
+    check: (ids: string[], semantic?: boolean) => post<Checkpoint>('check', { ids, semantic }),
+    index: (items: SemanticItem[]) => post<{ indexed: number }>('index', { items, model: MODEL_KEY }),
+    report: (data: unknown) => post<{ settings: Policy & { autoImport: boolean } }>('client', data),
     start: (data: unknown) => post<{ ticket: string; uploads: Grant[] }>('start', data),
     commit: (ticket: string) => post<{ saved: boolean }>('commit', { ticket }),
     async put(grant: Grant, data: Buffer) {
@@ -121,14 +152,25 @@ function client(token: string, signal?: AbortSignal) {
   };
 }
 
-export async function cloudSync(store: SessionGraphStore, options: Selection, transport?: ReturnType<typeof client>) {
+export async function cloudSync(store: SessionGraphStore, options: Selection, transport?: Transport) {
   const { dryRun, tools, progress } = options;
-  const selected = filterSessions(store.allSessions(), options).filter(s => !options.session || s.id === options.session);
+  const all = store.allSessions();
+  // A provider copy may have no native parent. Keep the link distinct from ancestry.
+  const automatedProviders = new Set(all.flatMap(s => s.source === 't3-code' && (s.origin === 'automated' || s.parentID) ? s.linkedSessionIDs ?? [] : []));
+  const selected = filterSessions(all, options).filter(s => !options.session || s.id === options.session);
   if (options.session && !selected.length) invalid('Session not found in the selection.');
   const ready = selected.filter(s => checkpoint(s) && s.coverage?.history !== 'pending');
-  const result = { dryRun, tools, selected: selected.length, pending: selected.length - ready.length,
+  if (options.semantic && !store.setting<{ enabled: boolean }>('semantic')?.enabled)
+    invalid('Enable semantic search in SessionGraph settings before sharing its index.');
+  const result: { dryRun: boolean; tools: boolean; selected: number; pending: number; partial: number;
+    uploaded: number; unchanged: number; blocked?: number; semantic?: number } = {
+    dryRun, tools, selected: selected.length, pending: selected.length - ready.length,
+    ...(options.semantic ? { semantic: 0 } : {}),
     partial: ready.filter(s => s.coverage?.history !== 'complete').length, uploaded: 0, unchanged: 0 };
-  if (dryRun || !ready.length) return result;
+  if (dryRun || !ready.length) {
+    if (options.semantic) result.semantic = ready.filter(s => semanticChunks(store, s).length).length;
+    return result;
+  }
   const token = process.env.SESSIONGRAPH_CLOUD_TOKEN;
   if (!transport && !token) return invalid('Set SESSIONGRAPH_CLOUD_TOKEN to a workspace sync token.');
   const remote = transport ?? client(token!, options.signal);
@@ -136,8 +178,10 @@ export async function cloudSync(store: SessionGraphStore, options: Selection, tr
   try {
     for (let offset = 0; offset < sessions.length; offset += 100) {
       const batch = sessions.slice(offset, offset + 100);
-      const { revisions } = await remote.check(batch.map(s => reference(s.id)));
+      const { revisions, indexed, policy } = await remote.check(batch.map(s => reference(s.id)), options.semantic);
       if (revisions.length !== batch.length) throw cloudError('Invalid cloud checkpoint.');
+      if (options.semantic && (!indexed || indexed.length !== batch.length || !remote.index)) throw cloudError('Cloud indexing is unavailable.');
+      const allowed = (s: Session) => !policy || (policy.access !== 'paused' && (!tools || policy.access === 'tools') && policy.selected.includes(s.source ?? 'opencode'));
       // Pack one snapshot at a time on the shared SQLite connection, then
       // overlap network I/O. Drain in-flight uploads before closing the store.
       const pending = batch.entries();
@@ -146,7 +190,8 @@ export async function cloudSync(store: SessionGraphStore, options: Selection, tr
         for (const [index, session] of pending) {
           if (failed) return;
           options.signal?.throwIfAborted();
-          const info = describe(session, tools), previous = revisions[index];
+          if (!allowed(session)) { result.blocked = (result.blocked ?? 0) + 1; continue; }
+          const info = describe(session, tools, automatedProviders), previous = revisions[index];
           if (previous === info.revision) { result.unchanged++; continue; }
           const blocks = pack(store, session, tools);
           const parts = blocks.map(b => ({ bytes: b.length, sha256: sha(b) }));
@@ -161,10 +206,58 @@ export async function cloudSync(store: SessionGraphStore, options: Selection, tr
       const outcomes = await Promise.allSettled(Array.from({ length: Math.min(batch.length, 8) }, () =>
         worker().catch(error => { failed = true; throw error; })));
       for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
+      if (options.semantic && indexed && remote.index) {
+        const items: SemanticItem[] = [];
+        for (const [i, session] of batch.entries()) {
+          if (!allowed(session)) continue;
+          const { session: { id }, revision } = describe(session, tools, automatedProviders);
+          if (indexed[i] === revision && revisions[i] === revision) { result.semantic!++; continue; }
+          const chunks = semanticChunks(store, session);
+          if (chunks.length) items.push({ id, revision, chunks });
+        }
+        // Bound UTF-8 bytes, including non-ASCII excerpts and JSON escapes.
+        while (items.length) {
+          let size = Math.min(20, items.length);
+          while (Buffer.byteLength(JSON.stringify(items.slice(0, size))) > 94000) size--;
+          const group = items.splice(0, size);
+          if ((await remote.index(group)).indexed !== size) throw cloudError('Cloud did not confirm the semantic index.');
+          result.semantic! += size;
+        }
+      }
     }
   } catch (error) {
     if (error instanceof LibraryError) throw error;
     throw cloudError(`Cloud sync interrupted after ${result.uploaded} uploads. Run cloud sync again to resume.`);
   }
   return result;
+}
+
+export async function cloudConnect(library: LibraryService, options: { once: boolean; signal?: AbortSignal; progress?: (message: string) => void },
+  report = client(process.env.SESSIONGRAPH_CLOUD_TOKEN || '', options.signal).report) {
+  const { store } = library;
+  const supported = library.importer.adapters.map(a => a.id);
+  const state = () => ({ supported, selected: store.selected(), autoImport: store.autoImportEnabled() });
+  let connected = false;
+  do {
+    options.signal?.throwIfAborted();
+    const sent = state();
+    const { settings } = await report(sent);
+    if (typeof settings?.autoImport !== 'boolean' || !Array.isArray(settings.selected) ||
+      settings.selected.some(id => !supported.includes(id)) || new Set(settings.selected).size !== settings.selected.length)
+      throw cloudError('Unsupported remote source settings.');
+    if (settings.autoImport !== sent.autoImport || JSON.stringify(settings.selected) !== JSON.stringify(sent.selected)) {
+      try {
+        library.configureClient(settings.selected, settings.autoImport);
+        await report(state());
+        options.progress?.('Applied source settings.');
+      } catch (error) {
+        if (options.once || !(error instanceof LibraryError) || error.code !== 'IMPORT_BUSY') throw error;
+        options.progress?.('Import in progress. Retrying settings at the next check-in.');
+      }
+    }
+    if (options.once) return { selected: store.selected(), autoImport: store.autoImportEnabled(), access: settings.access };
+    if (!connected) options.progress?.('Connected. Checking for changes every five minutes. Press Ctrl+C to stop.');
+    connected = true;
+    await delay(300000, undefined, { signal: options.signal });
+  } while (true);
 }

@@ -21,12 +21,16 @@ export const globalOptions: Option[] = [flag('help', 'Show help (-h).'), flag('j
 const sessionArg = { name: 'session-id', required: true };
 const serverPort: Option = { name: 'port', type: 'integer', description: 'Local API port.', default: 4783 };
 export const commands: Command[] = [
+  { name: 'cloud connect', summary: 'Receive source and auto-import settings from your workspace using SESSIONGRAPH_CLOUD_TOKEN.', options: [
+    flag('yes', 'Allow this sync token’s owner to manage source selection and auto-import.'), flag('once', 'Check in once and exit.'),
+  ], effect:'configure', result:'{ selected, autoImport, access }', examples:['cloud connect --yes', 'cloud connect --yes --once'] },
   { name: 'cloud sync', summary: 'Preview or upload saved conversations to a private SessionGraph workspace. Uploads require SESSIONGRAPH_CLOUD_TOKEN.', options: [
     flag('all', 'Select all saved sessions.'), text('directory', 'Select a working directory and its descendants.'),
     text('session', 'Select one exact session ID.'), text('source','Filter by source ID.',{repeatable:true}),
     flag('tools','Include tool and file fragments.'), flag('dry-run','Preview the selection locally.'),
+    flag('semantic','Include saved prompt embeddings and short prompt excerpts for meaning-based search.'),
     flag('yes','Send the selected text and metadata to app.sessiongraph.ai.'),
-  ], effect:'upload', result:'{ dryRun, selected, pending, partial, uploaded, unchanged, tools }', examples:['cloud sync --directory . --dry-run','cloud sync --session codex:SESSION_ID --yes'] },
+  ], effect:'upload', result:'{ dryRun, selected, pending, partial, uploaded, unchanged, tools, semantic?, blocked? }', examples:['cloud sync --directory . --dry-run','cloud sync --session codex:SESSION_ID --yes'] },
   { name: 'serve', summary: 'Serve the library over HTTP on 127.0.0.1. Set SESSIONGRAPH_SERVER_PASSWORD to start.', options: [serverPort], effect: 'serve', result: 'Foreground REST server. --json prints the listening URL.', examples: ['serve', 'serve --port 0 --json'] },
   { name: 'mcp', summary: 'Start the session query MCP server on stdio.', options: [], effect: 'serve', result: 'MCP over stdin and stdout; exits when the client disconnects.', examples: ['mcp', 'mcp --data-dir /path/to/library'] },
   { name: 'api', summary: 'Send an authenticated GET to the local REST server.', args: { name: 'path', required: true }, options: [serverPort], effect: 'read', result: 'JSON from the running server.', examples: ['api /api/info', 'api "/v1/sessions?limit=5"'] },

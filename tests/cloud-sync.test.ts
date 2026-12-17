@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gunzipSync } from 'node:zlib';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
-import { cloudSync } from '../server/cloud-sync';
+import { cloudConnect, cloudSync } from '../server/cloud-sync';
+import { LibraryService } from '../server/library-service';
+import { codexAdapter } from '../server/adapters/codex';
+import { MODEL_KEY } from '../server/semantic/model';
+import { semanticVersion } from '../server/semantic/text';
 import { SessionGraphStore } from '../server/store';
 import { blankMessage, blankSession } from '../server/adapters/common';
 import { runCli } from '../server/cli';
@@ -16,6 +20,68 @@ test('cloud sync requires a selection and explicit intent before opening the lib
     assert.equal(status, 2);
     assert.equal(opened, false);
   }
+});
+
+test('client applies supported source settings atomically without clearing custom paths or sharing credentials', async t => {
+  const store = new SessionGraphStore(':memory:');
+  const service = new LibraryService(store, [codexAdapter]);
+  t.after(() => service.close());
+  store.setting('sourcePaths', { codex: '/private/custom' });
+  const seen: unknown[] = [];
+  const once = { once: true };
+  const settings = { access: 'paused' as const, selected: ['codex'], autoImport: true };
+  assert.deepEqual(await cloudConnect(service, once, async state => {
+    seen.push(state); return { settings };
+  }), settings);
+  assert.deepEqual(seen, [
+    { selected: [], supported: ['codex'], autoImport: false },
+    { selected: ['codex'], supported: ['codex'], autoImport: true },
+  ]);
+  await assert.rejects(cloudConnect(service, once, async () => ({
+    settings: { ...settings, selected: ['unrecognized'], autoImport: false },
+  })), /Unsupported/);
+  assert.equal(store.autoImportEnabled(), true);
+  assert.deepEqual(store.selected(), ['codex']);
+  assert.deepEqual(store.setting('sourcePaths'), { codex: '/private/custom' });
+});
+
+test('semantic export attaches current vectors to unchanged sessions, honors policy and excludes stale data', async t => {
+  const store = new SessionGraphStore(':memory:');
+  t.after(() => store.close());
+  store.setting('semantic', { enabled: true });
+  const candidate = { session: blankSession('codex', 'id'), locator: {}, revision: 'one' };
+  store.upsert(candidate);
+  store.replace(candidate, [blankMessage('a', 10, 'user')], false);
+  const session = store.getSession(candidate.session.id)!;
+  const vector = new Float32Array(768);
+  vector.set([0.5, -0.5]);
+  store.db.prepare('INSERT INTO semantic_sessions VALUES (?,?,?,?,?)').run(session.id, semanticVersion(session), MODEL_KEY, 1, 1);
+  store.db.prepare('INSERT INTO semantic_chunks VALUES (?,?,?,?)').run(session.id, 0, 'token=secret-value', Buffer.from(vector.buffer));
+  let revision: string | null = null;
+  const policy = { access: 'conversation' as const, selected: ['codex'] };
+  let writes = 0;
+  const transport = {
+    async check() { return { revisions: [revision], indexed: [null], policy }; },
+    async start(data: any) { revision = data.revision; return { ticket: 't', uploads: [{ url: 'local', headers: {} }] }; },
+    async put() {}, async commit() { return { saved: true }; },
+    async index(items: { revision: string; chunks: { vector: string; excerpt: string }[] }[]) {
+      writes++;
+      assert.equal(items[0].revision, revision);
+      assert.equal(items[0].chunks[0].excerpt, 'token=[redacted]');
+      assert.equal(Buffer.from(items[0].chunks[0].vector, 'base64').readInt8(1), -127);
+      return { indexed: items.length };
+    },
+  };
+  const options = { dryRun: false, tools: false };
+  await cloudSync(store, options, transport);
+  assert.equal(writes, 0);
+  assert.equal((await cloudSync(store, { ...options, semantic: true }, transport)).unchanged, 1);
+  assert.equal(writes, 1);
+  store.db.exec("UPDATE semantic_sessions SET version='old'");
+  assert.equal((await cloudSync(store, { ...options, semantic: true }, transport)).semantic, 0);
+  policy.selected = [];
+  assert.equal((await cloudSync(store, options, transport)).blocked, 1);
+  assert.equal(writes, 1);
 });
 
 test('private export masks credentials, skips excluded content and resumes by saved revision', async t => {

@@ -84,6 +84,13 @@ export class LibraryService {
     } finally { this.store.releaseImport(); }
     return { selected: this.store.selected(), paths: this.store.setting('sourcePaths') || {}, autoImport: this.store.autoImportEnabled(), historyRetained: true };
   }
+  configureClient(ids: string[], autoImport: boolean) {
+    this.validateSources(ids);
+    return this.configure(() => {
+      this.store.setting('selected', ids);
+      this.store.setting('autoImport', autoImport);
+    });
+  }
   async setupSources(ids: string[], options: { detected?: boolean; path?: string; defaultPath?: boolean; autoImport?: boolean } = {}) {
     this.validateSources(ids);
     if (options.detected && ids.length) invalid('Choose source IDs or --detected, not both.');

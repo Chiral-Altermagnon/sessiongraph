@@ -57,6 +57,18 @@ and supply it through `SESSIONGRAPH_CLOUD_TOKEN`. Repeat the selection with
 The next run skips unchanged sessions and resumes at session boundaries. Local
 `ssg sync` imports only from configured sources.
 
+For meaning-based search, enable semantic search in the app, wait for
+`ssg semantic status` to report ready, then add `--semantic` to preview and
+sync. It shares existing prompt vectors and short excerpts for selected,
+indexed sessions. Re-run after indexing new history.
+
+To manage this library from **Settings → Connections**, use a dedicated sync
+token per device and run `ssg cloud connect --yes`. Keep it running for
+five-minute check-ins, or add `--once` to apply settings and exit. The token
+owner can select supported sources and set auto-import. Source and upload
+restrictions apply on the server even while the client is offline. Use
+`cloud sync --yes` with a selection to upload conversations separately.
+
 ## Update
 
 Install the latest SessionGraph release:

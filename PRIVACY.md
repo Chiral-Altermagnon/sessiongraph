@@ -4,6 +4,10 @@
 
 ## Private workspace sync
 
+`ssg cloud connect --yes` reports supported and selected source IDs and auto-import state to the sync token's workspace. The token owner can configure those settings and restrict future uploads. Local history paths stay on the device. Stop the command to stop receiving changes, or revoke the token in the dashboard.
+
+`ssg cloud sync --semantic` adds existing prompt embeddings and short excerpts to an explicit export. The workspace uses a private query worker for meaning-based search. Clearing local search data only clears local copies.
+
 `ssg cloud sync` is a separate, opt-in export. `--dry-run` counts selected local sessions. `--yes` sends their conversation text and metadata (titles, times, source, model, usage, repository labels, hashed identifiers and links) to the workspace associated with your sync token. `--tools` includes file and tool fragments. Workspace members and their read tokens can read the shared records. Text can contain secrets, paths and code even after common token patterns are masked. Local purge and narrower selections leave previously uploaded sessions in the workspace. See the [CLI guide](docs/cli.md#private-workspace-sync).
 
 ## What a public graph shares
