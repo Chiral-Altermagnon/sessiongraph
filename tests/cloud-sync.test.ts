@@ -120,6 +120,48 @@ test('private export masks credentials, skips excluded content and resumes by sa
   assert.match(chunks[1], /Tool result/);
 });
 
+test('sync preserves exact provider identities and rejects a link change during export even when prompts are unchanged', async t => {
+  const store = new SessionGraphStore(':memory:');
+  t.after(() => store.close());
+  const providers = ['codex', 'opencode', 'claude-code'].map(source => blankSession(source, 'same'));
+  const thread = { ...blankSession('t3-code', 'same'), linkedSessionIDs: providers.map(s => s.id) };
+  const message = { ...blankMessage('u', 10, 'user'), fragments: [{ kind: 'You' as const, text: 'Same', time: 10 }] };
+  for (const session of [...providers, thread]) {
+    const candidate = { session, revision: 'one', locator: {} };
+    store.upsert(candidate); store.replace(candidate, [message], false);
+  }
+  const saved = new Map<string, string>();
+  const manifests = new Map<string, { id: string; linkedSessionIDs?: string[] }>();
+  const transport = {
+    async check(ids: string[]) { return { revisions: ids.map(id => saved.get(id) ?? null) }; },
+    async start({ session, revision }: { session: { id: string; source: string }; revision: string }) {
+      manifests.set(session.source, session);
+      saved.set(session.id, revision);
+      return { ticket: session.id, uploads: [{ url: 'fixture', headers: {} }] };
+    },
+    async put() {}, async commit() { return { saved: true }; },
+  };
+  const options = { tools: false, dryRun: false };
+  assert.equal((await cloudSync(store, { ...options, sources: ['codex'] }, transport)).uploaded, 1);
+  assert.deepEqual([...manifests.keys()], ['codex']);
+  assert.equal((await cloudSync(store, options, transport)).uploaded, 3);
+  const app = manifests.get('t3-code')!;
+  assert.deepEqual(app.linkedSessionIDs, providers.map(s => manifests.get(s.source!)!.id));
+  assert.equal(saved.size, 4);
+  assert.equal((await cloudSync(store, options, transport)).unchanged, 4);
+  const unlink = { session: { ...thread, linkedSessionIDs: [] }, revision: 'two', locator: {} };
+  await assert.rejects(cloudSync(store, { ...options, session: thread.id }, {
+    ...transport,
+    async check() {
+      store.replace(unlink, [message], false);
+      return { revisions: [null] };
+    },
+  }), /changed during export/);
+  assert.equal((await cloudSync(store, options, transport)).uploaded, 1);
+  assert.equal(manifests.get('t3-code')!.id, app.id);
+  assert.deepEqual(manifests.get('t3-code')!.linkedSessionIDs, []);
+});
+
 test('sync includes imported legacy history, skips pending discoveries and resumes after a failed upload', async t => {
   const store = new SessionGraphStore(':memory:');
   t.after(() => store.close());

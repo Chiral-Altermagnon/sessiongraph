@@ -47,8 +47,11 @@ Running `sessiongraph` alone opens the desktop app; `--browser` opens the local 
 ## Private workspace sync
 
 Preview a selection with `ssg cloud sync --directory . --dry-run`. Choose one
-of `--directory`, `--session` or `--all`; add `--source` to narrow it. A preview
-reports local counts including partial sessions and skipped pending histories.
+of `--directory`, `--session` or `--all`; add `--source` to select only histories
+recorded by that source. A preview counts saved histories, including partial
+sessions and skipped pending histories. When both a T3 thread and its linked
+provider history are selected, they sync separately. Cloud shows one conversation
+when exactly one thread claims that provider history and has a saved user prompt.
 
 Create a **Sync** token at [SessionGraph Cloud](https://app.sessiongraph.ai)
 and supply it through `SESSIONGRAPH_CLOUD_TOKEN`. Repeat the selection with

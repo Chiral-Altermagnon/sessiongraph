@@ -308,6 +308,16 @@ export function readSession(db: DatabaseSync, id: string) {
 }
 /** Whole-library read. Array rows (Node 24+) avoid building one 50-key object per session. */
 export function readSessions(db: DatabaseSync): Session[] {
+  // An import can commit between the link and session reads in another process.
+  if (db.isTransaction) return readSessionSnapshot(db);
+  db.exec('BEGIN');
+  try {
+    const sessions = readSessionSnapshot(db);
+    db.exec('COMMIT');
+    return sessions;
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+}
+function readSessionSnapshot(db: DatabaseSync): Session[] {
   const links = new Map<string, string[]>();
   for (const row of iterate(db, 'SELECT session_id, linked_session_id FROM linked_sessions ORDER BY session_id, position')) {
     const id = String(row.session_id), list = links.get(id);

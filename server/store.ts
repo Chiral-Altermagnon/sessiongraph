@@ -320,6 +320,8 @@ export class SessionGraphStore {
     const s = candidate.session, previous = saved?.session;
     const sameRevision = previous?.revision === candidate.revision;
     const metadata: Session = { ...s, model: s.model === 'Unknown model' ? previous?.model || s.model : s.model,
+      // Missing binding metadata is unknown. An explicit [] clears old links.
+      linkedSessionIDs: s.linkedSessionIDs ?? previous?.linkedSessionIDs,
       tokens: sameRevision ? previous!.tokens : s.tokens,
       cost: sameRevision ? previous!.cost : s.cost,
       usage: sameRevision ? previous!.usage : s.usage, importVersion: previous?.importVersion,
@@ -429,6 +431,7 @@ export class SessionGraphStore {
     const usage = summarizeUsage(candidate.session, usageMessages, partial);
     const historyRevision = this.stagedRevision(candidate, partial, reverse), previous = this.getSession(candidate.session.id);
     const s: Session = { ...candidate.session, tokens: usage.total, cost: usage.cost, usage, importVersion: IMPORT_METADATA_VERSION,
+      linkedSessionIDs: candidate.session.linkedSessionIDs ?? previous?.linkedSessionIDs,
       revision: candidate.revision, historyRevision, coverage: { history: partial ? 'partial' : 'complete', note, importedAt: Date.now() } };
     // A new source revision often carries identical history (metadata-only
     // events, whole-database fingerprints). Keep the saved rows, events,

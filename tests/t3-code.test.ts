@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { t3CodeAdapter } from '../server/adapters/t3-code';
 import { closeSqliteSnapshots } from '../server/adapters/sqlite-snapshot';
 import { Importer } from '../server/importer';
+import { LibraryService } from '../server/library-service';
 import { SessionGraphStore } from '../server/store';
 import { addText, blankMessage, blankSession, digest } from '../server/adapters/common';
 import { sessionMatchesSource, visibleSessions } from '../src/session-links';
@@ -186,6 +187,44 @@ test('T3 app threads replace only uniquely linked native sessions in the visible
     assert.equal(store.events(native.id, { filter: 'messages' }).selected?.text, 'Provider-only detail');
     assert.equal(visibleSessions([native, incomplete, child]).find(s => s.id === child.id)?.parentID, 't3-code:app');
   } finally { store.close(); }
+}));
+
+test('refresh keeps a recorded provider binding through unavailable metadata, but respects an explicit unlink', async () => fixture(async (_path, db) => {
+  db.exec(`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, default_provider TEXT, created_at TEXT, updated_at TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_provider_threads(thread_id TEXT, provider TEXT, payload_json TEXT);`);
+  db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,NULL,NULL,?)').run('app', 'p', 'Identical', 'claudeAgent', at, at, '{}');
+  db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?,?)').run('u', 'app', 1, 'user_message', 'completed', at, JSON.stringify({ text: 'Identical', startedAt: at }));
+  const bind = db.prepare('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?,?,?)');
+  const link = JSON.stringify({ nativeThreadRef: { driver: 'claudeAgent', nativeId: 'native', strength: 'strong' } });
+  const store = new SessionGraphStore(':memory:'), service = new LibraryService(store, [t3CodeAdapter]);
+  try {
+    const native = { ...blankSession('claude-code', 'native'), title: 'Identical', created: Date.parse(at) };
+    const prompt = blankMessage('u', native.created, 'user');
+    addText(prompt, 'Identical', 'You');
+    const candidate = { session: native, revision: 'native', locator: {} };
+    store.upsert(candidate); store.replace(candidate, [prompt], false);
+    const refresh = async (expected: number) => {
+      service.importer.sync(['t3-code']); await service.importer.settled();
+      assert.deepEqual(service.importer.status.errors, []);
+      assert.equal(store.library([], false).sessions.length, expected);
+      assert.equal(service.listSessions({}, { limit: 1 }).total, expected);
+      assert.equal(service.getStats().totals.sessions, expected);
+      assert.equal((await service.searchSessions('Identical')).total, expected);
+      assert.equal(service.listSessions({ raw: true }).total, 2);
+    };
+    await refresh(2); // Same prompt, title and time are not evidence of identity.
+    bind.run('app', 'claudeAgent', link);
+    bind.run('app', 'claudeAgent', link);
+    await refresh(1);
+    db.exec('ALTER TABLE orchestration_v2_projection_provider_threads RENAME TO unavailable');
+    await refresh(1);
+    await refresh(1);
+    assert.deepEqual(service.getSession('t3-code:app').linkedSessionIDs, [native.id]);
+    db.exec('DELETE FROM unavailable; ALTER TABLE unavailable RENAME TO orchestration_v2_projection_provider_threads');
+    await refresh(2);
+    assert.deepEqual(service.getSession('t3-code:app').linkedSessionIDs, []);
+  } finally { service.close(); }
 }));
 
 test('T3 OpenCode edit labels stay tool activity; real file paths and other providers retain file evidence', async () => fixture(async (path, db) => {

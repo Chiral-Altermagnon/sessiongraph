@@ -80,9 +80,9 @@ function aggregates(db: DatabaseSync, table: string, ids: string[], preferred = 
   return result;
 }
 
-function linkedSessions(db: DatabaseSync, ids: string[]): Map<string, string[]> {
+function linkedSessions(db: DatabaseSync, ids: string[]) {
+  if (!hasTable(db, 'orchestration_v2_projection_provider_threads')) return undefined;
   const links = new Map<string, string[]>();
-  if (!hasTable(db, 'orchestration_v2_projection_provider_threads')) return links;
   for (const batch of batches(ids)) {
     const placeholders = batch.map(() => '?').join(',');
     for (const row of db.prepare(`SELECT thread_id, provider,
@@ -142,6 +142,7 @@ function discoverV2(db: DatabaseSync, path: string, databaseRevision: string) {
   const items = aggregates(db, 'orchestration_v2_projection_turn_items', ids, 'ordinal');
   const links = linkedSessions(db, ids);
   const sessions: Candidate[] = [], projects = new Map<string, ReturnType<typeof project>>(), warnings: string[] = [];
+  if (!links) warnings.push('T3 Code provider links are unavailable. Previously recorded links are retained.');
   const readPullRequests = pullRequests(db);
   let unreadableMetadata = 0;
   for (const row of selected) {
@@ -158,10 +159,10 @@ function discoverV2(db: DatabaseSync, path: string, databaseRevision: string) {
     Object.assign(session, { title: string(row.title) || 'T3 Code thread', projectID: p.id, created,
       updated: time(row.updated_at) || created, archived: Boolean(row.archived_at),
       model: string(row.model) || 'Unknown model', provider: string(row.default_provider), agent: 'T3 Code',
-      linkedSessionIDs: links.get(nativeID) || [] });
+      linkedSessionIDs: links && (links.get(nativeID) || []) });
     // Reprocess saved V2 activity after fixing tool labels misread as file paths.
     const prs = readPullRequests?.(nativeID);
-    const revisionParts = [5, row.updated_at, counts.get(nativeID), items.get(nativeID), links.get(nativeID)];
+    const revisionParts = [5, row.updated_at, counts.get(nativeID), items.get(nativeID), links?.get(nativeID)];
     // Link mutations need not advance the thread timestamp.
     const revision = digest(prs ? [...revisionParts, prs] : revisionParts);
     sessions.push({ session, revision, pullRequests: prs, locator: { path, databaseRevision, threadID: nativeID, format: 'v2', metadataPartial: row.valid_payload ? '' : '1' } });

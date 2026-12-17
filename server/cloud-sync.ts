@@ -68,7 +68,10 @@ function pack(store: SessionGraphStore, selected: Session, tools: boolean) {
   store.db.exec('BEGIN');
   try {
     const current = store.getSession(selected.id);
-    if (!current || checkpoint(current) !== checkpoint(selected)) throw cloudError('History changed during export. Run cloud sync again.');
+    // Binding-only changes keep the same history revision.
+    if (!current || checkpoint(current) !== checkpoint(selected) ||
+      JSON.stringify(current.linkedSessionIDs) !== JSON.stringify(selected.linkedSessionIDs))
+      throw cloudError('History changed during export. Run cloud sync again.');
     for (const row of store.db.prepare('SELECT data FROM messages WHERE session_id=? ORDER BY ordinal').iterate(selected.id)) {
       const message: ImportedMessage = JSON.parse(String(row.data));
       if (!tools && message.role !== 'assistant' && message.role !== 'user') continue;
@@ -157,7 +160,11 @@ export async function cloudSync(store: SessionGraphStore, options: Selection, tr
   const all = store.allSessions();
   // A provider copy may have no native parent. Keep the link distinct from ancestry.
   const automatedProviders = new Set(all.flatMap(s => s.source === 't3-code' && (s.origin === 'automated' || s.parentID) ? s.linkedSessionIDs ?? [] : []));
-  const selected = filterSessions(all, options).filter(s => !options.session || s.id === options.session);
+  // Source filters on the visible library include linked app threads. An upload
+  // selection must only include histories from the explicitly named sources.
+  const selected = filterSessions(all, { directory: options.directory }).filter(s =>
+    (!options.sources?.length || options.sources.includes(s.source ?? 'opencode')) &&
+    (!options.session || s.id === options.session));
   if (options.session && !selected.length) invalid('Session not found in the selection.');
   const ready = selected.filter(s => checkpoint(s) && s.coverage?.history !== 'pending');
   if (options.semantic && !store.setting<{ enabled: boolean }>('semantic')?.enabled)
