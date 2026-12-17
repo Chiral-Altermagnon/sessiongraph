@@ -7,6 +7,9 @@ import { invalid, LibraryError, localPath, pageLimit, parseDate, type SessionFil
 import { commands, help, manifest, markdownDocs, parseCLI, resolveCommand } from './cli-schema';
 import type { AddressInfo } from 'node:net';
 import { updateCli, type CLIInstallation, type CLIUpdateResult } from './cli-update';
+import { choose, terminalCell as cell, terminalPrompt, validateSync, type Ask } from './sync-setup';
+import { automatic, reconcileWorker, runSync, syncStatus } from './cli-sync';
+import { workerManager, type ManageWorker } from './sync-worker';
 
 interface CLIOptions {
   version?: string;
@@ -14,19 +17,19 @@ interface CLIOptions {
   stderr?: (text: string) => void;
   openLibrary?: (path: string) => LibraryService | Promise<LibraryService>;
   confirm?: (message: string) => Promise<boolean>;
+  ask?: Ask;
+  manageWorker?: ManageWorker;
   signal?: AbortSignal;
   installation?: CLIInstallation;
   update?: (installation: CLIInstallation, version: string, progress: (message: string) => void) => Promise<CLIUpdateResult>;
   now?: number;
 }
-/** Escape recorded terminal control sequences in human output, preserving JSON data. */
-const cell = (value: unknown) => String(value ?? 'unknown').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
 const table = (headers: string[], rows: unknown[][]) => [headers.join('\t'), ...rows.map(row => row.map(cell).join('\t'))].join('\n');
 function human(command: string, data: any): string {
   if (command === 'login' || command === 'workspaces') return data.workspaces.length ? [
-    table(['SLUG', 'WORKSPACE', 'AUTO', 'EXPIRES', 'URL'], data.workspaces.map((w: any) =>
-      [w.slug, w.label, w.automatic ? 'on' : 'off', new Date(w.expires).toISOString().slice(0, 10), w.url])),
-    'Choose projects: ssg cloud projects --workspace SLUG --include . --yes',
+    table(['SLUG', 'WORKSPACE', 'SYNC', 'EXPIRES', 'URL'], data.workspaces.map((w: any) =>
+      [w.slug, w.label, w.automatic ? 'automatic' : w.configured ? 'manual' : 'not set up', new Date(w.expires).toISOString().slice(0, 10), w.url])),
+    data.workspaces.some((w: any) => w.configured) ? 'Run ssg sync to sync now or ssg sync --configure to change settings.' : 'Run ssg sync to choose what to synchronize.',
   ].join('\n') : 'No connected workspaces. Run ssg login.';
   if (command === 'logout') return `Disconnected ${cell(data.slug)}.`;
   const continuation = (value: { nextCursor?: string | null }) => value.nextCursor ? `\nNext page: --cursor ${value.nextCursor}` : '';
@@ -43,7 +46,7 @@ function human(command: string, data: any): string {
   if (command === 'sources list') return `${table(['SOURCE', 'SELECTED', 'AVAILABLE', 'SESSIONS', 'PATH'], data.sources.map((s: any) => [s.id, s.selected ? 'yes' : 'no', s.available ? 'yes' : 'no', s.sessions, s.path || '(automatic)']))}\nAuto-import: ${data.autoImport ? 'on' : 'off'}.`;
   if (command === 'sources setup' || command === 'sources remove') {
     const status = `Sources: ${data.selected.join(', ') || '(none)'}\nAuto-import: ${data.autoImport ? 'on' : 'off'}`;
-    return status + (command === 'sources remove' ? '\nSaved history kept.' : data.selected.length ? '\nRun sessiongraph sync to import sessions.' : '');
+    return status + (command === 'sources remove' ? '\nSaved history kept.' : data.selected.length ? '\nRun ssg sync --local to import sessions.' : '');
   }
   if (command === 'sources sync') return [
     `Imported ${data.imported}; unchanged ${data.unchanged}; failed ${data.failed}; discovered ${data.discovered}.`,
@@ -64,35 +67,47 @@ function human(command: string, data: any): string {
   }
   if (command === 'messages') return `${data.messages.map((m: any) => `[${cell(m.id)}] ${cell(m.role)} · ${m.time ? new Date(m.time).toISOString() : 'time unknown'}\n${m.fragments.map((f: any) => `${cell(f.kind)}: ${cell(f.text)}${f.truncated ? ' [truncated]' : ''}`).join('\n')}`).join('\n\n')}${continuation(data)}${data.partial ? '\nPartial history or truncated text. Use events for details.' : ''}`;
   if (command === 'index') return `${data.indexed.toLocaleString('en')} of ${data.total.toLocaleString('en')} sessions indexed.`;
-  if (command === 'cloud projects') {
+  if (command === 'projects') {
     const policy = data.policy;
     return [
       ...(data.published !== undefined ? [`${data.published} local project names in your Cloud picker.`] : []),
       policy ? policy.mode === 'all' ? 'Share all sessions is on.' : policy.mode === 'selected'
         ? `${policy.ids.length} approved projects. Other projects are private; their public links are revoked.`
-        : 'No project selection yet. Uploads are paused.' : 'Local projects. Use --status to check Cloud sharing.',
+          : 'No project selection yet. Uploads are paused.' : 'Local projects. Use --to SLUG to check workspace sharing.',
       table(['ID', 'PROJECT', 'SESSIONS', 'APPROVED', 'DIRECTORIES'], data.projects.map((p: any) => [
         p.id.slice(0, 12), p.label, p.sessions, !policy ? '—' : policy.mode === 'all' || policy.ids.includes(p.id) ? 'yes' : 'no', p.directories.join(', '),
       ])),
       `${data.unassigned} sessions without a project. Only Share all sessions includes them.`,
     ].join('\n');
   }
-  if (command === 'cloud auto') return [
-    `Auto-import: ${data.autoImport ? 'on' : 'off'}.`,
-    ...(data.workspace ? [`Workspace: ${cell(data.workspace)}`] : []),
-    data.cloud ? `Cloud sync: ${!data.autoImport || !data.cloud.sources.some((id: string) => data.selected.includes(id)) ? 'paused' : data.cloud.uploading ? 'syncing' : 'on'}. Approved sources: ${data.cloud.sources.map(cell).join(', ')}. Semantic: ${data.cloud.semantic ? 'on' : 'off'}.` : 'Cloud sync: off.',
-    ...(data.cloud?.syncedAt ? [`Last sync: ${new Date(data.cloud.syncedAt).toISOString()}`] : []),
-    ...(data.cloud?.blocked ? [`Blocked by workspace policy: ${data.cloud.blocked}.`] : []),
-    ...(data.cloud?.error ? [cell(data.cloud.error)] : []),
-    ...(data.autoImport ? ['Keep SessionGraph open or run ssg watch.'] : []),
+  if (command === 'status') return [
+    `${data.histories} local histories · ${data.selected.length} sources · auto-import ${data.autoImport ? 'on' : 'off'}`,
+    `Last refresh: ${data.lastImport ? new Date(data.lastImport).toISOString() : 'never'}`,
+    `Background worker: ${data.worker.running ? `running (PID ${data.worker.pid})` : 'stopped'}`,
+    ...(data.worker.error ? [cell(data.worker.error)] : []),
+    ...data.sources.filter((s: any) => s.error).map((s: any) => `${cell(s.id)}: ${cell(s.error)}`),
+    ...(data.workspaces.length ? [table(['WORKSPACE', 'MODE', 'STATE', 'SOURCES', 'LAST SYNC'], data.workspaces.map((w: any) =>
+      [w.slug, w.mode, w.state, w.sources.join(', ') || '—', w.syncedAt ? new Date(w.syncedAt).toISOString() : '—']))] : []),
+    ...data.workspaces.flatMap((w: any) => [
+      ...(w.error ? [`${cell(w.slug)}: ${cell(w.error)}`] : []),
+      ...(w.blocked ? [`${cell(w.slug)}: ${w.blocked} excluded by workspace policy.`] : []),
+    ]),
   ].join('\n');
-  if (command === 'cloud sync') return [
-    `${data.selected} saved sessions selected; ${data.partial} partial; ${data.pending} pending and skipped.`,
-    data.tools ? 'Conversation, file and tool text with session metadata.' : 'Conversation text with session metadata.',
-    ...(data.semantic !== undefined ? [`${data.semantic} sessions with semantic vectors and prompt excerpts.`] : []),
-    ...(data.blocked ? [`${data.blocked} skipped by client policy.`] : []),
-    data.dryRun ? 'Preview only. Use --yes to upload approved projects to app.sessiongraph.ai.' : `Uploaded ${data.uploaded}; unchanged ${data.unchanged}.`,
-  ].join('\n');
+  if (command === 'sync') {
+    const coverage = (w: any) => `${w.selected} selected · ${w.partial} partial · ${w.pending} pending and skipped`;
+    return [
+      ...(data.imported !== undefined ? [human('sources sync', data.workspaces.length ? { ...data, timings: undefined } : data)] : []),
+      ...(data.cancelled ? ['Workspace setup cancelled.'] : []),
+      ...(data.preview ? [`Local preview: ${coverage(data.preview)}`] : []),
+      ...data.workspaces.map((w: any) => [
+        `${cell(w.slug)} · ${w.mode}`, w.error ? cell(w.error) : w.selected === undefined ? '' : [
+          w.dryRun ? `Preview: ${w.selected - w.pending - w.unchanged} without a current checkpoint` : `${w.uploaded} uploaded · ${w.unchanged} unchanged`, coverage(w),
+          w.blocked ? `${w.blocked} excluded` : '', w.semantic !== undefined ? `${w.semantic} indexed` : '',
+        ].filter(Boolean).join(' · '),
+      ].filter(Boolean).join(': ')),
+      ...(data.serviceError ? [cell(data.serviceError)] : []),
+    ].join('\n');
+  }
   if (command === 'update') return data.updated ? `Updated SessionGraph from ${cell(data.previousVersion)} to ${cell(data.version)}.` : `SessionGraph ${cell(data.version)} is up to date.`;
   if (command === 'attachments') return `Inline attachment storage: ${data.store ? 'on' : 'off'}\n${data.blobs} saved blobs; ${data.bytes} bytes. Run sync to apply the choice to available sources.`;
   if (command === 'doctor') return `${data.ok ? 'OK' : 'Needs attention'} — ${cell(data.database)}\n${table(['CHECK', 'STATUS', 'DETAIL'], data.checks.map((c: any) => [c.name, c.ok ? 'ok' : 'failed', c.message]))}${data.next ? `\n${data.next}` : ''}`;
@@ -122,12 +137,20 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
       if (args.length && !target) invalid('Unknown documentation topic. Use sessiongraph commands.');
       const markdown = markdownDocs(target); emit({ markdown }, markdown); return 0;
     }
+    const ask = terminalPrompt(json, io.ask);
+    const manage = io.manageWorker ?? (io.installation ? workerManager(io.installation) : undefined);
+    if (command === 'sync') validateSync(options, ask);
     if (command === 'update') {
       if (options['data-dir']) invalid('update installs SessionGraph itself. Use index --data-dir to upgrade and index a library.');
       if (!io.installation) throw new LibraryError('UPDATE_INSTALLATION', 'Run ssg update from an installed SessionGraph CLI.');
       const progress = (message: string) => { if (!json) stderr(cell(message) + '\n'); };
-      emit(await (io.update ? io.update(io.installation, io.version || 'development', progress)
-        : updateCli(io.installation, io.version || 'development', { progress })));
+      const updated = await (io.update ? io.update(io.installation, io.version || 'development', progress)
+        : updateCli(io.installation, io.version || 'development', { progress }));
+      if (updated.updated && (!io.update || io.manageWorker)) {
+        try { await manage?.(databasePath(), 'restart'); }
+        catch { stderr('Update installed. Run ssg doctor --repair to restart background sync.\n'); }
+      }
+      emit(updated);
       return 0;
     }
     if (command === 'sources purge') {
@@ -140,39 +163,48 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
     const port = Number(text('port') ?? 4783);
     const directory = text('data-dir');
     const path = databasePath(directory ? { ...process.env, SESSIONGRAPH_DATA_DIR: localPath(directory) } : process.env);
-    const slug = text('workspace');
+    const slug = text('to');
     if (['login', 'logout', 'workspaces'].includes(command)) {
       const { identifyLegacy, logout, workspaceList } = await import('./cloud-workspaces');
       library = io.openLibrary ? await io.openLibrary(path) : new LibraryService(new SessionGraphStore(path), []);
       const { store } = library;
       if (command === 'login') {
         const { login } = await import('./cloud-login');
+        const wasAutomatic = automatic(store);
         const workspaces = await login(store, {
           noBrowser: !!options['no-browser'], signal: io.signal,
           show: (url, code) => stderr(`Approve sign-in on this computer. Match code ${code} in your browser:\n${url}\n`),
         });
+        if (wasAutomatic && !automatic(store)) await reconcileWorker(store, manage);
         emit({ workspaces });
       } else {
         await identifyLegacy(store, io.signal);
-        if (command === 'logout') emit(await logout(store, slug, io.signal));
-        else emit({ workspaces: workspaceList(store) });
+        if (command === 'logout') {
+          const list = workspaceList(store);
+          let selected = args[0];
+          if (!selected && list.length > 1 && ask)
+            selected = list[(await choose(ask, 'Disconnect which workspace?', list.map(w => w.slug)))[0]].slug;
+          const wasAutomatic = list.some(w => (!selected || w.slug === selected) && w.automatic);
+          try { emit(await logout(store, selected, io.signal)); }
+          finally {
+            if (wasAutomatic && !automatic(store)) {
+              const error = await reconcileWorker(store, manage);
+              if (error) stderr(error + '\n');
+            }
+          }
+        } else emit({ workspaces: workspaceList(store) });
       }
       return 0;
     }
-    if (command === 'cloud projects') {
-      const { projectInventory, selectProjects, changeProjects, allWarning } = await import('./cloud-projects');
+    if (command === 'projects') {
+      const { projectInventory, changeProjects, allWarning } = await import('./cloud-projects');
       const { cloudClient } = await import('./cloud-sync');
-      const include = options.include as string[] | undefined;
-      const changes = [include, options.none, options.all, options.publish, options['clear-catalog']].filter(Boolean).length;
-      if (changes + Number(!!options.status) > 1) invalid('Choose one project action. Repeat --include for multiple projects.');
-      if (options.all) stderr(allWarning + '\n');
-      if (!!options.all !== !!options['confirm-all']) invalid('Sharing all sessions requires --all --confirm-all --yes.');
-      if (!!changes !== !!options.yes) invalid('Use --yes with a project change. Omitted projects become private and their public links expire.');
+      const changes = [options.publish, options['clear-catalog']].filter(Boolean).length;
+      if (changes > 1 || !!changes !== !!options.yes) invalid('Choose one picker change and confirm it with --yes.');
       library = io.openLibrary ? await io.openLibrary(path) : new LibraryService(new SessionGraphStore(path, { readOnly: true }), []);
       const { destination } = await import('./cloud-workspaces');
-      const token = changes || options.status || slug ? destination(library.store, slug).token : undefined;
+      const token = changes || slug ? destination(library.store, slug).token : undefined;
       const inventory = await projectInventory(library.store);
-      const projects = include ? selectProjects(inventory, include) : [];
       if (!token) { emit(inventory); return 0; }
       const request = cloudClient(token, io.signal).projects;
       let policy = await request();
@@ -180,46 +212,20 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
       if (!changes) {
         if (policy.mode === 'all') stderr(allWarning + '\n');
         emit({ ...inventory, policy });
-      } else if (options.publish || options['clear-catalog']) {
+      } else {
         const catalog = options.publish ? inventory.projects.map(({ id, label }) => ({ id, label })) : [];
         policy = await changeProjects(request, { version, catalog });
         emit({ ...inventory, policy, published: catalog.length });
-      } else {
-        policy = await changeProjects(request, { version, selection: options.all
-          ? { mode: 'all', confirmed: true } : { mode: 'selected', projects } });
-        emit({ ...inventory, policy });
       }
       return 0;
     }
-    if (command === 'cloud auto') {
-      const action = args[0] ?? 'status';
-      if (!['on', 'off', 'status'].includes(action) || action !== 'on' && (options.semantic || options.yes))
-        invalid('Choose cloud auto on --yes, off or status.');
-      if (action === 'on' && !options.yes)
-        invalid('Use --yes to sync existing and future conversations from selected sources.');
-    }
-    if (command === 'cloud connect') {
+    if (command === 'sources connect') {
       if (!options.yes) invalid('Use --yes to allow remote source and auto-import settings for this library.');
       const { cloudClient, cloudConnect } = await import('./cloud-sync');
       const { destination } = await import('./cloud-workspaces');
       library = io.openLibrary ? await io.openLibrary(path) : new LibraryService(new SessionGraphStore(path), (await import('./adapters')).adapters);
       const client = cloudClient(destination(library.store, slug).token, io.signal);
       emit(await cloudConnect(library, { once: !!options.once, signal: io.signal, progress: json ? undefined : message => stderr(cell(message) + '\n') }, client.report));
-      return 0;
-    }
-    if (command === 'cloud sync') {
-      const { cloudClient, cloudSync } = await import('./cloud-sync');
-      const { destination } = await import('./cloud-workspaces');
-      if ([options.all,options.selected,options.session,options.directory].filter(Boolean).length !== 1) invalid('Choose --selected, --all, --session or --directory.');
-      if (!!options.yes === !!options['dry-run']) invalid('Choose --dry-run or --yes.');
-      library = io.openLibrary ? await io.openLibrary(path) : new LibraryService(new SessionGraphStore(path, { readOnly:true }), []);
-      const client = options.yes || options.selected || slug ? cloudClient(destination(library.store, slug).token, io.signal) : undefined;
-      emit(await cloudSync(library.store, {
-        directory: text('directory') && localPath(text('directory')!), session: text('session'), sources: options.source as string[] | undefined,
-        dryRun: !!options['dry-run'], tools: !!options.tools, semantic: !!options.semantic, signal: io.signal,
-        selectedOnly: !!options.selected || !!slug, warning: message => stderr(cell(message) + '\n'),
-        progress: json ? undefined : message => stderr(cell(message) + '\n'),
-      }, client));
       return 0;
     }
     if (command === 'api') {
@@ -267,18 +273,14 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
     library = io.openLibrary ? await io.openLibrary(path) : new LibraryService(new SessionGraphStore(path), (await import('./adapters')).adapters);
     let data: unknown;
     switch (command) {
-      case 'cloud auto': {
-        const { backgroundStatus, configureCloud } = await import('./background-cloud');
-        const { workspace } = await import('./cloud-workspaces');
-        workspace(library.store, slug);
-        data = args[0] === 'on' || args[0] === 'off'
-          ? await configureCloud(library.store, args[0] === 'on' ? library.store.selected() : null, !!options.semantic,
-              undefined, undefined, warning => stderr(warning + '\n'), slug)
-          : backgroundStatus(library.store, slug);
-        break;
+      case 'status': data = syncStatus(library.store, slug); break;
+      case 'sync': {
+        const result = await runSync(library, options, { ask, manage, signal: io.signal, progress: json ? undefined : message => stderr(cell(message) + '\n') });
+        emit(result);
+        return ('failed' in result && result.failed || 'serviceError' in result && result.serviceError || result.workspaces.some(w => 'error' in w && w.error)) ? 1 : 0;
       }
       case 'watch': {
-        if (!library.store.autoImportEnabled() || !library.store.selected().length)
+        if ((!library.store.autoImportEnabled() || !library.store.selected().length) && !automatic(library.store))
           invalid('Choose sources and enable auto-import first: ssg sources setup t3-code opencode --auto-import on');
         const { BackgroundSync } = await import('./background-sync');
         const watcher = new BackgroundSync(library.importer, { progress: json ? undefined : message => stderr(cell(message) + '\n') });
@@ -348,7 +350,20 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
       case 'relationships': data = library.getRelationships(args[0], paging); break;
       case 'stats': data = library.getStats(filters, text('group-by'), paging); break;
       case 'graph': data = library.getGraph(filters); break;
-      case 'doctor': data = await library.diagnose(); break;
+      case 'doctor': {
+        const report = await library.diagnose();
+        if (options.repair) await reconcileWorker(library.store, manage, true);
+        const status = syncStatus(library.store);
+        if (automatic(library.store) || status.worker.error) {
+          const ok = !status.worker.error && (!automatic(library.store) || !status.autoImport || status.worker.running || !!options.repair);
+          report.checks.push({ name: 'background', ok, message: status.worker.error || (ok ? 'Configured' : 'Stopped. Run ssg doctor --repair.') });
+        }
+        for (const w of status.workspaces) if (w.state === 'expired' || w.error)
+          report.checks.push({ name: w.slug, ok: false, message: w.state === 'expired' ? 'Expired. Run ssg login.' : w.error! });
+        report.ok = report.checks.every(c => c.ok);
+        data = report;
+        break;
+      }
       default: return invalid('Unknown command.');
     }
     if (windowCursor) {

@@ -6,6 +6,7 @@ import { fingerprint, invalid, LibraryError } from './library-query';
 import { MODEL_KEY } from './semantic/model';
 import { semanticVersion } from './semantic/text';
 import type { SessionGraphStore } from './store';
+import { activeLease } from './sync-lease';
 import { changeConnections, clearWorkspace, connections, credential, destination, legacy, progressKey, readToken,
   workspace, workspaceList, type Configuration } from './cloud-workspaces';
 
@@ -56,16 +57,17 @@ export async function configureCloud(store: SessionGraphStore, sources: string[]
   const previous = legacy(store);
   const target = workspace(store, slug);
   const generation = store.setting('cloudGeneration');
-  const next = sources && { id: target?.key ?? randomUUID(), sources, semantic };
+  const next: Configuration | null = sources && { id: target?.key ?? randomUUID(), sources, semantic };
   if (next) {
     if (target || previous) token = readToken(store, target?.key ?? previous!.id);
     if (!token) invalid('Run ssg login to connect a workspace.');
-    if (!sources.length || sources.some(id => !store.selected().includes(id))) invalid('Choose saved import sources first.');
+    if (!next.sources.length || next.sources.some(id => !store.selected().includes(id))) invalid('Choose saved import sources first.');
     if (semantic && !store.setting<{ enabled: boolean }>('semantic')?.enabled) invalid('Enable local semantic search first.');
     // Verify sync permission without sending any session IDs or text.
     try {
       const projects = await (verify ?? cloudClient(token, AbortSignal.timeout(15_000)).projects)();
       if (projects.mode === 'unconfigured' || projects.mode === 'selected' && !projects.ids.length) invalid(chooseProjects);
+      next.projects = projects.mode === 'all' ? 'all' : projects.ids.length;
       if (projects.mode === 'all') warn?.(allWarning);
     } catch (error) {
       if (error instanceof LibraryError) throw error;
@@ -76,7 +78,9 @@ export async function configureCloud(store: SessionGraphStore, sources: string[]
   if (target) {
     changeConnections(store, generation, list => {
       if (next?.sources.some(id => !store.selected().includes(id))) invalid('Source settings changed. Try again.');
-      list.find(w => w.id === target.id)!.auto = next ?? undefined;
+      const entry = list.find(w => w.id === target.id)!;
+      entry.auto = next ?? undefined;
+      entry.manual = undefined;
       if (next) store.setting('autoImport', true);
       clearWorkspace(store, target.id);
     });
@@ -146,7 +150,7 @@ class WorkspaceUpload {
 
   private selection() {
     const config = this.space ? connections(this.store).find(w => w.id === this.space)?.auto : legacy(this.store);
-    if (!config || !this.store.autoImportEnabled()) return;
+    if (!config || !this.store.autoImportEnabled() || activeLease(this.store, 'foregroundSync')) return;
     const sources = this.store.selected().filter(id => config.sources.includes(id));
     if (!sources.length) return;
     const semantic = config.semantic && this.store.setting<{ enabled: boolean }>('semantic')?.enabled === true;
@@ -198,33 +202,43 @@ class WorkspaceUpload {
     signal: AbortSignal, current: () => boolean) {
     const { store } = this;
     const token = readToken(store, id);
-    const rows = this.space ? store.db.prepare('SELECT session_id,stamp FROM workspace_checkpoints WHERE workspace=?').all(this.space)
-      : store.db.prepare('SELECT session_id,stamp FROM cloud_checkpoints').all();
-    const saved = new Map(rows.map(row => [row.session_id, row.stamp]));
-    const vectors = semantic ? new Map(store.db.prepare('SELECT session_id,version FROM semantic_sessions WHERE model=? AND chunks>0')
-      .all(MODEL_KEY).map(row => [row.session_id, row.version])) : undefined;
-    const pending = new Map<string, string>();
-    return cloudSync(store, { dryRun: false, tools: false, sources, semantic, signal, background: {
-      current,
-      pending: (session, revision) => {
-        // Embeddings may finish later than their conversation.
-        const indexed = vectors && vectors.get(session.id) === semanticVersion(session);
-        const stamp = fingerprint([id, revision, session.directory, indexed ? MODEL_KEY : null]);
-        if (saved.get(session.id) === stamp) return false;
-        if (!pending.size) store.setting(this.progress, { syncedAt: store.setting<Progress>(this.progress)?.syncedAt, uploading: true });
-        pending.set(session.id, stamp);
-        return true;
-      },
-      confirmed: ids => {
-        const save = store.db.prepare(this.space
-          ? 'INSERT OR REPLACE INTO workspace_checkpoints SELECT ?,id,? FROM sessions WHERE id=?'
-          : 'INSERT OR REPLACE INTO cloud_checkpoints SELECT id,? FROM sessions WHERE id=?');
-        store.db.exec('BEGIN IMMEDIATE');
-        try {
-          if (current()) for (const sessionID of ids) save.run(...(this.space ? [this.space] : []), pending.get(sessionID)!, sessionID);
-          store.db.exec('COMMIT');
-        } catch (error) { store.db.exec('ROLLBACK'); throw error; }
-      },
-    } }, this.transport ?? cloudClient(token, signal));
+    const checkpoints = syncCheckpoints(store, this.space, id, semantic, current);
+    return cloudSync(store, { dryRun: false, tools: false, sources, semantic, signal, checkpoints }, this.transport ?? cloudClient(token, signal));
   }
+}
+
+/** Manual sync verifies remote revisions too, then leaves the watcher the
+ * same durable acknowledgements as a completed background pass. */
+export function syncCheckpoints(store: SessionGraphStore, space: string, id: string, semantic: boolean,
+  current: () => boolean, mode: 'background' | 'manual' | 'preview' = 'background'): NonNullable<Parameters<typeof cloudSync>[1]['checkpoints']> {
+  const rows = mode === 'manual' ? [] : space ? store.db.prepare('SELECT session_id,stamp FROM workspace_checkpoints WHERE workspace=?').all(space)
+    : store.db.prepare('SELECT session_id,stamp FROM cloud_checkpoints').all();
+  const saved = new Map(rows.map(row => [row.session_id, row.stamp]));
+  const vectors = semantic ? new Map(store.db.prepare('SELECT session_id,version FROM semantic_sessions WHERE model=? AND chunks>0')
+    .all(MODEL_KEY).map(row => [row.session_id, row.version])) : undefined;
+  const pending = new Map<string, string>();
+  const progress = progressKey(space);
+  return {
+    current, foreground: mode !== 'background',
+    pending: (session, revision) => {
+      // Embeddings may finish later than their conversation.
+      const indexed = vectors && vectors.get(session.id) === semanticVersion(session);
+      const stamp = fingerprint([id, revision, session.directory, indexed ? MODEL_KEY : null]);
+      if (saved.get(session.id) === stamp) return false;
+      if (mode === 'preview') return true;
+      if (!pending.size) store.setting(progress, { syncedAt: store.setting<Progress>(progress)?.syncedAt, uploading: true });
+      pending.set(session.id, stamp);
+      return true;
+    },
+    confirmed: ids => {
+      const save = store.db.prepare(space
+        ? 'INSERT OR REPLACE INTO workspace_checkpoints SELECT ?,id,? FROM sessions WHERE id=?'
+        : 'INSERT OR REPLACE INTO cloud_checkpoints SELECT id,? FROM sessions WHERE id=?');
+      store.db.exec('BEGIN IMMEDIATE');
+      try {
+        if (current()) for (const sessionID of ids) save.run(...(space ? [space] : []), pending.get(sessionID)!, sessionID);
+        store.db.exec('COMMIT');
+      } catch (error) { store.db.exec('ROLLBACK'); throw error; }
+    },
+  };
 }

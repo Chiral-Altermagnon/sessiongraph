@@ -4,9 +4,9 @@ import { cloudClient, cloudOrigin } from './cloud-sync';
 import { invalid, LibraryError } from './library-query';
 import type { SessionGraphStore } from './store';
 
-export interface Configuration { id: string; sources: string[]; semantic: boolean }
+export interface Configuration { id: string; sources: string[]; semantic: boolean; projects?: 'all' | number }
 export interface Workspace { id: string; slug: string; label: string; expires: number }
-interface Connection extends Workspace { key: string; auto?: Configuration }
+export interface Connection extends Workspace { key: string; auto?: Configuration; manual?: Configuration }
 interface Grant extends Workspace { token?: string; digest?: string }
 export const connections = (store: SessionGraphStore) => store.setting<Connection[]>('cloudWorkspaces') ?? [];
 export const legacy = (store: SessionGraphStore) => store.setting<Configuration | null>('cloudAuto');
@@ -20,8 +20,8 @@ export function readToken(store: SessionGraphStore, key: string) {
   catch { throw new LibraryError('CLOUD_SYNC', 'Could not read the saved credential. Run ssg login again.'); }
 }
 export function workspaceList(store: SessionGraphStore) {
-  return connections(store).map(({ id, slug, label, expires, auto }) => ({
-    id, slug, label, expires, automatic: !!auto, url: `${cloudOrigin}/${slug}/sessions`,
+  return connections(store).map(({ id, slug, label, expires, auto, manual }) => ({
+    id, slug, label, expires, automatic: !!auto, configured: !!(auto || manual), url: `${cloudOrigin}/${slug}/sessions`,
   }));
 }
 export function workspace(store: SessionGraphStore, slug?: string) {
@@ -31,7 +31,7 @@ export function workspace(store: SessionGraphStore, slug?: string) {
     if (!match) invalid('Unknown workspace. Use ssg workspaces to see connected slugs or ssg login to connect.');
     return match;
   }
-  if (list.length > 1 || list.length && legacy(store)) invalid('Choose --workspace SLUG. See ssg workspaces.');
+  if (list.length > 1 || list.length && legacy(store)) invalid('Choose a workspace. See ssg workspaces.');
   return list[0] as Connection | undefined;
 }
 export function destination(store: SessionGraphStore, slug?: string) {
@@ -101,13 +101,19 @@ export function saveGrants(store: SessionGraphStore, generation: string | undefi
           store.db.prepare(`INSERT OR REPLACE INTO workspace_checkpoints
             SELECT ?,session_id,stamp FROM cloud_checkpoints`).run(id);
           store.db.exec('DELETE FROM cloud_checkpoints');
-        } else if (prior?.key === key) next.auto = prior.auto;
+        } else if (prior?.key === key) {
+          next.auto = prior.auto;
+          next.manual = prior.manual;
+        }
         else if (prior) {
           retired.push(prior.key);
           clearWorkspace(store, id);
         }
         if (prior) list.splice(list.indexOf(prior), 1, next);
-        else list.push(next);
+        else {
+          list.push(next);
+          store.setting('syncLocalOnly', false);
+        }
       }
     });
   } catch (error) {

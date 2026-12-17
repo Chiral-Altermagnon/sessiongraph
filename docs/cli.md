@@ -1,7 +1,7 @@
 # CLI guide
 
-Use `sessiongraph` or `ssg` to query your local library. Run `sync` separately
-to import updates. Exact commands, options, defaults, and result schemas come
+Use `sessiongraph` or `ssg` to query your local library. Run `sync --local`
+to import updates locally. Exact commands, options, defaults, and result schemas come
 from the CLI itself, generated from [server/cli-schema.ts](../server/cli-schema.ts):
 
 ```sh
@@ -46,127 +46,112 @@ Running `sessiongraph` alone opens the desktop app; `--browser` opens the local 
 
 ## Private workspace sync
 
-Run `ssg login` and approve one or more workspaces in your browser on this
-computer. Match the code shown in your terminal. Use `--no-browser` to open
-the printed URL yourself. `ssg workspaces` lists connected workspaces, URLs,
-automatic sync settings and credential expiry dates. Signing in does not start
-uploads. Choose projects for each workspace before the first upload.
-
-The workspace slug is the first part of its Cloud URL: `personal` in
-`https://app.sessiongraph.ai/personal/sessions`. Use `--workspace SLUG` on
-Cloud commands when you have multiple workspaces. For example, to sync all
-projects to Personal and two repositories to Work:
-
 ```sh
 ssg login
-ssg workspaces
-ssg cloud projects --workspace personal --all --confirm-all --yes
-ssg cloud projects --workspace work --include . --include ../another-work-repo --yes
-ssg cloud sync --workspace personal --selected --dry-run
-ssg cloud sync --workspace work --selected --dry-run
-ssg cloud auto on --workspace personal --yes
-ssg cloud auto on --workspace work --yes
-ssg watch
+ssg sync
 ```
 
-One watcher serves both workspaces. For a one-time import use
-`ssg cloud sync --workspace work --selected --yes` instead of enabling
-automatic uploads. `ssg cloud auto off --workspace work` stops only Work.
-`ssg logout --workspace work` also removes the saved login and revokes the
-device's access to Work. In scripts, a dedicated Sync token in
-`SESSIONGRAPH_CLOUD_TOKEN` can still be used with a library without a saved login.
+1. **Sign in.** Match the terminal code in your browser on this computer and approve
+   access to one or more workspaces. Use `ssg login --no-browser` to open the URL yourself.
+2. **Choose what to sync.** In the terminal, choose a workspace or local only.
+   On a fresh library, select detected sources to import. Choose all sessions
+   or select projects and sources, pick automatic or manual sync, and review
+   the summary before confirming. All sessions includes future projects and
+   sessions without a known project.
 
-With a single workspace, you can omit `--workspace`:
+Later `ssg sync` runs refresh the library once and sync **every configured workspace**
+without prompting, including manual ones. A newly connected workspace waits for setup.
+Use `ssg sync --configure` to add another destination or change settings.
+Each workspace has its own source approvals, project selection and checkpoints.
+
+`ssg workspaces` lists slugs, URLs, sync modes and login expiry dates. Use
+the first part of the workspace URL (`personal` in `/personal/sessions`) with `--to`.
 
 ```sh
-ssg cloud projects
-ssg cloud projects --include . --include ../another-work-repo --yes
-ssg cloud projects --status
-ssg cloud sync --selected --dry-run
-ssg cloud sync --selected --yes
+ssg sync --local                  # Refresh local history only
+ssg sync --dry-run                # Preview saved histories without importing or uploading
+ssg sync --to work                # Run only Work
+ssg sync --to work --configure    # Edit Work
+ssg status                        # Check refresh, worker and workspace health
+ssg logout work                   # Revoke this device's access to Work
 ```
 
-`cloud projects` lists local IDs, directories and session counts. Use an ID or
-directory with `--include`. The list **replaces** this token's selection. Git
+### Scripting
+
+Use `--json` for structured output. Scripts and JSON runs skip prompts. Configure
+local sources with `ssg sources setup` first. For example, to sync all sessions
+to Personal automatically and two projects to Work manually:
+
+```sh
+ssg sync --to personal --all --auto --yes
+ssg sync --to work --include . --include ../another-work-repo --yes
+ssg sync --to work --dry-run --json
+ssg sync --json
+```
+
+`ssg projects` lists local IDs, directories and session counts. Use an ID or
+directory with `--include`. The list **replaces** this device's selection. Git
 worktrees and clones with the same origin share a repository ID. Outside Git,
-each exact directory is a separate project. `--none --yes` selects none.
+each exact directory is a separate project. `ssg sync --to work --none --yes`
+clears the selection and stops syncing Work.
 Omitted projects become private, including earlier uploads, and lose their
 public links. Selecting them again restores team access under your sharing
 settings. Existing uploads keep their current audience until your first choice.
 
-You can also choose projects in **Settings → Sources → Cloud projects** or
-[Cloud → Sources → Projects](https://app.sessiongraph.ai/sources). Cloud shows
-saved projects. To add local names and hashed IDs to your private picker, run
-`ssg cloud projects --publish --yes`. Remove that list with `--clear-catalog --yes`.
+Use `ssg projects --to work` to inspect the current selection. You can also
+choose projects in **Settings → Sources → Cloud projects** or the workspace's
+**Sources → Projects**. To add local names and hashed IDs to the private picker,
+run `ssg projects --to work --publish --yes`. Remove that list with `--clear-catalog --yes`.
 
-**Warning:** `ssg cloud projects --all --confirm-all --yes` allows existing
-and future personal projects and sessions without a known project. Automatic
-sync can upload them immediately. Source and content restrictions still apply.
-
-`cloud sync --selected --dry-run` reads the project selection. To preview a
-local filter offline, choose one of `--directory`, `--session` or `--all`
-with `--dry-run` and omit `--workspace`. Naming a workspace checks its project
-selection. All uploads enforce the saved project selection, including
-`cloud sync --all --yes`. Add `--source` to select only histories
-recorded by that source. A preview counts saved histories, including partial
+To narrow one run, use `ssg sync --to work` with `--directory .`,
+`--session codex:SESSION_ID` or `--source codex`. A preview reads the workspace's
+project selection and counts saved histories, including partial
 sessions and skipped pending histories. When both a T3 thread and its linked
 provider history are selected, they sync separately. Cloud shows one conversation
 when exactly one thread claims that provider history and has a saved user prompt.
 
-Repeat the selection with
-`--yes` to send conversation text and session metadata to that workspace.
-`--tools` also sends file and tool fragments. Review the [shared fields](../PRIVACY.md#private-workspace-sync).
-The next run skips unchanged sessions and resumes at session boundaries. Local
-`ssg sync` imports only from configured sources.
+Sync sends conversation text and session metadata. `--tools` also sends file
+and tool fragments for that run. Review the [shared fields](../PRIVACY.md#private-workspace-sync).
+The next run skips unchanged sessions and resumes at session boundaries.
 
 For meaning-based search, enable semantic search in the app, wait for
 `ssg semantic status` to report ready, then add `--semantic` to preview and
 sync. It shares existing prompt vectors and short excerpts for selected,
 indexed sessions. Re-run after indexing new history.
 
-To manage this library from **Settings → Connections**, sign in on the device
-and run `ssg cloud connect --workspace SLUG --yes`. Keep it running for
+For one-time automation without a saved login, supply a dedicated Sync token
+in `SESSIONGRAPH_CLOUD_TOKEN` and use `ssg sync --to SLUG --yes`. The CLI checks
+the token's workspace before uploading. For remote source management, sign in
+and run `ssg sources connect --to SLUG --yes`. Keep it running for
 five-minute check-ins, or add `--once` to apply settings and exit. This
 workspace can select supported sources and set auto-import for the library. Source and upload
-restrictions apply on the server even while the client is offline. Use
-`cloud sync --yes` with a selection or enable automatic uploads separately.
+restrictions apply on the server even while the client is offline.
 
 ### Automatic sync
 
-Both automatic refresh and Cloud uploads are off by default. For local refresh,
-select sources and turn on auto-import, then keep the app open or run the watcher:
+Choose **Automatically** during setup or enable it for a configured workspace:
 
 ```sh
-ssg sources setup t3-code opencode --auto-import on
-ssg watch
+ssg sync --to work --auto --yes
+ssg status --to work
+ssg sync --to work --no-auto
 ```
 
-The watcher runs in the foreground until Ctrl+C. It refreshes at startup, checks
-T3 Code and OpenCode database and WAL changes every few seconds, and revisits
-all selected sources about once a minute. The app and CLI coordinate through the
-same library. Use `--data-dir` consistently if you keep more than one library.
+The CLI turns on local auto-import, starts one worker per library and registers it
+to start at login (macOS launchd, Linux systemd user service, Windows Task Scheduler).
+It checks T3 Code and OpenCode for changes every few seconds and refreshes all
+selected sources about once a minute. The desktop app and worker coordinate
+through the same library. Use `--data-dir` consistently for separate libraries.
+Run `ssg doctor --repair` to restore the worker after an installation issue.
 
-For automatic uploads, sign in and choose projects as above.
-Review `ssg sources` first: setup adds to any previously selected sources.
-
-```sh
-ssg cloud auto on --yes
-ssg cloud auto status
-```
-
-This also enables auto-import. In the app, choose the workspace in
-**Settings → Sources** and use **Automatic Cloud sync → Set up**.
-Keep the app or `ssg watch` running. Existing and future conversations and
-metadata from approved projects and sources sync in the background. Add `--semantic` at
-setup to include saved prompt vectors and excerpts as local indexing finishes.
-Tool and file fragments require a manual `--tools` upload.
-
-Only sources both approved and currently selected are eligible. To change the
-approved set, review your sources and run `ssg cloud auto on --yes` again.
+Only approved and currently selected sources are eligible. Use `ssg sync --configure`
+to review source approvals. Add `--semantic` with `--auto` to include saved
+prompt vectors and excerpts as local indexing finishes.
 Workspace restrictions still apply. Interrupted transfers retry automatically.
 `ssg sources setup --auto-import off` pauses refresh and automatic uploads.
-`ssg cloud auto off` stops automatic uploads, keeping local refresh and previously
-uploaded sessions. `ssg logout` disconnects a signed-in workspace.
+`--no-auto` switches a workspace to manual sync. Disabling the last automatic
+workspace removes the managed login worker. For local-only refresh, enable
+auto-import and keep the app open or run `ssg watch` in the foreground.
 
 ## Update
 
@@ -213,7 +198,7 @@ commands, including events, files, timelines, relationships, and graph exports.
 ```sh
 ssg sources
 ssg sources setup claude-code codex
-ssg sync codex
+ssg sync --local --source codex
 ssg sources setup codex --path /archives/codex-home
 ssg sources setup codex --default-path
 ssg sources setup --auto-import off

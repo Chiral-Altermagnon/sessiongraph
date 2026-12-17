@@ -77,6 +77,12 @@ export async function sessionGraphMiddleware(req: IncomingMessage, res: ServerRe
       if (value?.enabled === false && Object.keys(value).every(k => ['enabled', 'workspace'].includes(k))) {
         const status = await configureCloud(store, null, false, undefined, undefined, undefined, slug);
         background.cancelUploads(status.workspace);
+        if (store.setting('managedWorker') && !status.workspaces.some(w => w.automatic)) {
+          const { workerManager } = await import('./sync-worker');
+          await workerManager(undefined)(store.path, 'disable');
+          store.setting('managedWorker', false);
+          store.setting('workerError', null);
+        }
         return json(200, status);
       }
       if (value?.enabled !== true || value.confirmed !== true || typeof value.semantic !== 'boolean' ||

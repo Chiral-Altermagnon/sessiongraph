@@ -21,7 +21,7 @@ Explore local history from **OpenCode, Claude Code, Codex, T3 Code, Cursor, Gemi
 
 ### Local by default
 
-**No account needed.** SessionGraph reads your local history without changing it. Turn on **Settings → Sources → Auto-import sessions** to follow active chats, or run `ssg watch` with auto-import enabled. [Sync to a Cloud workspace](docs/cli.md#automatic-sync) is a separate opt-in.
+**No account needed.** SessionGraph reads your local history without changing it. Turn on **Settings → Sources → Auto-import sessions** to follow active chats. To [sync with a workspace](docs/cli.md#private-workspace-sync), run `ssg login` and then `ssg sync`. Choose what to share and whether to sync automatically.
 
 ### Install
 

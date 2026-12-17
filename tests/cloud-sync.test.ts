@@ -20,7 +20,7 @@ import { execFileSync } from 'node:child_process';
 const projectVersion = 'v'.repeat(43);
 const projects = async () => ({ version: projectVersion, mode: 'all' as const, ids: [] });
 
-test('CLI requires explicit all-project acknowledgement and publishes only the chosen labels and IDs', async t => {
+test('token automation verifies the destination, requires explicit selection and publishes only chosen labels and IDs', async t => {
   const store = new SessionGraphStore(':memory:');
   const previous = process.env.SESSIONGRAPH_CLOUD_TOKEN;
   process.env.SESSIONGRAPH_CLOUD_TOKEN = 'fixture';
@@ -31,45 +31,48 @@ test('CLI requires explicit all-project acknowledgement and publishes only the c
   });
   for (const name of ['work', 'personal'])
     store.upsert({ session: blankSession('codex', name, resolve('/missing/private', name)), revision: '1', locator: {} });
+  store.setting('selected', ['codex']);
+  const library = new LibraryService(store, [{ ...codexAdapter, async detect() { return true; },
+    async discover() { return { projects: [], sessions: [], warnings: [] }; } }]);
   const requests: any[] = [];
-  let errors = '';
+  let selection: any;
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/workspace')) return Response.json({ slug: 'work', id: 'w'.repeat(43) });
     assert.match(url, /\/sync\/projects$/);
     const body = JSON.parse(String(init.body));
     requests.push(body);
+    if (body.selection) selection = body.selection;
     return Response.json({
       version: projectVersion,
-      mode: body.selection?.mode ?? 'unconfigured',
-      ids: body.selection?.projects?.map((p: any) => p.id) ?? [],
+      mode: selection?.mode ?? 'unconfigured',
+      ids: selection?.projects?.map((p: any) => p.id) ?? [],
     });
   });
   const cli = (...args: string[]) =>
-    runCli(['cloud', 'projects', ...args], {
-      openLibrary: () => ({ store, close() {} }) as LibraryService,
-      stdout() {},
-      stderr(m) {
-        errors += m;
-      },
+    runCli([...args, '--json'], {
+      openLibrary: () => library, stdout() {}, stderr() {},
     });
-  assert.equal(await cli(), 0);
-  assert.equal(await cli('--all', '--yes'), 2);
-  assert.match(errors, /Warning:.*personal/);
-  assert.equal(await cli('--all', '--confirm-all', '--include', 'work', '--yes'), 2);
-  assert.equal(await cli('--include', '/missing/private', '--yes'), 2);
-  assert.equal(await cli('--publish'), 2);
+  t.mock.method(library, 'close', () => {});
+  const sync = (...args: string[]) => cli('sync', '--to', 'work', ...args);
+  assert.equal(await cli('projects'), 0);
+  assert.equal(await sync('--all'), 2);
+  assert.equal(await cli('sync', '--to', 'other', '--all', '--yes'), 2);
+  assert.equal(await sync('--all', '--include', 'work', '--yes'), 2);
+  assert.equal(await cli('projects', '--publish'), 2);
   assert.equal(requests.length, 0);
-  assert.equal(await cli('--include', resolve('/missing/private/work'), '--yes'), 0);
+  assert.equal(await sync('--include', '/missing/private', '--yes'), 2);
+  assert.equal(await sync('--include', resolve('/missing/private/work'), '--yes'), 0);
   assert.deepEqual(
-    requests.at(-1).selection.projects.map((p: any) => p.label),
+    requests.find(r => r.selection).selection.projects.map((p: any) => p.label),
     ['work'],
   );
   assert.doesNotMatch(JSON.stringify(requests), /personal|private|missing/);
-  assert.equal(await cli('--publish', '--yes'), 0);
+  assert.equal(await cli('projects', '--publish', '--yes'), 0);
   assert.equal(requests.at(-1).catalog.length, 2);
   assert.doesNotMatch(JSON.stringify(requests), /private|missing|directories/);
-  assert.equal(await cli('--all', '--confirm-all', '--yes'), 0);
-  assert.deepEqual(requests.at(-1).selection, { mode: 'all', confirmed: true });
-  assert.equal(await cli('--none', '--yes'), 0);
+  assert.equal(await sync('--all', '--yes'), 0);
+  assert.deepEqual(requests.filter(r => r.selection).at(-1).selection, { mode: 'all', confirmed: true });
+  assert.equal(await sync('--none', '--yes'), 0);
   assert.deepEqual(requests.at(-1).selection, { mode: 'selected', projects: [] });
 });
 
@@ -165,10 +168,11 @@ test('project selection uses exact Git and directory identities before checkpoin
   );
 });
 
-test('cloud sync requires a selection and explicit intent before opening the library', async () => {
-  for (const args of [[], ['--yes'], ['--all'], ['--all','--dry-run','--yes'], ['--all','--session','s','--yes']]) {
+test('sync rejects ambiguous scopes, previews with side effects and obsolete commands before opening the library', async () => {
+  for (const args of [['cloud', 'sync'], ['sync', '--yes'], ['sync', '--all'], ['sync', '--to', 'work', '--local'],
+    ['sync', '--to', 'work', '--all','--dry-run','--yes'], ['sync', '--to', 'work', '--all','--session','s','--yes']]) {
     let opened = false;
-    const status = await runCli(['cloud','sync',...args], {
+    const status = await runCli(args, {
       openLibrary: () => { opened = true; throw Error(); }, stderr: () => {},
     });
     assert.equal(status, 2);

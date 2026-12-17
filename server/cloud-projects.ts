@@ -12,7 +12,7 @@ export type ProjectChange = { version: string } & (
 );
 export type ProjectRequest = (change?: ProjectChange) => Promise<ProjectPolicy>;
 export const allWarning = 'Warning: Sharing all sessions includes personal projects, future projects and sessions without a known project.';
-export const chooseProjects = 'Choose projects in Cloud → Sources or run ssg cloud projects --include . --yes.';
+export const chooseProjects = 'Choose projects in Sources or run ssg sync --configure.';
 
 export function validateProjects(value: ProjectPolicy) {
   if (!/^[\w-]{43}$/.test(value?.version) || !['unconfigured', 'selected', 'all'].includes(value.mode) ||
@@ -55,7 +55,7 @@ export function selectProjects(inventory: Inventory, values: string[]) {
     const path = localPath(value);
     const matches = inventory.projects.filter(p => /^[a-f0-9]{12,64}$/.test(value)
       ? p.id.startsWith(value) : p.directories.includes(path));
-    if (matches.length !== 1) invalid('Choose an exact directory or unique ID from ssg cloud projects.');
+    if (matches.length !== 1) invalid('Choose an exact directory or unique ID from ssg projects.');
     const { id, label } = matches[0];
     selected.set(id, { id, label });
   }

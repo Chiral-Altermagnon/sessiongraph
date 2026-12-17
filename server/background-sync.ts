@@ -3,6 +3,7 @@ import { BackgroundCloud } from './background-cloud';
 import type { Importer } from './importer';
 import type { Transport } from './cloud-sync';
 import { LibraryError } from './library-query';
+import { activeLease } from './sync-lease';
 
 const CHECK_MS = 2_000, REFRESH_MS = 60_000, STREAM_MS = 5_000;
 interface Lease { owner: string; pid: number; at: number }
@@ -77,6 +78,7 @@ export class BackgroundSync {
     }
     const now = this.options.now?.() ?? Date.now();
     if (!this.claim(now)) { this.cloud.stop(); this.selection = undefined; return; }
+    if (activeLease(store, 'foregroundSync')) { this.cloud.stop(); return; }
     if (importer.status.running) return;
     const key = JSON.stringify([selected, store.setting('sourcePaths')]);
     const full = this.selection !== key || now >= this.fullAt;

@@ -7,6 +7,8 @@ import test, { type TestContext } from 'node:test';
 import { blankMessage, blankSession } from '../server/adapters/common';
 import { BackgroundCloud, configureCloud } from '../server/background-cloud';
 import { runCli } from '../server/cli';
+import { LibraryService } from '../server/library-service';
+import { codexAdapter } from '../server/adapters/codex';
 import { identifyLegacy, saveGrants, workspaceList } from '../server/cloud-workspaces';
 import { fingerprint } from '../server/library-query';
 import { SessionGraphStore } from '../server/store';
@@ -26,14 +28,21 @@ async function fixture(t: TestContext) {
     else process.env.SESSIONGRAPH_CLOUD_TOKEN = env;
     await rm(dir, { recursive: true, force: true });
   });
+  const open = () => new SessionGraphStore(join(dir, 'sessiongraph.sqlite'));
+  const worker: string[] = [];
+  const io = {
+    openLibrary: () => new LibraryService(open(), [{ ...codexAdapter, async detect() { return true; },
+      async discover() { return { projects: [], sessions: [], warnings: [] }; } }]),
+    async manageWorker(_path: string, action: string) { worker.push(action); },
+  };
   async function cli(...args: string[]) {
     let output = '';
     const exit = await runCli([...args, '--json', '--data-dir', dir], {
-      stdout: text => { output += text; }, stderr() {},
+      ...io, stdout: text => { output += text; }, stderr() {},
     });
     return { exit, ...JSON.parse(output) };
   }
-  return { dir, cli, open: () => new SessionGraphStore(join(dir, 'sessiongraph.sqlite')) };
+  return { dir, cli, open, io, worker };
 }
 
 test('browser login verifies callback state and exchanges a verifier only with Cloud; a second login reuses the device', async t => {
@@ -82,8 +91,9 @@ test('browser login verifies callback state and exchanges a verifier only with C
   assert.equal(calls, 2);
   const list = await cli('workspaces');
   assert.deepEqual(list.data.workspaces.map((w: any) => [w.slug, w.automatic]), [['personal', false], ['work', false]]);
-  assert.equal((await cli('cloud', 'auto', 'on', '--yes')).exit, 2);
-  assert.equal((await cli('cloud', 'sync', '--selected', '--yes', '--workspace', 'unknown')).exit, 2);
+  assert.equal((await cli('sync')).exit, 2);
+  assert.equal((await cli('sync', '--to', 'unknown')).exit, 2);
+  assert.equal(calls, 2, 'no uploads or network requests without setup');
 });
 
 test('legacy automatic sync keeps its approvals; independent workspaces filter before sending IDs and checkpoint separately', async t => {
@@ -138,28 +148,111 @@ test('legacy automatic sync keeps its approvals; independent workspaces filter b
   assert.equal(workspaceList(store)[0].automatic, true);
   saveGrants(store, store.setting('cloudGeneration'), [work]);
   process.env.SESSIONGRAPH_CLOUD_TOKEN = personal.token;
-  assert.equal((await cli('cloud', 'sync', '--selected', '--yes')).exit, 2);
-  assert.equal((await cli('cloud', 'projects', '--all', '--confirm-all', '--yes')).exit, 2);
-  assert.equal((await cli('cloud', 'projects', '--workspace', 'work', '--include', join(dir, 'office'), '--yes')).exit, 0);
+  assert.equal((await cli('sync', '--all', '--yes')).exit, 2);
+  const workSetup = await cli('sync', '--to', 'work', '--include', join(dir, 'office'), '--auto', '--yes');
+  assert.equal(workSetup.exit, 1, 'initial transfer failed, saved settings remain retryable');
   assert.deepEqual(workIDs, [fingerprint(['directory', join(dir, 'office')])]);
-  assert.equal((await cli('cloud', 'sync', '--workspace', 'work', '--all', '--dry-run')).data.selected, 1);
-  assert.equal((await cli('cloud', 'auto', 'on', '--workspace', 'work', '--yes')).exit, 0);
+  assert.equal((await cli('sync', '--to', 'work', '--dry-run')).data.workspaces[0].selected, 1);
   const sync = async () => { const cloud = new BackgroundCloud(store); cloud.check(); await cloud.idle(); };
   await sync();
   assert.equal(checked.get('personal')![0].length, 3);
-  assert.equal((await cli('cloud', 'auto', 'status', '--workspace', 'personal')).data.cloud.error, undefined);
-  assert.match((await cli('cloud', 'auto', 'status', '--workspace', 'work')).data.cloud.error, /interrupted/);
+  assert.equal((await cli('status', '--to', 'personal')).data.workspaces[0].error, undefined);
+  assert.match((await cli('status', '--to', 'work')).data.workspaces[0].error, /interrupted/);
   failWork = false;
   await sync();
   await sync();
   assert.deepEqual(checked.get('work'), [[fingerprint(['session', 'codex:office'])]]);
   assert.equal(checked.get('personal')!.length, 1);
   assert.equal(revisions.size, 4);
-  assert.equal((await cli('cloud', 'auto', 'off', '--workspace', 'work')).exit, 0);
+  assert.equal((await cli('sync', '--no-auto', '--to', 'work')).exit, 0);
   assert.deepEqual(workspaceList(store).map(w => w.automatic), [true, false]);
-  assert.equal((await cli('logout', '--workspace', 'work')).exit, 0);
+  assert.equal((await cli('logout', 'work')).exit, 0);
   assert.deepEqual(workspaceList(store).map(w => w.slug), ['personal']);
   assert.equal((await readdir(dir)).filter(name => name.endsWith('.cloud')).length, 1);
   await sync();
   assert.equal(checked.get('personal')!.length, 1);
+});
+
+test('first sync guides setup; later runs reuse only approved destinations and hand off checkpoints to one worker', async t => {
+  const { dir, cli, open, io, worker } = await fixture(t);
+  const personal = grant('personal'), work = grant('work'), store = open();
+  t.after(() => store.close());
+  saveGrants(store, undefined, [personal, work]);
+  for (const name of ['office', 'scratch']) {
+    const session = blankSession('codex', name, name === 'scratch' ? '' : join(dir, name));
+    const c = { session, revision: 'v1', locator: {} };
+    store.upsert(c);
+    store.replace(c, [blankMessage('msg', 1, 'user')], false);
+  }
+  const policies = new Map(), saved = new Map();
+  const requests: string[] = [];
+  let commits = 0, checks = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (init.method === 'PUT') return new Response();
+    const auth = new Headers(init.headers).get('Authorization');
+    const w = [personal, work].find(w => auth === `Bearer ${w.token}`)!;
+    requests.push(w.slug);
+    const body = JSON.parse(String(init.body));
+    const route = url.split('/').at(-1);
+    if (route === 'projects') {
+      if (body.selection) policies.set(w.slug, { version: random(), mode: body.selection.mode,
+        ids: body.selection.projects?.map((p: { id: string }) => p.id) ?? [] });
+      return Response.json(policies.get(w.slug) ?? { version: random(), mode: 'unconfigured', ids: [] });
+    }
+    if (route === 'check') {
+      checks++;
+      return Response.json({ projectVersion: policies.get(w.slug).version, revisions: body.ids.map((id: string) => saved.get(w.slug + id) ?? null) });
+    }
+    if (route === 'start') {
+      saved.set(w.slug + body.session.id, body.revision);
+      return Response.json({ ticket: random(), uploads: [{ url: 'https://test.s3.us-east-1.amazonaws.com/part', headers: {} }] });
+    }
+    if (route === 'commit') { commits++; return Response.json({ saved: true }); }
+    if (route === 'logout') return Response.json({ revoked: true });
+    throw Error(route);
+  });
+  async function terminal(args: string[], answers: string[]) {
+    let text = '';
+    const code = await runCli(['sync', ...args], { ...io, stdout: s => { text += s; }, stderr() {},
+      async ask(question) { text += question; assert.ok(answers.length, question); return answers.shift()!; } });
+    assert.equal(code, 0, text);
+    assert.deepEqual(answers, []);
+    return text;
+  }
+  const cancelled = await terminal([], ['1', '1', '1', '1', 'n']);
+  assert.match(cancelled, /2 histories.*partial/);
+  assert.equal(policies.size, 0);
+  assert.equal(commits, 0);
+  assert.deepEqual(worker, []);
+  assert.match(await terminal([], ['1', '1', '1', 'yes']), /2 uploaded/);
+  assert.deepEqual(worker, ['enable']);
+  assert.equal(commits, 2);
+  assert.equal(checks, 1);
+  const cloud = new BackgroundCloud(store);
+  cloud.check(); await cloud.idle();
+  assert.equal(checks, 1, 'no repeated background uploads on restart');
+  assert.match(await terminal([], []), /2 unchanged/);
+  assert.deepEqual([...new Set(requests)], ['personal']);
+  const before = requests.length;
+  await terminal(['--local'], []);
+  assert.equal(requests.length, before);
+  await terminal(['--configure'], ['2', '2', '1', '2', 'y']);
+  assert.equal(commits, 3);
+  assert.deepEqual(worker, ['enable']);
+  const result = await cli('sync');
+  assert.equal(result.exit, 0);
+  assert.deepEqual(result.data.workspaces.map((w: any) => [w.slug, w.mode, w.unchanged]),
+    [['personal', 'automatic', 2], ['work', 'manual', 1]]);
+  assert.equal(commits, 3);
+  const count = checks;
+  const preview = await cli('sync', '--dry-run');
+  assert.equal(preview.exit, 0);
+  assert.deepEqual(preview.data.workspaces.map((w: any) => [w.slug, w.unchanged]), [['personal', 2], ['work', 1]]);
+  assert.equal((await cli('sync', '--to', 'personal', '--no-auto')).exit, 0);
+  assert.equal(checks, count);
+  assert.deepEqual(worker, ['enable', 'disable']);
+  assert.equal((await cli('sync', '--to', 'work', '--auto', '--yes')).exit, 0);
+  assert.equal((await cli('logout', 'work')).exit, 0);
+  assert.deepEqual(worker, ['enable', 'disable', 'enable', 'disable']);
+  assert.equal((await cli('status')).data.workspaces[0].mode, 'manual');
 });

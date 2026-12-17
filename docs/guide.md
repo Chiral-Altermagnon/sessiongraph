@@ -74,9 +74,10 @@ checks T3 Code and OpenCode database and WAL files every few seconds and groups
 rapid writes into one refresh. Messages appear after the source saves them.
 Refresh preserves your view; **Fit view (F)** reframes the overview.
 
-To refresh without the app, run `ssg watch` in a terminal. One watcher runs per
-library. Turning off auto-import lets the current import finish and pauses
-automatic uploads. **Automatic Cloud sync** is a separate opt-in for a workspace.
+For workspace sync, run `ssg login`, then `ssg sync`. Choosing automatic sync
+starts a background worker at login. For local-only refresh without the app,
+run `ssg watch` in a terminal. Turning off auto-import lets the current import
+finish and pauses automatic uploads.
 See [setup and controls](cli.md#automatic-sync).
 
 - Re-importing updates existing native sessions rather than creating copies.

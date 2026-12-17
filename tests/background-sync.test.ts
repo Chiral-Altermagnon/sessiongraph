@@ -240,10 +240,10 @@ test('a failed sibling upload only retries the unconfirmed history after restart
 });
 
 test('the command line requires separate explicit consent for background uploads', async () => {
-  for (const args of [['on'], ['off', '--yes'], ['status', '--semantic'], ['other']]) {
+  for (const args of [['--auto'], ['--to', 'work', '--auto'], ['--to', 'work', '--no-auto', '--auto', '--yes'], ['--to', 'work', '--auto', '--source', 'codex', '--yes']]) {
     let opened = false;
-    assert.equal(await runCli(['cloud', 'auto', ...args], {
-      openLibrary: () => { opened = true; throw Error(); }, stderr() {},
+    assert.equal(await runCli(['sync', '--json', ...args], {
+      openLibrary: () => { opened = true; throw Error(); }, stderr() {}, stdout() {},
     }), 2);
     assert.equal(opened, false);
   }

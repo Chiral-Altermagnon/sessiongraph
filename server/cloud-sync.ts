@@ -17,7 +17,8 @@ interface Selection {
   directory?: string; session?: string; sources?: string[]; dryRun: boolean; tools: boolean; semantic?: boolean;
   signal?: AbortSignal; progress?: (message: string) => void;
   selectedOnly?: boolean; warning?: (message: string) => void;
-  background?: {
+  checkpoints?: {
+    foreground?: boolean;
     current(): boolean;
     pending(session: Session, revision: string): boolean;
     confirmed(ids: string[]): void;
@@ -82,7 +83,7 @@ function pack(store: SessionGraphStore, selected: Session, tools: boolean) {
     if (!current || checkpoint(current) !== checkpoint(selected) ||
       current.directory !== selected.directory || current.projectID !== selected.projectID ||
       JSON.stringify(current.linkedSessionIDs) !== JSON.stringify(selected.linkedSessionIDs))
-      throw cloudError('History changed during export. Run cloud sync again.');
+      throw cloudError('History changed during export. Run ssg sync again.');
     for (const row of store.db.prepare('SELECT data FROM messages WHERE session_id=? ORDER BY ordinal').iterate(selected.id)) {
       const message: ImportedMessage = JSON.parse(String(row.data));
       if (!tools && message.role !== 'assistant' && message.role !== 'user') continue;
@@ -166,16 +167,17 @@ export function cloudClient(token: string, signal?: AbortSignal) {
       const url = new URL(grant.url);
       if (url.protocol !== 'https:' || !/^[a-z0-9-]+\.s3\.[a-z0-9-]+\.amazonaws\.com$/.test(url.hostname)) throw cloudError('Invalid upload destination.');
       const response = await fetch(url, { method: 'PUT', headers: grant.headers, body: new Uint8Array(data), redirect: 'error', signal: timeout() });
-      if (!response.ok) throw cloudError(`Private upload failed (${response.status}). Run cloud sync again to resume.`);
+      if (!response.ok) throw cloudError(`Private upload failed (${response.status}). Run ssg sync again to resume.`);
     },
   };
 }
 
 export async function cloudSync(store: SessionGraphStore, options: Selection, transport?: Transport) {
-  const { dryRun, tools, progress, background } = options;
+  const { dryRun, tools, progress, checkpoints } = options;
+  const background = checkpoints && !checkpoints.foreground;
   const guard = () => {
     options.signal?.throwIfAborted();
-    if (background && !background.current()) throw cloudError('Background sync settings changed.');
+    if (checkpoints && !checkpoints.current()) throw cloudError('Sync settings changed. Run ssg sync again.');
   };
   guard();
   if (background && !options.sources?.length) invalid('Choose sources for automatic Cloud sync.');
@@ -212,8 +214,13 @@ export async function cloudSync(store: SessionGraphStore, options: Selection, tr
   const remote = transport ?? cloudClient(token!, options.signal);
   // A local checkpoint skips Git discovery and network checks for previously
   // acknowledged snapshots. The server still decides whether a write is needed.
-  const pendingSessions = background
-    ? selected.filter(s => ready(s) && background.pending(s, describe(s, tools, automatedProviders).revision)) : selected;
+  const acknowledged = new Set<string>();
+  const pendingSessions = checkpoints ? selected.filter(s => {
+    if (!ready(s)) return !background;
+    if (checkpoints.pending(s, describe(s, tools, automatedProviders).revision)) return true;
+    if (dryRun) acknowledged.add(s.id);
+    return dryRun;
+  }) : selected;
   if (!pendingSessions.length) return result;
   try {
     const projects = await remote.projects();
@@ -229,7 +236,10 @@ export async function cloudSync(store: SessionGraphStore, options: Selection, tr
       : await annotateGitCheckouts(pendingSessions, { fresh: projects.mode === 'selected' });
     const sessions = summarize(candidates.filter(allowedProject));
     if (result.selected < pendingSessions.length) result.blocked = pendingSessions.length - result.selected;
-    if (dryRun) return result;
+    if (dryRun) {
+      result.unchanged = sessions.filter(s => acknowledged.has(s.id)).length;
+      return result;
+    }
     for (let offset = 0; offset < sessions.length; offset += 100) {
       guard();
       const batch = sessions.slice(offset, offset + 100);
@@ -244,9 +254,9 @@ export async function cloudSync(store: SessionGraphStore, options: Selection, tr
       // checkpoint also needs the index response, so keep those until later.
       const confirmed: string[] = [];
       function flush() {
-        if (!background || !confirmed.length) return;
+        if (!checkpoints || !confirmed.length) return;
         guard();
-        background.confirmed(confirmed.splice(0));
+        checkpoints.confirmed(confirmed.splice(0));
       }
       const pending = batch.entries();
       let failed = false;
@@ -263,7 +273,7 @@ export async function cloudSync(store: SessionGraphStore, options: Selection, tr
           const info = describe(session, tools, automatedProviders), previous = revisions[index];
           if (previous === info.revision) {
             result.unchanged++;
-            if (background && !options.semantic) confirmed.push(session.id);
+            if (checkpoints && !options.semantic) confirmed.push(session.id);
             continue;
           }
           const blocks = pack(store, session, tools);
@@ -274,7 +284,7 @@ export async function cloudSync(store: SessionGraphStore, options: Selection, tr
           guard();
           if (!(await remote.commit(ticket)).saved) throw cloudError('Cloud did not confirm the upload.');
           result.uploaded++;
-          if (background && !options.semantic) {
+          if (checkpoints && !options.semantic) {
             confirmed.push(session.id);
             if (confirmed.length >= 8) flush();
           }
@@ -304,17 +314,17 @@ export async function cloudSync(store: SessionGraphStore, options: Selection, tr
           result.semantic! += size;
         }
       }
-      if (background) {
+      if (checkpoints) {
         guard();
-        if (options.semantic) background.confirmed(batch.filter(allowed).map(s => s.id));
+        if (options.semantic) checkpoints.confirmed(batch.filter(allowed).map(s => s.id));
         // During an initial backfill, let freshly imported messages take
         // priority over older batches on the next scheduler tick.
-        if (refresh || store.setting('importRevision') !== importRevision) break;
+        if (background && (refresh || store.setting('importRevision') !== importRevision)) break;
       }
     }
   } catch (error) {
     if (error instanceof LibraryError) throw error;
-    throw cloudError(`Cloud sync interrupted after ${result.uploaded} uploads.${background ? '' : ' Run cloud sync again to resume.'}`);
+    throw cloudError(`Cloud sync interrupted after ${result.uploaded} uploads.${background ? '' : ' Run ssg sync again to resume.'}`);
   }
   return result;
 }
