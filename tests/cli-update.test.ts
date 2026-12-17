@@ -85,6 +85,13 @@ test('npm update resolves the package root through a symlinked prefix', async t 
   assert.equal(result.updated, false);
 });
 
+// Match the native host's write-and-rename handoff. The CLI starts reading
+// while the launcher is running, including during the very first write.
+async function publishReceipt(receipt: string, contents: string) {
+  await writeFile(receipt + '.tmp', contents);
+  await rename(receipt + '.tmp', receipt);
+}
+
 test('desktop update waits for a completion receipt after launcher forwarding or installer exit', async t => {
   const { directory, root } = await fixture(t), desktopExecutable = join(directory, 'SessionGraph');
   for (const platform of ['darwin', 'win32', 'linux'] as const) {
@@ -93,14 +100,11 @@ test('desktop update waits for a completion receipt after launcher forwarding or
     const result = updateCli({ root, desktopExecutable }, '1.2.3', { platform, timeoutMs: 5_000, run: async (file, args, options) => {
       assert.equal(file, desktopExecutable); assert.equal(args[0], '--cli-update'); receipt = args[1];
       if (platform === 'linux') assert.equal(options.env.APPIMAGE_EXTRACT_AND_RUN, '1');
-      await writeFile(receipt, JSON.stringify({ state: 'installing', version: '1.3.0' }));
+      await publishReceipt(receipt, JSON.stringify({ state: 'installing', version: '1.3.0' }));
       return { stdout: '' };
     }, progress: () => {
       // The launcher has exited, but a forwarded instance or installer finishes later.
-      finishing = (async () => {
-        await writeFile(receipt + '.tmp', JSON.stringify({ state: 'ready', version: '1.3.0' }));
-        await rename(receipt + '.tmp', receipt);
-      })();
+      finishing = publishReceipt(receipt, JSON.stringify({ state: 'ready', version: '1.3.0' }));
     } });
     assert.deepEqual(await result, { previousVersion: '1.2.3', version: '1.3.0', updated: true, method: 'desktop' });
     await finishing;
@@ -115,7 +119,7 @@ test('desktop update reports current versions and propagates failed or unverifia
     const result = updateCli({ root, desktopExecutable }, '1.2.3', { timeoutMs: scenario === 'missing' ? 100 : 5_000, run: async (_, args) => {
       receipt = args[1];
       if (scenario === 'process') throw new Error('could not start');
-      if (scenario !== 'missing') await writeFile(receipt, scenario === 'malformed' ? '{' : JSON.stringify(scenario === 'error'
+      if (scenario !== 'missing') await publishReceipt(receipt, scenario === 'malformed' ? '{' : JSON.stringify(scenario === 'error'
         ? { state: 'error', error: 'Signature verification failed.' }
         : { state: 'ready', version: scenario === 'current' ? '1.2.3' : scenario === 'older' ? '1.0.0' : 'invalid' }));
       return { stdout: '' };
