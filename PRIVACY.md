@@ -14,7 +14,7 @@ Local auto-import and automatic uploads are separate opt-ins. Choosing automatic
 
 `ssg sync --to SLUG --semantic` adds existing prompt embeddings and short excerpts to an explicit export. The workspace uses a private query worker for meaning-based search. Clearing local search data only clears local copies.
 
-Uploads include conversation text and metadata (titles, times, source, model, usage, repository labels, hashed identifiers and links). `--tools` includes file and tool fragments. Workspace sharing settings control access for members and their read tokens. Replacing a session revision revokes its public conversation link. Text can contain secrets, paths and code even after common token patterns are masked. Local purge and narrower selections leave previously uploaded sessions in the workspace. See the [CLI guide](docs/cli.md#private-workspace-sync).
+Uploads include conversation text and metadata (titles, times, source, model, usage, repository labels, hashed identifiers and links). `--tools` includes file and tool fragments. Workspace sharing settings control access for members and their read tokens. Public conversation links show the snapshot you shared. Later syncs update the workspace copy; revoke the link in **Share** to withdraw the snapshot. Text can contain secrets, paths and code even after common token patterns are masked. Local purge and narrower selections leave previously uploaded sessions in the workspace. See the [CLI guide](docs/cli.md#private-workspace-sync).
 
 ## What a public graph shares
 
