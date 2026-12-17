@@ -68,10 +68,16 @@ Choose the history root, not the executable or project working directory.
 **Automatic** restores environment/default discovery. Locations are shared with
 the CLI; saving one does not select a source or start importing.
 
-**Auto-import sessions** is opt-in under **Settings → Sources**. It refreshes selected
-sources while the app runs, never selects new sources, and stops when the app closes.
-Turning it off does not cancel an import already running. Refresh preserves your
-view; **Fit view (F)** reframes the overview.
+Turn on **Settings → Sources → Auto-import sessions** to refresh selected sources
+at startup and about once a minute, even with the app minimized. SessionGraph
+checks T3 Code and OpenCode database and WAL files every few seconds and groups
+rapid writes into one refresh. Messages appear after the source saves them.
+Refresh preserves your view; **Fit view (F)** reframes the overview.
+
+To refresh without the app, run `ssg watch` in a terminal. One watcher runs per
+library. Turning off auto-import lets the current import finish and pauses
+automatic uploads. **Automatic Cloud sync** is a separate opt-in for a workspace.
+See [setup and controls](cli.md#automatic-sync).
 
 - Re-importing updates existing native sessions rather than creating copies.
 - Failed/interrupted imports retain previously saved history; retry with Refresh.

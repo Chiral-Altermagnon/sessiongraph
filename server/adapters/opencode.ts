@@ -14,7 +14,7 @@ import { todoInput } from '../todos';
 import { dataPath } from './harness-paths';
 import { sourcePath } from '../source-paths';
 import { columns, historyRows, optionalJSON, sqliteJSON } from './sqlite-histories';
-import { hasTable, withLargeSqliteSnapshot } from './sqlite-snapshot';
+import { hasTable, sqliteRevision, withLargeSqliteSnapshot } from './sqlite-snapshot';
 import { object, text, time, type Raw } from './local-files';
 import { openCodeV1Message } from './opencode-v1';
 import { iterate } from '../sqlite';
@@ -192,6 +192,7 @@ function payloadRows(db: DatabaseSync, query: string, values: (string | number)[
 export const opencodeAdapter: SessionAdapter = {
   id: 'opencode', name: 'OpenCode', description: 'Local SQLite history · V1 and V2',
   capabilities: { history: true, forks: true, children: true, files: true },
+  async changeMarker() { return (await openCodeDatabases()).map(sqliteRevision).join(':'); },
   async detect() { return (await openCodeDatabases()).length > 0; },
   async discover() {
     const sessions = new Map<string, Candidate>(), projects = new Map<string, ReturnType<typeof project>>(), errors: string[] = [];

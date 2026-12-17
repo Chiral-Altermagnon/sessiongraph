@@ -72,6 +72,8 @@ export interface SessionAdapter {
   name: string;
   description: string;
   capabilities: SourceStatus['capabilities'];
+  /** Cheap filesystem change hint. Discovery still owns per-session revisions. */
+  changeMarker?(): Promise<string>;
   detect(): Promise<boolean>;
   discover(): Promise<Discovery>;
   read(candidate: Candidate, cursor?: string): Promise<HistoryPage>;

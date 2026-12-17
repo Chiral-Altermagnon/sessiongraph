@@ -186,6 +186,8 @@ export class SessionGraphStore {
       } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     }
     this.db.exec(LIBRARY_INDEXES);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS cloud_checkpoints (
+      session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, stamp TEXT NOT NULL)`);
     try { this.db.exec(DERIVED_INDEXES); }
     catch (error) {
       if (/no such module: fts5/.test(String((error as Error).message))) throw new LibraryError('RUNTIME', 'SessionGraph needs Node.js 24 or later (SQLite full-text search).');
@@ -266,6 +268,7 @@ export class SessionGraphStore {
       // Reject in-flight handoffs read before the purge, even if an identical
       // native session is explicitly re-enabled and imported again.
       this.setting('indexEpoch', (this.setting<number>('indexEpoch') || 0) + 1);
+      this.setting('importRevision', randomUUID());
     }
     return deleted;
   }
@@ -310,8 +313,8 @@ export class SessionGraphStore {
       session.importVersion === IMPORT_METADATA_VERSION && !session.coverage.note?.startsWith('Latest import failed:') &&
       this.commitsCurrent(session.id, session) && !this.historyLimitedByOldBudget(session);
     // Existing snapshots keep their metadata and locator until the new history commits.
-    if (current) this.saveDiscovery(candidate, saved);
-    return { unchanged: Boolean(current), hadConversation: Boolean(session.activity?.userMessages) };
+    const metadataChanged = current && this.saveDiscovery(candidate, saved);
+    return { unchanged: Boolean(current), hadConversation: Boolean(session.activity?.userMessages), metadataChanged };
   }
   upsert(candidate: Candidate) {
     this.saveDiscovery(candidate, readSession(this.db, candidate.session.id));
@@ -332,13 +335,14 @@ export class SessionGraphStore {
       activity: previous?.activity, commits: previous?.commits || pendingCommits(), revision: previous?.revision || '', historyRevision: previous?.historyRevision, coverage: previous?.coverage || { history: 'pending' } };
     // An unchanged sync must not rewrite thousands of identical rows (one commit each).
     const unchanged = saved && sessionUnchanged(saved, metadata, candidate.locator);
-    if (unchanged && candidate.todos === undefined) return;
+    if (unchanged && candidate.todos === undefined) return false;
     // Discovery never sets the history revision: that is recorded only with imported history.
     this.db.exec('BEGIN IMMEDIATE');
     try {
       if (!unchanged) writeSession(this.db, metadata, candidate.locator);
       writeNativeTodos(this.db, s.id, candidate.todos, s.updated || null);
       this.db.exec('COMMIT');
+      return !unchanged;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
   /** One transaction per discovery; unchanged projects are not rewritten. */
@@ -490,8 +494,9 @@ export class SessionGraphStore {
     try { this.stageHistory(messages, 0, true); this.finishHistory(candidate, partial, note); }
     finally { this.discardHistory(); }
   }
-  recordSource(id: string, error?: string) {
+  recordSource(id: string, error?: string, changed = false) {
     this.db.prepare('INSERT INTO sources VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET last_import=excluded.last_import,error=excluded.error').run(id, Date.now(), error || null);
+    if (changed) this.setting('importRevision', randomUUID());
   }
   failed(id: string, error: string) {
     const session = this.getSession(id);
@@ -506,7 +511,7 @@ export class SessionGraphStore {
     return { sessions: Number(count.n), lastImport: row?.last_import ? Number(row.last_import) : undefined, error: row?.error ? String(row.error) : undefined };
   }
   library(sources: SourceStatus[], importing: boolean): SessionGraphData {
-    return { sourceID: this.setting('libraryID'), onboarding: this.setting('selected') === undefined, autoImport: this.autoImportEnabled(), sources, importing,
+    return { sourceID: this.setting('libraryID'), importRevision: this.setting('importRevision'), onboarding: this.setting('selected') === undefined, autoImport: this.autoImportEnabled(), sources, importing,
       preferences: this.setting<Preferences>('preferences') ? { ...normalizePreferences(this.setting('preferences')), autoImport: this.autoImportEnabled() } : undefined,
       viewState: normalizeViewState(this.setting('viewState')),
       sessions: visibleSessions(readSessions(this.db)),

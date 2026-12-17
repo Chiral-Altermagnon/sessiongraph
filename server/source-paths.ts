@@ -6,6 +6,7 @@ const paths = new AsyncLocalStorage<Record<string, string>>();
 export const sourcePath = (id: string) => paths.getStore()?.[id];
 export function withSourcePaths(adapter: SessionAdapter, configured: () => Record<string, string>): SessionAdapter {
   return { ...adapter,
+    changeMarker: adapter.changeMarker && (() => paths.run(configured(), () => adapter.changeMarker!())),
     detect: () => paths.run(configured(), () => adapter.detect()),
     discover: () => paths.run(configured(), async () => {
       const result = await adapter.discover();

@@ -137,6 +137,10 @@ const object = (value: unknown) => value && typeof value === 'object' && !Array.
  */
 export function sessionValues(session: Session, locator: Record<string, string>): Record<Exclude<Column, 'revision'>, Value> {
   const activity = object(session.activity), usage = object(session.usage), coverage = object(session.coverage), commits = object(session.commits), diff = object(session.diff);
+  // Snapshot pins are valid only during the current adapter read. Persisting one
+  // rewrites every session in that database whenever a single WAL frame changes.
+  const pin = session.source === 'opencode' ? 'snapshot' : session.source === 't3-code' ? 'databaseRevision' : undefined;
+  if (pin && pin in locator) { locator = { ...locator }; delete locator[pin]; }
   return {
     id: session.id, source: text(session.source) ?? '', native_id: text(session.nativeID) ?? '',
     title: text(session.title) ?? '', project_id: text(session.projectID) ?? '', directory: text(session.directory) ?? '',

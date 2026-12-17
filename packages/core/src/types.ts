@@ -60,6 +60,7 @@ export interface Project {
 
 export interface SessionGraphData {
   autoImport?: boolean;
+  importRevision?: string;
   preferences?: import('./preferences').Preferences;
   viewState?: import('./view-state').ViewState;
   onboarding?: boolean;

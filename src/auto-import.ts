@@ -1,7 +1,7 @@
-export const AUTO_IMPORT_INTERVAL = 60_000;
-export const AUTO_IMPORT_COOLDOWN = 30_000;
+export const AUTO_IMPORT_INTERVAL = 4_000;
+export const AUTO_IMPORT_COOLDOWN = 1_000;
 
-/** Focus and timer checks share one cooldown, including manual import activity. */
+/** Coalesce checks for backend changes, including manual import activity. */
 export class AutoImportScheduler {
   private lastActivity = -Infinity;
   private checking = false;

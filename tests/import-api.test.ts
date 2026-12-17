@@ -14,7 +14,7 @@ test('auto-import settings API validates writes and automatic requests cannot ch
   const previous = process.env.SESSIONGRAPH_DATA_DIR;
   process.env.SESSIONGRAPH_DATA_DIR = directory;
   const { library, sessionGraphMiddleware } = await import('../server/middleware');
-  const { store, importer } = library();
+  const { store, importer, background } = library();
   let sourceProbes = 0;
   for (const adapter of importer.adapters) adapter.detect = async () => { sourceProbes++; return true; };
   const server = createServer((req, res) => { void sessionGraphMiddleware(req, res, () => { res.statusCode = 404; res.end(); }); });
@@ -28,6 +28,13 @@ test('auto-import settings API validates writes and automatic requests cannot ch
     assert.equal(startup.sessions.length, 0);
     assert.ok(startup.sources.every((source: { available: boolean }) => !source.available));
     assert.equal(sourceProbes, 0, 'Boot must not detect local sources');
+    assert.equal((await (await fetch(`${base}/background`)).json()).cloud, null);
+    const grant = { enabled: true, confirmed: true, sources: ['t3-code'], semantic: false };
+    assert.equal((await post('background', grant)).status, 400, 'a stale selection cannot approve uploads');
+    assert.equal((await post('background', { ...grant, sources: [], confirmed: false })).status, 400);
+    assert.equal((await post('background', { ...grant, sources: [], token: 'frontend' })).status, 400);
+    assert.equal((await post('background', grant, { Origin: 'https://example.com' })).status, 403);
+    assert.equal((await post('background', { enabled: false })).status, 200);
     assert.equal((await post('settings', { autoImport: true })).status, 200);
     assert.equal((await (await fetch(base)).json()).autoImport, true);
     assert.equal((await post('settings', { autoImport: false })).status, 200);
@@ -88,7 +95,8 @@ test('auto-import settings API validates writes and automatic requests cannot ch
       assert.deepEqual(saved.viewState, { days: 30, includeChildren: false, includeArchived: false, sourceID: 'codex', projectID: 'project', directory: '/work/project', fromDate: '2026-10-01', toDate: '2026-10-20' });
     } finally { reopened.close(); }
   } finally {
-    server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); store.close();
+    server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve()));
+    background.close(); await background.idle(); store.close();
     if (previous === undefined) delete process.env.SESSIONGRAPH_DATA_DIR; else process.env.SESSIONGRAPH_DATA_DIR = previous;
     await rm(directory, { recursive: true });
   }

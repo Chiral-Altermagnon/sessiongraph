@@ -9,6 +9,7 @@ import { VirtualList } from '@sessiongraph/core/virtual-list';
 import { createSessionLauncher } from './launcher';
 import { createImports } from './imports';
 import { AutoImportScheduler, AUTO_IMPORT_INTERVAL } from './auto-import';
+import { backgroundStatus } from './background';
 import { LibrarySettingsSaver, type LibrarySettingsPatch } from './library-settings';
 import { LocalApiError, requestLocal } from './local-api';
 import { DEFAULT_VIEW_STATE, normalizeViewState, viewDateBounds, type ViewState } from '@sessiongraph/core/view-state';
@@ -253,9 +254,17 @@ settingsSaver = new LibrarySettingsSaver(async (patch) => {
 const launcher = createSessionLauncher(modalVisibility);
 const imports = createImports((background) => load(background), modalVisibility, showToast);
 autoImport = new AutoImportScheduler({
-  eligible: () => preferences.autoImport && !settingsSaver?.pending && document.visibilityState === 'visible' && Boolean(data && !data.onboarding && data.sources?.some((source) => source.selected)),
+  eligible: () => !settingsSaver?.pending && document.visibilityState === 'visible' && Boolean(data && !data.onboarding),
   busy: () => imports.busy || Boolean(document.querySelector('dialog[open]')),
-  refresh: () => imports.refresh(true),
+  refresh: async () => {
+    try {
+      const status = await backgroundStatus();
+      if (!data || imports.busy || settingsSaver?.pending) return;
+      const selected = data.sources?.filter(s => s.selected).map(s => s.id) ?? [];
+      if (status.importRevision !== data.importRevision || status.autoImport !== preferences.autoImport ||
+        status.selected.length !== selected.length || status.selected.some(id => !selected.includes(id))) await load(true);
+    } catch { /* The next check retries when the backend is available. */ }
+  },
 });
 const autoImportEvents = new AbortController();
 const checkAutoImport = () => { if (document.visibilityState === 'visible') { if (settingsSaver?.state === 'error') void settingsSaver.flush(); void autoImport?.check(); } };

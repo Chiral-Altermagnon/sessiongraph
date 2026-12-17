@@ -70,7 +70,45 @@ token per device and run `ssg cloud connect --yes`. Keep it running for
 five-minute check-ins, or add `--once` to apply settings and exit. The token
 owner can select supported sources and set auto-import. Source and upload
 restrictions apply on the server even while the client is offline. Use
-`cloud sync --yes` with a selection to upload conversations separately.
+`cloud sync --yes` with a selection or enable automatic uploads separately.
+
+### Automatic sync
+
+Both automatic refresh and Cloud uploads are off by default. For local refresh,
+select sources and turn on auto-import, then keep the app open or run the watcher:
+
+```sh
+ssg sources setup t3-code opencode --auto-import on
+ssg watch
+```
+
+The watcher runs in the foreground until Ctrl+C. It refreshes at startup, checks
+T3 Code and OpenCode database and WAL changes every few seconds, and revisits
+all selected sources about once a minute. The app and CLI coordinate through the
+same library. Use `--data-dir` consistently if you keep more than one library.
+
+For automatic uploads, set `SESSIONGRAPH_CLOUD_TOKEN` to a **Sync** token.
+Review `ssg sources` first: setup adds to any previously selected sources.
+
+```sh
+ssg cloud auto on --yes
+ssg cloud auto status
+```
+
+This also enables auto-import and saves the token for later launches, including
+desktop launches outside your shell. If the app already has the token in its
+environment, use **Settings → Sources → Automatic Cloud sync → Set up** instead.
+Keep the app or `ssg watch` running. Existing and future conversations and
+metadata from the approved sources sync in the background. Add `--semantic` at
+setup to include saved prompt vectors and excerpts as local indexing finishes.
+Tool and file fragments require a manual `--tools` upload.
+
+Only sources both approved and currently selected are eligible. To change the
+approved set, review your sources and run `ssg cloud auto on --yes` again.
+Workspace restrictions still apply. Interrupted transfers retry automatically.
+`ssg sources setup --auto-import off` pauses refresh and automatic uploads.
+`ssg cloud auto off` stops automatic uploads and removes the saved token,
+keeping local refresh and previously uploaded sessions.
 
 ## Update
 
@@ -128,7 +166,7 @@ ssg sources remove codex
   metadata-only sources as well as conversation sources.
 - Removing a source disables imports but retains saved history, including MCP
   access. Re-enabling it permits later imports.
-- Auto-import controls refresh while the app runs; it is not a background service.
+- Auto-import controls refresh in the running app and `ssg watch`.
 - Imports and configuration share a library lock. On `IMPORT_BUSY`, retry after
   the current import finishes. Failed imports preserve saved history.
 - `sync` reports total elapsed time and per-source discovery, read, staging, and

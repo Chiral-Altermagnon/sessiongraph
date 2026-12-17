@@ -384,6 +384,9 @@ html[data-motion='false'] *, html[data-motion='false'] *::before, html[data-moti
 .settings-content { min-width: 0; overflow-y: auto; overscroll-behavior: contain; padding: 26px 30px; }
 .settings-content h3 { font-size: 18px; font-weight: 450; margin: 0 0 7px; letter-spacing: -.4px; }
 .settings-description { margin: 0 0 20px; font-size: 12px; }
+.settings-cloud-status { overflow-wrap: anywhere; }
+.settings-cloud-review { margin: 12px 0; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-7); }
+.settings-cloud-review .settings-description { margin-bottom: 0; line-height: 1.6; }
 .settings-sources-list { margin-top: 20px; color: var(--muted); font-size: 12px; }
 .settings-import-progress { color: var(--muted); font-size: 11px; line-height: 1.6; margin-top: 16px; }
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 22px; padding: 16px 0; border-bottom: 1px solid var(--line); }

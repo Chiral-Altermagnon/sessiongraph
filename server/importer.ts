@@ -23,13 +23,17 @@ export class Importer {
   }
   /** A one-off subset refresh never replaces the saved source selection. */
   sync(ids?: string[]) { return this.begin(ids, false, false); }
+  automatic(ids: string[]) { return this.begin(ids, true, false); }
   private begin(ids: string[] | undefined, automatic: boolean, save: boolean) {
     if (this.job) return this.status;
-    // Recheck the saved choice for every automatic request, including other windows.
     if (automatic && (!this.store.autoImportEnabled() || !this.store.selected().length)) return this.status;
     if (ids?.some((id) => !this.adapters.some((a) => a.id === id))) throw new LibraryError('INVALID_ARGUMENT', 'Unknown session source.', 2);
     if (!this.store.acquireImport()) throw new LibraryError('IMPORT_BUSY', 'Another import is running. Try again when it finishes.');
-    if (ids && save) {
+    // A different process may have changed the selection during the file check.
+    if (automatic) {
+      ids = this.store.selected().filter(id => !ids || ids.includes(id));
+      if (!this.store.autoImportEnabled() || !ids.length) { this.store.releaseImport(); return this.status; }
+    } else if (ids && save) {
       this.store.setting('selected', [...new Set(ids)]);
     }
     const started = performance.now();
@@ -51,6 +55,7 @@ export class Importer {
   private async run(ids: string[]) {
     const selected = this.adapters.filter((a) => ids.includes(a.id));
     for (const [index, adapter] of selected.entries()) {
+      let changed = false;
       const timing = this.status.timings!.sources[adapter.id] = { discoveryMs: 0, readMs: 0, stageMs: 0, commitMs: 0 };
       this.status.source = adapter.id;
       const progress: NonNullable<ImportStatus['progress']> = { sourceNumber: index + 1, sourceCount: selected.length, processed: 0 };
@@ -76,7 +81,8 @@ export class Importer {
         }
         this.store.saveProjects(discovery.projects, adapter.id);
         for (const candidate of seen.values()) {
-          const { unchanged, hadConversation } = this.store.prepareImport(candidate);
+          const { unchanged, hadConversation, metadataChanged } = this.store.prepareImport(candidate);
+          if (!unchanged || metadataChanged) changed = true;
           if (unchanged) this.status.unchanged++;
           else await this.importHistory(adapter, candidate, hadConversation, timing);
           progress.processed++;
@@ -84,11 +90,11 @@ export class Importer {
         }
         const failed = this.status.failed - failedBefore;
         if (discoveryErrors.length) this.status.failed++;
-        this.store.recordSource(adapter.id, [...discoveryErrors, failed ? `${failed} ${failed === 1 ? 'session' : 'sessions'} failed to import. Run sync to retry.` : ''].filter(Boolean).join(' ') || undefined);
+        this.store.recordSource(adapter.id, [...discoveryErrors, failed ? `${failed} ${failed === 1 ? 'session' : 'sessions'} failed to import. Run sync to retry.` : ''].filter(Boolean).join(' ') || undefined, changed);
       } catch (error) {
         const detail = storageFailure(error)?.message ?? (error instanceof Error ? error.message : 'Import failed.');
         const message = `${adapter.name}: ${detail}`;
-        this.report('errors', message); this.status.failed++; this.store.recordSource(adapter.id, message);
+        this.report('errors', message); this.status.failed++; this.store.recordSource(adapter.id, message, changed);
       }
     }
   }

@@ -19,9 +19,9 @@ Explore local history from **OpenCode, Claude Code, Codex, T3 Code, Cursor, Gemi
 - **Fork connections** show where sessions branched or spawned subagents.
 - **Clusters** group sessions by project directory, even across harnesses.
 
-### Your history stays local
+### Local by default
 
-**No account needed.** SessionGraph reads your local history without changing it. Imported conversations and search stay on your computer.
+**No account needed.** SessionGraph reads your local history without changing it. Turn on **Settings → Sources → Auto-import sessions** to follow active chats, or run `ssg watch` with auto-import enabled. [Sync to a Cloud workspace](docs/cli.md#automatic-sync) is a separate opt-in.
 
 ### Install
 

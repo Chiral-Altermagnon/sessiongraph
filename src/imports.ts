@@ -31,7 +31,10 @@ export function createImports(onChange: (background: boolean) => Promise<void>, 
         ...options, signal: AbortSignal.any([requests.signal, AbortSignal.timeout(30_000)]),
       });
     } catch (error) {
-      if (error instanceof LocalApiError && error.code === 'IMPORT_RUNNING' && options?.method === 'POST') return request<T>('import');
+      // Joining a background pass is fine for Refresh, but it would silently
+      // discard an explicit change to the user's source selection.
+      if (error instanceof LocalApiError && error.code === 'IMPORT_RUNNING' && options?.method === 'POST' &&
+        !JSON.parse(String(options.body)).sources) return request<T>('import');
       throw error;
     }
   }

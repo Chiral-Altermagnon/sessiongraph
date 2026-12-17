@@ -5,6 +5,7 @@ import type { SaveState } from './library-settings';
 import type { ImportStatus, SourceStatus } from '@sessiongraph/core/types';
 import { sortSources } from '@sessiongraph/core/sources';
 import { createSourceLocations } from './source-locations';
+import { createCloudSettings } from './background';
 import { describeSemantic, semanticApi } from './semantic';
 import type { SemanticStatus } from './search/types';
 
@@ -28,13 +29,19 @@ export function createSettings(callbacks: { publishing: () => void; change: (pat
         ${range('panelOpacity', 'Panel opacity', 'Adjust panel background transparency.', 55, 100)}
       </section>
       <section id="settings-sources" role="tabpanel" aria-labelledby="settings-tab-sources" hidden><h3>Sources</h3><p class="settings-description">Choose the local apps to import. Expand History location under any harness to override its automatic discovery. Importing is read-only.</p>
-        ${toggle('autoImport', 'Auto-import sessions', 'Check selected sources on startup, on return, and every minute while visible.')}
+        ${toggle('autoImport', 'Auto-import sessions', 'Refresh in the background while SessionGraph is running. Check T3 Code and OpenCode for changes every few seconds and all selected sources every minute.')}
+        <div class="setting-row"><span><strong>Automatic Cloud sync</strong><small class="settings-cloud-status" role="status">Checking…</small></span><button class="secondary-button settings-cloud-action" hidden>Set up</button></div>
+        <div class="settings-cloud-review" hidden>
+          <p class="settings-description">Enable auto-import and sync existing and future prompts, replies and session metadata from <strong></strong> to your token’s workspace. Conversations can contain code and secrets. This saves the sync token on this device.</p>
+          <label class="setting-row"><span><strong>Include semantic search data</strong><small>Share saved prompt vectors and short excerpts.</small></span><input type="checkbox" role="switch" aria-label="Include semantic search data"/></label>
+          <div class="settings-note"><button class="primary-button settings-cloud-confirm">Enable Cloud sync</button><button class="text-button settings-cloud-cancel">Cancel</button></div>
+        </div>
         <div class="settings-sources-list import-sources"></div>
         <div class="settings-import-progress" role="status"></div>
         <div class="settings-note"><span>Selections apply when you import. History locations save separately. Previously saved history is kept.</span><button class="secondary-button settings-import" disabled>Import selected sources</button></div>
       </section>
       <section id="settings-search" role="tabpanel" aria-labelledby="settings-tab-search" hidden><h3>Search</h3><p class="settings-description">Keyword search is always on. Semantic search also finds sessions by meaning, across languages, and enables Similar sessions and Topic grouping.</p>
-        <label class="setting-row"><span><strong>Semantic search</strong><small>Runs a local embedding model (EmbeddingGemma 300M, about 331 MB, Gemma Terms of Use) on your saved prompts and titles. The model downloads once from Hugging Face. Your sessions, indexing, and search stay on this computer.</small></span><input class="settings-semantic" type="checkbox" role="switch" aria-label="Semantic search"/></label>
+        <label class="setting-row"><span><strong>Semantic search</strong><small>Runs a local embedding model (EmbeddingGemma 300M, about 331 MB, Gemma Terms of Use) on your saved prompts and titles. The model downloads once from Hugging Face.</small></span><input class="settings-semantic" type="checkbox" role="switch" aria-label="Semantic search"/></label>
         <progress class="settings-semantic-progress" max="1" value="0" hidden></progress>
         <div class="settings-note"><span class="settings-semantic-status" role="status">Checking…</span><button class="secondary-button settings-semantic-pause" hidden>Pause</button><button class="text-button settings-semantic-delete" hidden>Delete semantic data</button></div>
         <p class="settings-footnote">Indexing runs in the background while SessionGraph is open, newest sessions first, and resumes after restarts. Large libraries take a while on the first pass (roughly an hour for 5,000 sessions on a recent laptop); later updates take seconds. Deleting semantic data removes the model and vectors; imported history stays.</p>
@@ -68,14 +75,16 @@ export function createSettings(callbacks: { publishing: () => void; change: (pat
       <section id="settings-privacy" role="tabpanel" aria-labelledby="settings-tab-privacy" hidden><h3>Privacy</h3><p class="settings-description">Local storage and network access.</p>
         <div class="settings-note"><span><strong>Public profile</strong><br>Choose which usage fields to share. Nothing uploads until you review a preview and publish.</span><button class="secondary-button settings-publishing">Publishing settings</button></div>
         <div class="setting-row"><span><strong>Processed on this computer</strong><small>Importing, indexing, search, and visualization run locally. Imports only read your selected sources.</small></span></div>
-        <div class="setting-row"><span><strong>Semantic search is opt-in</strong><small>When enabled, SessionGraph downloads its embedding model from Hugging Face once. Your sessions stay on this computer, where embedding and semantic search run.</small></span></div>
-        <div class="setting-row"><span><strong>Update checks use the internet</strong><small>Desktop update checks and downloads contact GitHub, and npm installation contacts its registry. Your sessions stay on this computer. These services receive ordinary connection metadata, including your public IP address.</small></span></div>
+        <div class="setting-row"><span><strong>Optional workspace sync</strong><small>Manage automatic uploads in Sources. Your workspace’s sharing rules determine who can read synced conversations.</small></span></div>
+        <div class="setting-row"><span><strong>Semantic search is opt-in</strong><small>When enabled, SessionGraph downloads its embedding model from Hugging Face once. Embedding and semantic search run on this computer.</small></span></div>
+        <div class="setting-row"><span><strong>Update checks use the internet</strong><small>Desktop update checks and downloads contact GitHub, and npm installation contacts its registry. These services receive ordinary connection metadata, including your public IP address.</small></span></div>
         <div class="setting-row"><span><strong>Continuing a session is your choice</strong><small>Explicitly launching another harness lets it read the selected context. It may contact its model provider under its own privacy settings.</small></span></div>
         <div class="setting-row"><span><strong>Protected by your device's security</strong><small>Saved conversations, search text, and handoff files are stored as plain local files, protected by your device's access controls. Disk encryption and backup or sync settings affect confidentiality. Deselecting a source keeps previously imported history.</small></span></div>
       </section>
     </div></div><footer class="settings-footer"><span class="settings-save-status" role="status">Changes save automatically on this device.</span><button class="text-button settings-reset">Restore defaults</button><button class="primary-button settings-done">Done</button></footer>`;
   document.body.append(dialog);
   const events = new AbortController(), options = { signal: events.signal };
+  const cloud = createCloudSettings(dialog, events.signal, () => callbacks.change({ autoImport: true }));
   const archived = dialog.querySelector<HTMLInputElement>('.settings-archived')!;
   archived.addEventListener('change', () => callbacks.changeArchived(archived.checked), options);
   let focus: HTMLElement | null = null;
@@ -89,6 +98,7 @@ export function createSettings(callbacks: { publishing: () => void; change: (pat
   const locations = createSourceLocations(dialog.querySelector('.settings-sources-list')!, { settings: true, busy(value) { locationSaving = value; sourceControls(); } });
   async function loadSources() {
     if (locationSaving) return;
+    void cloud.poll();
     const request = ++sourceRequest; sourcesLoading = true; sourceControls();
     const list = dialog.querySelector('.settings-sources-list')!;
     list.textContent = 'Finding local session sources…';

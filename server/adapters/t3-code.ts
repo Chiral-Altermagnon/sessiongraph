@@ -5,7 +5,7 @@ import { isAbsolute, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { addText, blankMessage, blankSession, digest, identity, project } from './common';
 import type { Candidate, ImportedMessage, SessionAdapter } from './types';
-import { hasTable, withLargeSqliteSnapshot, SqliteSnapshotChangedError } from './sqlite-snapshot';
+import { hasTable, sqliteRevision, withLargeSqliteSnapshot, SqliteSnapshotChangedError } from './sqlite-snapshot';
 import { eventFor, eventText, messageEvent } from '../events';
 import type { TimelineEvent } from '@sessiongraph/core/timeline';
 import type { SessionPullRequest } from '@sessiongraph/core/types';
@@ -323,6 +323,7 @@ function readV1(db: DatabaseSync, candidate: Candidate, cursor?: string) {
 export const t3CodeAdapter: SessionAdapter = {
   id: SOURCE, name: 'T3 Code', description: 'Local T3 threads and activity',
   capabilities: { history: true, forks: true, children: true, files: true },
+  async changeMarker() { const path = await databasePath(); return path ? sqliteRevision(path) : ''; },
   async detect() { return Boolean(await databasePath()); },
   async discover() {
     const path = await databasePath();

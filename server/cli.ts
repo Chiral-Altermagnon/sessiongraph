@@ -58,6 +58,14 @@ function human(command: string, data: any): string {
   }
   if (command === 'messages') return `${data.messages.map((m: any) => `[${cell(m.id)}] ${cell(m.role)} · ${m.time ? new Date(m.time).toISOString() : 'time unknown'}\n${m.fragments.map((f: any) => `${cell(f.kind)}: ${cell(f.text)}${f.truncated ? ' [truncated]' : ''}`).join('\n')}`).join('\n\n')}${continuation(data)}${data.partial ? '\nPartial history or truncated text. Use events for details.' : ''}`;
   if (command === 'index') return `${data.indexed.toLocaleString('en')} of ${data.total.toLocaleString('en')} sessions indexed.`;
+  if (command === 'cloud auto') return [
+    `Auto-import: ${data.autoImport ? 'on' : 'off'}.`,
+    data.cloud ? `Cloud sync: ${!data.autoImport || !data.cloud.sources.some((id: string) => data.selected.includes(id)) ? 'paused' : data.cloud.uploading ? 'syncing' : 'on'}. Approved sources: ${data.cloud.sources.map(cell).join(', ')}. Semantic: ${data.cloud.semantic ? 'on' : 'off'}.` : 'Cloud sync: off.',
+    ...(data.cloud?.syncedAt ? [`Last sync: ${new Date(data.cloud.syncedAt).toISOString()}`] : []),
+    ...(data.cloud?.blocked ? [`Blocked by workspace policy: ${data.cloud.blocked}.`] : []),
+    ...(data.cloud?.error ? [cell(data.cloud.error)] : []),
+    ...(data.autoImport ? ['Keep SessionGraph open or run ssg watch.'] : []),
+  ].join('\n');
   if (command === 'cloud sync') return [
     `${data.selected} saved sessions selected; ${data.partial} partial; ${data.pending} pending and skipped.`,
     data.tools ? 'Conversation, file and tool text with session metadata.' : 'Conversation text with session metadata.',
@@ -112,6 +120,13 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
     const port = Number(text('port') ?? 4783);
     const directory = text('data-dir');
     const path = databasePath(directory ? { ...process.env, SESSIONGRAPH_DATA_DIR: localPath(directory) } : process.env);
+    if (command === 'cloud auto') {
+      const action = args[0] ?? 'status';
+      if (!['on', 'off', 'status'].includes(action) || action !== 'on' && (options.semantic || options.yes))
+        invalid('Choose cloud auto on --yes, off or status.');
+      if (action === 'on' && (!options.yes || !process.env.SESSIONGRAPH_CLOUD_TOKEN?.trim()))
+        invalid('Set SESSIONGRAPH_CLOUD_TOKEN and use --yes to save it and sync existing and future conversations from selected sources.');
+    }
     if (command === 'cloud connect') {
       if (!options.yes) invalid('Use --yes to allow remote source and auto-import settings for this library.');
       if (!process.env.SESSIONGRAPH_CLOUD_TOKEN) invalid('Set SESSIONGRAPH_CLOUD_TOKEN to a dedicated sync token.');
@@ -177,6 +192,34 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
     library = io.openLibrary ? await io.openLibrary(path) : new LibraryService(new SessionGraphStore(path), (await import('./adapters')).adapters);
     let data: unknown;
     switch (command) {
+      case 'cloud auto': {
+        const { backgroundStatus, configureCloud } = await import('./background-cloud');
+        data = args[0] === 'on' ? await configureCloud(library.store, library.store.selected(), !!options.semantic)
+          : args[0] === 'off' ? await configureCloud(library.store, null) : backgroundStatus(library.store);
+        break;
+      }
+      case 'watch': {
+        if (!library.store.autoImportEnabled() || !library.store.selected().length)
+          invalid('Choose sources and enable auto-import first: ssg sources setup t3-code opencode --auto-import on');
+        const { BackgroundSync } = await import('./background-sync');
+        const watcher = new BackgroundSync(library.importer, { progress: json ? undefined : message => stderr(cell(message) + '\n') });
+        let stop!: () => void;
+        const promise = new Promise<void>(resolve => { stop = resolve; });
+        process.once('SIGINT', stop); process.once('SIGTERM', stop);
+        io.signal?.addEventListener('abort', stop, { once: true });
+        try {
+          if (!io.signal?.aborted) {
+            watcher.start(true);
+            emit({ watching: true }, 'Watching selected sources. Press Ctrl+C to stop.');
+            await promise;
+          }
+        } finally {
+          process.off('SIGINT', stop); process.off('SIGTERM', stop);
+          io.signal?.removeEventListener('abort', stop);
+          watcher.close(); await watcher.idle();
+        }
+        return 0;
+      }
       case 'sources list': data = await library.discoverSources(); break;
       case 'sources setup': data = await library.setupSources(args, { detected: options.detected === true, path: text('path'), defaultPath: options['default-path'] === true, autoImport: options['auto-import'] === undefined ? undefined : options['auto-import'] === 'on' }); break;
       case 'sources remove': data = library.removeSources(args, options.all === true); break;

@@ -17,18 +17,20 @@ import { storageFailure } from './local-errors';
 import { LibraryService } from './library-service';
 import { SemanticService } from './semantic/service';
 import { HistoryIndexer } from './history-indexer';
+import { BackgroundSync } from './background-sync';
+import { backgroundStatus, configureCloud } from './background-cloud';
 
 let publishingClient: PublishingClient | undefined;
 
 const generation = Symbol('sessiongraph-backend');
-const runtime = globalThis as typeof globalThis & { sessionGraphRuntime?: { store: SessionGraphStore; importer: Importer; semantic?: SemanticService; history?: HistoryIndexer; service?: LibraryService; generation?: symbol } };
+const runtime = globalThis as typeof globalThis & { sessionGraphRuntime?: { store: SessionGraphStore; importer: Importer; semantic?: SemanticService; history?: HistoryIndexer; service?: LibraryService; background?: BackgroundSync; generation?: symbol } };
 export function library() {
   if (runtime.sessionGraphRuntime?.importer.status.running && runtime.sessionGraphRuntime.generation !== generation) {
     // HMR can fix an adapter while a long import is in progress. Keep the job
     // and connection, but replace the methods it calls for subsequent pages.
     for (const live of runtime.sessionGraphRuntime.importer.adapters) { const updated = adapters.find((adapter) => adapter.id === live.id); if (updated) Object.assign(live, withSourcePaths(updated, () => runtime.sessionGraphRuntime!.store.setting<Record<string, string>>('sourcePaths') || {})); }
   }
-  if (runtime.sessionGraphRuntime && runtime.sessionGraphRuntime.generation !== generation && !runtime.sessionGraphRuntime.importer.status.running) { runtime.sessionGraphRuntime.semantic?.close(); runtime.sessionGraphRuntime.history?.close(); runtime.sessionGraphRuntime.store.close(); runtime.sessionGraphRuntime = undefined; }
+  if (runtime.sessionGraphRuntime && runtime.sessionGraphRuntime.generation !== generation && !runtime.sessionGraphRuntime.importer.status.running) { runtime.sessionGraphRuntime.background?.close(); runtime.sessionGraphRuntime.semantic?.close(); runtime.sessionGraphRuntime.history?.close(); runtime.sessionGraphRuntime.store.close(); runtime.sessionGraphRuntime = undefined; }
   if (!runtime.sessionGraphRuntime) { const store = new SessionGraphStore(); runtime.sessionGraphRuntime = { store, importer: new Importer(store, adapters), generation }; }
   // The app backend owns opt-in semantic indexing; it never runs during import itself.
   const current = runtime.sessionGraphRuntime;
@@ -36,6 +38,7 @@ export function library() {
   // Older sessions gain derived facts and keyword index rows from saved history.
   if (!current.history) { current.history = new HistoryIndexer(current.store); current.history.start(); }
   current.service ??= new LibraryService(current.store, current.importer, { service: current.semantic });
+  if (!current.background) { current.background = new BackgroundSync(current.importer); current.background.start(); }
   return current as Required<typeof current>;
 }
 async function body(req: IncomingMessage, max = 512_000): Promise<any> {
@@ -57,7 +60,24 @@ export async function sessionGraphMiddleware(req: IncomingMessage, res: ServerRe
   }
   if (req.method !== 'GET' && typeof req.headers['x-sessiongraph-action'] !== 'string') return json(403, { error: 'Use the SessionGraph application.' });
   try {
-    const { store, importer, semantic, history, service } = library();
+    const { store, importer, semantic, history, service, background } = library();
+    if (url.pathname === '/api/sessiongraph/background') {
+      if (req.method === 'GET') return json(200, backgroundStatus(store));
+      if (req.method !== 'POST') return json(405, { error: 'Method not allowed.' });
+      const value = await body(req);
+      if (value?.enabled === false && Object.keys(value).length === 1) {
+        background.cancelUploads();
+        return json(200, await configureCloud(store, null));
+      }
+      if (value?.enabled !== true || value.confirmed !== true || typeof value.semantic !== 'boolean' ||
+        !Array.isArray(value.sources) || JSON.stringify(value.sources) !== JSON.stringify(store.selected()) ||
+        Object.keys(value).some(k => !['enabled', 'confirmed', 'semantic', 'sources'].includes(k)))
+        return json(400, { error: 'Confirm the saved sources for automatic Cloud sync.' });
+      const status = await configureCloud(store, value.sources, value.semantic);
+      background.cancelUploads();
+      void background.check();
+      return json(200, status);
+    }
     if (url.pathname.startsWith('/api/sessiongraph/publishing')) {
       const publishing = publishingClient ??= new PublishingClient();
       const action = url.pathname.slice('/api/sessiongraph/publishing'.length);
@@ -83,6 +103,8 @@ export async function sessionGraphMiddleware(req: IncomingMessage, res: ServerRe
         if (value.viewState !== undefined) store.setting('viewState', normalizeViewState(value.viewState));
         store.db.exec('COMMIT');
       } catch (error) { store.db.exec('ROLLBACK'); throw error; }
+      if (value.autoImport === false) background.cancelUploads();
+      if (value.autoImport !== undefined) void background.check();
       return json(200, { saved: true, autoImport: store.autoImportEnabled() });
     }
     if (url.pathname === '/api/sessiongraph/sources' && req.method === 'GET') {

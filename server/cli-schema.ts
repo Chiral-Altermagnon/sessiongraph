@@ -21,6 +21,13 @@ export const globalOptions: Option[] = [flag('help', 'Show help (-h).'), flag('j
 const sessionArg = { name: 'session-id', required: true };
 const serverPort: Option = { name: 'port', type: 'integer', description: 'Local API port.', default: 4783 };
 export const commands: Command[] = [
+  { name: 'watch', summary: 'Run background refresh and configured automatic Cloud sync without the app. Requires auto-import.', options: [],
+    effect: 'serve', result: 'Foreground watcher. Stop with Ctrl+C.', examples: ['watch'] },
+  { name: 'cloud auto', summary: 'Show status, enable automatic refresh and uploads, or stop uploads and forget the saved token.', args: { name: 'on|off|status' }, options: [
+    flag('yes', 'Save SESSIONGRAPH_CLOUD_TOKEN on this computer and upload existing and future conversations and metadata from the selected sources.'),
+    flag('semantic', 'Also sync saved prompt vectors and short excerpts.'),
+  ], effect: 'configure', result: '{ autoImport, selected, cloud: { sources, semantic, syncedAt?, blocked?, error? } | null }',
+  examples: ['cloud auto on --yes', 'cloud auto status', 'cloud auto off'] },
   { name: 'cloud connect', summary: 'Receive source and auto-import settings from your workspace using SESSIONGRAPH_CLOUD_TOKEN.', options: [
     flag('yes', 'Allow this sync token’s owner to manage source selection and auto-import.'), flag('once', 'Check in once and exit.'),
   ], effect:'configure', result:'{ selected, autoImport, access }', examples:['cloud connect --yes', 'cloud connect --yes --once'] },

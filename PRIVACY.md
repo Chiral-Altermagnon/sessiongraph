@@ -1,8 +1,12 @@
 # Privacy and local data
 
-**Your library is local by default.** Import, search, and visualization run locally, without an account, automatic cloud sync, or app telemetry. Imports read selected sources without modifying them or starting an agent. The [privacy policy](https://sessiongraph.ai/privacy) covers the website and optional publishing.
+**Your library is local by default.** Import, search, and visualization run locally, without an account or app telemetry. Imports read selected sources without modifying them or starting an agent. The [privacy policy](https://sessiongraph.ai/privacy) covers the website and optional sharing.
 
 ## Private workspace sync
+
+Local auto-import and automatic Cloud uploads are separate opt-ins. **Automatic Cloud sync** in Sources or `ssg cloud auto on --yes` enables both for this library. The app or `ssg watch` sends existing and future prompts, replies and session metadata from approved, selected sources. Semantic data requires an additional choice. Workspace sharing settings control access. Replacing a session revision revokes its public conversation link.
+
+The backend saves the Sync token in an unencrypted `<library>.<id>.cloud` file next to the database (owner-only permissions on Unix). `ssg cloud auto off` or **Turn off** removes that file and stops future automatic uploads. Revoke the token in Cloud to invalidate other copies. See [automatic sync](docs/cli.md#automatic-sync).
 
 `ssg cloud connect --yes` reports supported and selected source IDs and auto-import state to the sync token's workspace. The token owner can configure those settings and restrict future uploads. Local history paths stay on the device. Stop the command to stop receiving changes, or revoke the token in the dashboard.
 
