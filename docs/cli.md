@@ -44,6 +44,19 @@ Use `npx sessiongraph <command>` for one-off execution. In a source checkout,
 run `pnpm build`, then `node bin/sessiongraph.mjs <command>`.
 Running `sessiongraph` alone opens the desktop app; `--browser` opens the local web app.
 
+## Private workspace sync
+
+Preview a selection with `ssg cloud sync --directory . --dry-run`. Choose one
+of `--directory`, `--session` or `--all`; add `--source` to narrow it. A preview
+reports local counts including partial sessions and skipped pending histories.
+
+Create a **Sync** token at [SessionGraph Cloud](https://app.sessiongraph.ai)
+and supply it through `SESSIONGRAPH_CLOUD_TOKEN`. Repeat the selection with
+`--yes` to send conversation text and session metadata to that workspace.
+`--tools` also sends file and tool fragments. Review the [shared fields](../PRIVACY.md#private-workspace-sync).
+The next run skips unchanged sessions and resumes at session boundaries. Local
+`ssg sync` imports only from configured sources.
+
 ## Update
 
 Install the latest SessionGraph release:

@@ -1,6 +1,10 @@
 # Privacy and local data
 
-**Your session history stays on your device.** Import, search, and visualization run locally, without an account, automatic cloud sync, or app telemetry. Imports read selected sources without modifying them or starting an agent. The [privacy policy](https://sessiongraph.ai/privacy) covers the website and optional publishing.
+**Your library is local by default.** Import, search, and visualization run locally, without an account, automatic cloud sync, or app telemetry. Imports read selected sources without modifying them or starting an agent. The [privacy policy](https://sessiongraph.ai/privacy) covers the website and optional publishing.
+
+## Private workspace sync
+
+`ssg cloud sync` is a separate, opt-in export. `--dry-run` counts selected local sessions. `--yes` sends their conversation text and metadata (titles, times, source, model, usage, repository labels, hashed identifiers and links) to the workspace associated with your sync token. `--tools` includes file and tool fragments. Workspace members and their read tokens can read the shared records. Text can contain secrets, paths and code even after common token patterns are masked. Local purge and narrower selections leave previously uploaded sessions in the workspace. See the [CLI guide](docs/cli.md#private-workspace-sync).
 
 ## What a public graph shares
 

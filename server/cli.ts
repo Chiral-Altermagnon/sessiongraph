@@ -58,6 +58,11 @@ function human(command: string, data: any): string {
   }
   if (command === 'messages') return `${data.messages.map((m: any) => `[${cell(m.id)}] ${cell(m.role)} · ${m.time ? new Date(m.time).toISOString() : 'time unknown'}\n${m.fragments.map((f: any) => `${cell(f.kind)}: ${cell(f.text)}${f.truncated ? ' [truncated]' : ''}`).join('\n')}`).join('\n\n')}${continuation(data)}${data.partial ? '\nPartial history or truncated text. Use events for details.' : ''}`;
   if (command === 'index') return `${data.indexed.toLocaleString('en')} of ${data.total.toLocaleString('en')} sessions indexed.`;
+  if (command === 'cloud sync') return [
+    `${data.selected} saved sessions selected; ${data.partial} partial; ${data.pending} pending and skipped.`,
+    data.tools ? 'Conversation, file and tool text with session metadata.' : 'Conversation text with session metadata.',
+    data.dryRun ? 'Local preview. Use --yes to upload to app.sessiongraph.ai.' : `Uploaded ${data.uploaded}; unchanged ${data.unchanged}.`,
+  ].join('\n');
   if (command === 'update') return data.updated ? `Updated SessionGraph from ${cell(data.previousVersion)} to ${cell(data.version)}.` : `SessionGraph ${cell(data.version)} is up to date.`;
   if (command === 'attachments') return `Inline attachment storage: ${data.store ? 'on' : 'off'}\n${data.blobs} saved blobs; ${data.bytes} bytes. Run sync to apply the choice to available sources.`;
   if (command === 'doctor') return `${data.ok ? 'OK' : 'Needs attention'} — ${cell(data.database)}\n${table(['CHECK', 'STATUS', 'DETAIL'], data.checks.map((c: any) => [c.name, c.ok ? 'ok' : 'failed', c.message]))}${data.next ? `\n${data.next}` : ''}`;
@@ -105,6 +110,18 @@ export async function runCli(argv: string[], io: CLIOptions = {}): Promise<numbe
     const port = Number(text('port') ?? 4783);
     const directory = text('data-dir');
     const path = databasePath(directory ? { ...process.env, SESSIONGRAPH_DATA_DIR: localPath(directory) } : process.env);
+    if (command === 'cloud sync') {
+      const { cloudSync } = await import('./cloud-sync');
+      if ([options.all,options.session,options.directory].filter(Boolean).length !== 1) invalid('Choose --all, --session or --directory.');
+      if (!!options.yes === !!options['dry-run']) invalid('Choose --dry-run or --yes.');
+      library = io.openLibrary ? await io.openLibrary(path) : new LibraryService(new SessionGraphStore(path, { readOnly:true }), []);
+      emit(await cloudSync(library.store, {
+        directory: text('directory') && localPath(text('directory')!), session: text('session'), sources: options.source as string[] | undefined,
+        dryRun: !!options['dry-run'], tools: !!options.tools, signal: io.signal,
+        progress: json ? undefined : message => stderr(cell(message) + '\n'),
+      }));
+      return 0;
+    }
     if (command === 'api') {
       if (directory) invalid('Use --port to select a running API.');
       const { getLocalApi } = await import('./agent-http');
